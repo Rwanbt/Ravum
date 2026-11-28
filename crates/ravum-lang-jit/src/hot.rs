@@ -116,6 +116,8 @@ pub struct StateBufs {
 pub struct Version {
     pub generation: u64,
     table: Box<[usize]>,
+    /// C-friendly adapters for nullary wide returns (0 when not needed).
+    host_table: Box<[usize]>,
     entry_slot: u32,
     /// Buffers this version runs on when it becomes current, if they differ
     /// from the runner's (a migrated state, or after adoption the state the
@@ -187,6 +189,7 @@ pub struct HotEngine {
     slot_sig: Vec<(Vec<Ty>, Ty)>,
     canon: Vec<Option<String>>,
     table: Vec<usize>,
+    host_table: Vec<usize>,
     owner: Vec<u64>,
     /// Version generation → module generations its table points into.
     live: BTreeMap<u64, BTreeSet<u64>>,
@@ -266,6 +269,7 @@ impl HotEngine {
             slot_sig: Vec::new(),
             canon: Vec::new(),
             table: Vec::new(),
+            host_table: Vec::new(),
             owner: Vec::new(),
             live: BTreeMap::new(),
             generation: 0,
@@ -498,11 +502,13 @@ impl HotEngine {
         let generation = self.generation + 1;
         let mut table = self.table.clone();
         let mut owner = self.owner.clone();
+        let mut host_table = self.host_table.clone();
         table.resize(slots.len(), 0);
+        host_table.resize(slots.len(), 0);
         owner.resize(slots.len(), 0);
         if !which.is_empty() {
             let mut module = new_jit_module()?;
-            let ids = compile_funcs(
+            let (ids, wide_host) = compile_funcs(
                 &mut module,
                 ir,
                 &which,
@@ -514,6 +520,9 @@ impl HotEngine {
                 let slot = slot_of[i] as usize;
                 table[slot] = module.get_finalized_function(fid) as usize;
                 owner[slot] = generation;
+            }
+            for (i, fid) in wide_host {
+                host_table[slot_of[i] as usize] = module.get_finalized_function(fid) as usize;
             }
             self.modules.insert(generation, module);
         }
@@ -529,6 +538,7 @@ impl HotEngine {
             self.canon[slot] = Some(canons[i].clone());
         }
         self.table = table.clone();
+        self.host_table = host_table.clone();
         self.owner = owner.clone();
         // A slot whose function was removed keeps its last address: no caller
         // in this version can reach it (the checker rejected such calls).
@@ -549,6 +559,7 @@ impl HotEngine {
         let version = Box::new(Version {
             generation,
             table: table.into_boxed_slice(),
+            host_table: host_table.into_boxed_slice(),
             entry_slot,
             bufs: None,
         });
@@ -936,7 +947,12 @@ impl RtRunner {
         self.ctx.depth = 0;
         self.ctx.fuel = self.fuel;
         self.ctx.table = self.current.table.as_ptr() as usize;
-        let code = self.current.table[self.current.entry_slot as usize] as *const u8;
+        let slot = self.current.entry_slot as usize;
+        let code = if ret.is_wide() {
+            self.current.host_table[slot]
+        } else {
+            self.current.table[slot]
+        } as *const u8;
         crate::call_nullary(code, &mut self.ctx, ret, messages)
     }
 

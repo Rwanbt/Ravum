@@ -93,6 +93,8 @@ pub struct Compiled {
     // Owns the machine code the table points to.
     _module: JITModule,
     table: Box<[usize]>,
+    /// C-friendly `(*mut Ctx) -> u64` adapters for nullary wide returns.
+    host_table: Box<[usize]>,
     ir: Module,
     messages: Vec<String>,
 }
@@ -192,14 +194,20 @@ pub fn compile(ir: &Module) -> Result<Compiled, JitError> {
     let slots: Vec<u32> = (0..ir.functions.len() as u32).collect();
     let mut messages = Vec::new();
     let mut msg_ids = BTreeMap::new();
-    let ids = compile_funcs(&mut module, ir, &all, &slots, &mut messages, &mut msg_ids)?;
+    let (ids, wide_host) =
+        compile_funcs(&mut module, ir, &all, &slots, &mut messages, &mut msg_ids)?;
     let table: Box<[usize]> = ids
         .iter()
         .map(|(_, id)| module.get_finalized_function(*id) as usize)
         .collect();
+    let mut host_table = vec![0usize; ir.functions.len()].into_boxed_slice();
+    for (i, id) in wide_host {
+        host_table[i] = module.get_finalized_function(id) as usize;
+    }
     Ok(Compiled {
         _module: module,
         table,
+        host_table,
         ir: ir.clone(),
         messages,
     })
@@ -219,10 +227,13 @@ fn signature_of(
     sig
 }
 
+type FuncIds = Vec<(usize, FuncId)>;
+
 /// Compile the functions `which` (IR indices) of `ir` into `module` and
 /// finalize it. A call to IR function `k` goes through table slot
 /// `slot_of[k]`. Trap messages are interned in `messages` (shared across
-/// modules so codes stay stable across hot swaps).
+/// modules so codes stay stable across hot swaps). The second list contains
+/// C-friendly adapters for nullary wide returns.
 pub(crate) fn compile_funcs(
     module: &mut JITModule,
     ir: &Module,
@@ -230,7 +241,7 @@ pub(crate) fn compile_funcs(
     slot_of: &[u32],
     messages: &mut Vec<String>,
     msg_ids: &mut BTreeMap<String, u32>,
-) -> Result<Vec<(usize, FuncId)>, JitError> {
+) -> Result<(FuncIds, FuncIds), JitError> {
     let mut funcs = Vec::new();
     for &i in which {
         let f = &ir.functions[i];
@@ -279,44 +290,61 @@ pub(crate) fn compile_funcs(
         .declare_function("rv_heap", Linkage::Import, &heap_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
     let mut print128_sig = module.make_signature();
-    for t in [ptr_ty, types::I32, types::I32, types::I128] {
+    for t in [ptr_ty, types::I32, types::I32, types::I64, types::I64] {
         print128_sig.params.push(AbiParam::new(t));
     }
     let print128 = module
         .declare_function("rv_print128", Linkage::Import, &print128_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
     let mut divrem_sig = module.make_signature();
-    for t in [types::I32, types::I128, types::I128] {
+    for t in [
+        ptr_ty,
+        types::I32,
+        types::I64,
+        types::I64,
+        types::I64,
+        types::I64,
+    ] {
         divrem_sig.params.push(AbiParam::new(t));
     }
-    divrem_sig.returns.push(AbiParam::new(types::I128));
+    divrem_sig.returns.push(AbiParam::new(types::I64));
     let divrem = module
         .declare_function("rv_i128_divrem", Linkage::Import, &divrem_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
     let mut wide_mul_sig = module.make_signature();
-    for t in [ptr_ty, types::I32, types::I128, types::I128] {
+    for t in [
+        ptr_ty,
+        types::I32,
+        types::I64,
+        types::I64,
+        types::I64,
+        types::I64,
+    ] {
         wide_mul_sig.params.push(AbiParam::new(t));
     }
-    wide_mul_sig.returns.push(AbiParam::new(types::I128));
+    wide_mul_sig.returns.push(AbiParam::new(types::I64));
     let wide_mul = module
         .declare_function("rv_i128_mul", Linkage::Import, &wide_mul_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
     let mut from_float_sig = module.make_signature();
+    from_float_sig.params.push(AbiParam::new(ptr_ty));
     from_float_sig.params.push(AbiParam::new(types::I32));
     from_float_sig.params.push(AbiParam::new(types::F64));
-    from_float_sig.returns.push(AbiParam::new(types::I128));
+    from_float_sig.returns.push(AbiParam::new(types::I64));
     let from_float = module
         .declare_function("rv_i128_from_float", Linkage::Import, &from_float_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
     let mut to_f32_sig = module.make_signature();
-    to_f32_sig.params.push(AbiParam::new(types::I128));
+    to_f32_sig.params.push(AbiParam::new(types::I64));
+    to_f32_sig.params.push(AbiParam::new(types::I64));
     to_f32_sig.params.push(AbiParam::new(types::I32));
     to_f32_sig.returns.push(AbiParam::new(types::F32));
     let to_f32 = module
         .declare_function("rv_i128_to_f32", Linkage::Import, &to_f32_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
     let mut to_f64_sig = module.make_signature();
-    to_f64_sig.params.push(AbiParam::new(types::I128));
+    to_f64_sig.params.push(AbiParam::new(types::I64));
+    to_f64_sig.params.push(AbiParam::new(types::I64));
     to_f64_sig.params.push(AbiParam::new(types::I32));
     to_f64_sig.returns.push(AbiParam::new(types::F64));
     let to_f64 = module
@@ -505,10 +533,58 @@ pub(crate) fn compile_funcs(
             .map_err(|e| JitError::Codegen(format!("{}: {e:?}", f.name)))?;
         module.clear_context(&mut ctx);
     }
+    // Host-callable adapters for nullary wide returns. Internal calls keep the
+    // native I128 pair ABI, but Rust/JIT host boundaries exchange only u64.
+    // The adapter calls through the table, so hot-swapped functions are used.
+    let mut wide_host = Vec::new();
+    for &(i, _) in &funcs {
+        let f = &ir.functions[i];
+        if f.params != 0 || !f.ret.is_wide() {
+            continue;
+        }
+        let mut sig = module.make_signature();
+        sig.params.push(AbiParam::new(ptr_ty));
+        sig.returns.push(AbiParam::new(types::I64));
+        let id = module
+            .declare_function(&format!("rv_host_wide_f{i}"), Linkage::Local, &sig)
+            .map_err(|e| JitError::Codegen(e.to_string()))?;
+        ctx.func.signature = module
+            .declarations()
+            .get_function_decl(id)
+            .signature
+            .clone();
+        {
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+            let entry = b.create_block();
+            b.append_block_param(entry, ptr_ty);
+            b.switch_to_block(entry);
+            let ctxp = b.block_params(entry)[0];
+            let table = b.ins().load(types::I64, MemFlags::trusted(), ctxp, 16);
+            let addr = b.ins().load(
+                types::I64,
+                MemFlags::trusted(),
+                table,
+                (slot_of[i] as i32) * 8,
+            );
+            let original = b.import_signature(signature_of(module, f));
+            let call = b.ins().call_indirect(original, addr, &[ctxp]);
+            let result = b.inst_results(call)[0];
+            let (lo, hi) = b.ins().isplit(result);
+            b.ins().store(MemFlags::trusted(), hi, ctxp, 32);
+            b.ins().return_(&[lo]);
+            b.seal_all_blocks();
+            b.finalize();
+        }
+        module
+            .define_function(id, &mut ctx)
+            .map_err(|e| JitError::Codegen(format!("{} host adapter: {e:?}", f.name)))?;
+        module.clear_context(&mut ctx);
+        wide_host.push((i, id));
+    }
     module
         .finalize_definitions()
         .map_err(|e| JitError::Codegen(e.to_string()))?;
-    Ok(funcs)
+    Ok((funcs, wide_host))
 }
 
 /// `iconst` only accepts immediates up to 64 bits. Build every wide constant
@@ -861,7 +937,8 @@ impl Gen<'_, '_> {
                             .ins()
                             .iconst(types::I32, if ty.is_signed() { 7 } else { 8 });
                         let x = self.get(*src);
-                        self.b.ins().call(print128, &[self.ctxp, k, st, x]);
+                        let (lo, hi) = self.b.ins().isplit(x);
+                        self.b.ins().call(print128, &[self.ctxp, k, st, lo, hi]);
                         return;
                     }
                 }
@@ -1036,20 +1113,29 @@ impl Gen<'_, '_> {
     }
 
     fn mul_overflow_128(&mut self, signed: bool, x: Value, y: Value) -> (Value, Value) {
-        // Cranelift 0.116 has no native I128 multiply-overflow lowering.
-        // Use an exact, allocation-free host intrinsic; `ctx.scratch` carries
-        // the boolean out while the I128 return uses the normal pair ABI.
+        // Cranelift 0.116 has no native I128 multiply-overflow lowering. The
+        // host ABI stays 64-bit on every target: low word returned, high word
+        // and overflow flag in the exclusive call context.
         let unsigned = self.b.ins().iconst(types::I32, i64::from(!signed));
+        let (x0, x1) = self.b.ins().isplit(x);
+        let (y0, y1) = self.b.ins().isplit(y);
         let call = self
             .b
             .ins()
-            .call(self.wide_mul, &[self.ctxp, unsigned, x, y]);
-        let r = self.b.inst_results(call)[0];
-        let scratch = self
+            .call(self.wide_mul, &[self.ctxp, unsigned, x0, x1, y0, y1]);
+        let lo = self.b.inst_results(call)[0];
+        let hi = self
             .b
             .ins()
             .load(types::I64, MemFlags::trusted(), self.ctxp, 32);
-        (r, self.b.ins().ireduce(types::I8, scratch))
+        let overflow = self
+            .b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), self.ctxp, 40);
+        (
+            self.b.ins().iconcat(lo, hi),
+            self.b.ins().ireduce(types::I8, overflow),
+        )
     }
 
     /// Wrapped result and overflow flag of a checked `+`, `-`, `*`.
@@ -1300,8 +1386,18 @@ impl Gen<'_, '_> {
                         (_, false) => 3,
                     };
                     let code = self.b.ins().iconst(types::I32, code);
-                    let call = self.b.ins().call(self.divrem, &[code, x, y]);
-                    return self.b.inst_results(call)[0];
+                    let (x0, x1) = self.b.ins().isplit(x);
+                    let (y0, y1) = self.b.ins().isplit(y);
+                    let call = self
+                        .b
+                        .ins()
+                        .call(self.divrem, &[self.ctxp, code, x0, x1, y0, y1]);
+                    let lo = self.b.inst_results(call)[0];
+                    let hi = self
+                        .b
+                        .ins()
+                        .load(types::I64, MemFlags::trusted(), self.ctxp, 32);
+                    return self.b.ins().iconcat(lo, hi);
                 }
                 match (op, signed) {
                     (Div, true) => self.b.ins().sdiv(x, y),
@@ -1368,8 +1464,13 @@ impl Gen<'_, '_> {
                 x
             };
             let signed = self.b.ins().iconst(types::I32, i64::from(to.is_signed()));
-            let call = self.b.ins().call(from_float, &[signed, x]);
-            return self.b.inst_results(call)[0];
+            let call = self.b.ins().call(from_float, &[self.ctxp, signed, x]);
+            let lo = self.b.inst_results(call)[0];
+            let hi = self
+                .b
+                .ins()
+                .load(types::I64, MemFlags::trusted(), self.ctxp, 32);
+            return self.b.ins().iconcat(lo, hi);
         }
         if from.is_float() {
             // Saturating (NaN → 0) through 64 bits, then clamp to `to`.
@@ -1393,10 +1494,11 @@ impl Gen<'_, '_> {
                 .b
                 .ins()
                 .iconst(types::I32, i64::from(!from.is_signed()));
+            let (lo, hi) = self.b.ins().isplit(x);
             let call = if to == Ty::F32 {
-                self.b.ins().call(to_f32, &[x, unsigned])
+                self.b.ins().call(to_f32, &[lo, hi, unsigned])
             } else {
-                self.b.ins().call(to_f64, &[x, unsigned])
+                self.b.ins().call(to_f64, &[lo, hi, unsigned])
             };
             return self.b.inst_results(call)[0];
         }
@@ -1529,14 +1631,24 @@ pub(crate) mod exec {
         }
     }
 
+    fn wide_from_words(lo: u64, hi: u64) -> i128 {
+        (((hi as u128) << 64) | lo as u128) as i128
+    }
+
+    fn wide_words(bits: i128) -> (u64, u64) {
+        (bits as u64, (bits >> 64) as u64)
+    }
+
     /// IR v1.10 wide print. Same ownership/safety contract as `rv_print`;
-    /// printing is an I/O effect and is refused in real-time entries.
-    pub extern "C" fn rv_print128(ctx: *mut Ctx, kind: u32, stream: u32, bits: i128) {
+    /// printing is an I/O effect and is refused in real-time entries. The ABI
+    /// carries two words rather than an I128 parameter (portable on Windows).
+    pub extern "C" fn rv_print128(ctx: *mut Ctx, kind: u32, stream: u32, lo: u64, hi: u64) {
         let ctx = unsafe { &mut *ctx };
         if ctx.out == 0 {
             return;
         }
         let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
+        let bits = wide_from_words(lo, hi);
         let text = match kind {
             7 => bits.to_string(),
             8 => (bits as u128).to_string(),
@@ -1551,20 +1663,43 @@ pub(crate) mod exec {
 
     /// Division/remainder helpers for the targets whose Cranelift lowering
     /// has no native scalar I128 path. The generated caller has already
-    /// checked zero and signed MIN/-1 with the exact IR trap messages.
-    pub extern "C" fn rv_i128_divrem(op: u32, a: i128, b: i128) -> i128 {
-        match op {
+    /// checked zero and signed MIN/-1 with the exact IR trap messages. Low word
+    /// is returned, high word in `ctx.scratch`; no I128 crosses the host ABI.
+    pub extern "C" fn rv_i128_divrem(
+        ctx: *mut Ctx,
+        op: u32,
+        a_lo: u64,
+        a_hi: u64,
+        b_lo: u64,
+        b_hi: u64,
+    ) -> u64 {
+        let a = wide_from_words(a_lo, a_hi);
+        let b = wide_from_words(b_lo, b_hi);
+        let r = match op {
             0 => a / b,
             1 => ((a as u128) / (b as u128)) as i128,
             2 => a % b,
             3 => ((a as u128) % (b as u128)) as i128,
             _ => unreachable!("invalid wide division operation"),
-        }
+        };
+        let (lo, hi) = wide_words(r);
+        let ctx = unsafe { &mut *ctx };
+        ctx.scratch = hi;
+        lo
     }
 
     /// Exact wide multiply and overflow flag. SAFETY: `ctx` is the exclusive
-    /// running call context, as for `rv_heap`; only `scratch` is written.
-    pub extern "C" fn rv_i128_mul(ctx: *mut Ctx, unsigned: u32, a: i128, b: i128) -> i128 {
+    /// running call context, as for `rv_heap`; `scratch`/`scratch2` are written.
+    pub extern "C" fn rv_i128_mul(
+        ctx: *mut Ctx,
+        unsigned: u32,
+        a_lo: u64,
+        a_hi: u64,
+        b_lo: u64,
+        b_hi: u64,
+    ) -> u64 {
+        let a = wide_from_words(a_lo, a_hi);
+        let b = wide_from_words(b_lo, b_hi);
         let (r, overflow) = if unsigned != 0 {
             let x = a as u128;
             let y = b as u128;
@@ -1572,20 +1707,27 @@ pub(crate) mod exec {
         } else {
             (a.wrapping_mul(b), a.checked_mul(b).is_none())
         };
+        let (lo, hi) = wide_words(r);
         let ctx = unsafe { &mut *ctx };
-        ctx.scratch = u64::from(overflow);
-        r
+        ctx.scratch = hi;
+        ctx.scratch2 = u64::from(overflow);
+        lo
     }
 
-    pub extern "C" fn rv_i128_from_float(signed: u32, x: f64) -> i128 {
-        if signed != 0 {
+    pub extern "C" fn rv_i128_from_float(ctx: *mut Ctx, signed: u32, x: f64) -> u64 {
+        let bits = if signed != 0 {
             x as i128
         } else {
             x as u128 as i128
-        }
+        };
+        let (lo, hi) = wide_words(bits);
+        let ctx = unsafe { &mut *ctx };
+        ctx.scratch = hi;
+        lo
     }
 
-    pub extern "C" fn rv_i128_to_f32(bits: i128, unsigned: u32) -> f32 {
+    pub extern "C" fn rv_i128_to_f32(lo: u64, hi: u64, unsigned: u32) -> f32 {
+        let bits = wide_from_words(lo, hi);
         if unsigned != 0 {
             bits as u128 as f32
         } else {
@@ -1593,7 +1735,8 @@ pub(crate) mod exec {
         }
     }
 
-    pub extern "C" fn rv_i128_to_f64(bits: i128, unsigned: u32) -> f64 {
+    pub extern "C" fn rv_i128_to_f64(lo: u64, hi: u64, unsigned: u32) -> f64 {
+        let bits = wide_from_words(lo, hi);
         if unsigned != 0 {
             bits as u128 as f64
         } else {
@@ -1729,7 +1872,11 @@ impl Compiled {
                 Default::default(),
             );
         }
-        let code = self.table[id as usize] as *const u8;
+        let code = if f.ret.is_wide() {
+            self.host_table[id as usize]
+        } else {
+            self.table[id as usize]
+        } as *const u8;
         let mut sink = exec::OutputSink::new(&self.messages);
         let mut ctx = Ctx {
             code: 0,
@@ -1765,6 +1912,9 @@ pub(crate) fn call_nullary(
     ret: Ty,
     messages: &[String],
 ) -> RunOutcome {
+    if ret.is_wide() && code.is_null() {
+        return RunOutcome::Fault("missing wide-return host adapter".into());
+    }
     let val = match ret {
         Ty::I8 => Val::Int(Ty::I8, exec::call::<i8>(code, ctx) as i128),
         Ty::U8 => Val::Int(Ty::U8, exec::call::<u8>(code, ctx) as i128),
@@ -1774,8 +1924,16 @@ pub(crate) fn call_nullary(
         Ty::U32 => Val::Int(Ty::U32, exec::call::<u32>(code, ctx) as i128),
         t @ (Ty::I64 | Ty::Isize) => Val::Int(t, exec::call::<i64>(code, ctx) as i128),
         t @ (Ty::U64 | Ty::Usize) => Val::Int(t, exec::call::<u64>(code, ctx) as i128),
-        Ty::I128 => Val::Int(Ty::I128, exec::call::<i128>(code, ctx)),
-        Ty::U128 => Val::U128(exec::call::<u128>(code, ctx)),
+        Ty::I128 => {
+            let lo = exec::call::<u64>(code, ctx);
+            let hi = ctx.scratch;
+            Val::Int(Ty::I128, (((hi as u128) << 64) | lo as u128) as i128)
+        }
+        Ty::U128 => {
+            let lo = exec::call::<u64>(code, ctx);
+            let hi = ctx.scratch;
+            Val::U128(((hi as u128) << 64) | lo as u128)
+        }
         Ty::F32 => Val::F32(exec::call::<f32>(code, ctx)),
         Ty::F64 => Val::F64(exec::call::<f64>(code, ctx)),
         Ty::Bool => Val::Bool(exec::call::<u8>(code, ctx) != 0),

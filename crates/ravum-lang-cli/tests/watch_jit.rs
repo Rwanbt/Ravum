@@ -72,7 +72,11 @@ fn edit(file: &Path, from: &str, to: &str) {
     std::thread::sleep(Duration::from_millis(30));
     let text = std::fs::read_to_string(file).unwrap();
     assert!(text.contains(from), "`{from}` not in source");
-    std::fs::write(file, text.replacen(from, to, 1)).unwrap();
+    // Publish a complete file in one rename: a watcher must never observe the
+    // transient empty/truncated file produced by `write` on the same path.
+    let tmp = file.with_extension("rv.tmp");
+    std::fs::write(&tmp, text.replacen(from, to, 1)).unwrap();
+    std::fs::rename(&tmp, file).unwrap();
 }
 
 const PROGRAM: &str = "fn square(x: i64) -> i64 effects() {\n    return x * x;\n}\n\nfn offset() -> i64 effects() {\n    return 1;\n}\n\nfn check() -> i64 effects() {\n    return square(6) + offset();\n}\n";
