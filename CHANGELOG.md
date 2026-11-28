@@ -8,6 +8,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- IR v1.11 adds `String::replace` / `str::replace` to the interpreter and
+  development JIT, including overlapping, empty and Unicode patterns, with
+  malformed-IR and real-time refusals.
 - IR v1.10 and the development JIT support exact `i128`/`u128` scalars,
   parameters, returns, references, fixed aggregates, checked/wrapping/
   saturating arithmetic, shifts, casts and printing. Wide heap-container

@@ -73,6 +73,8 @@ const TEXT_METHODS: &[&str] = &[
     "str::starts_with",
     "String::ends_with",
     "str::ends_with",
+    "String::replace",
+    "str::replace",
 ];
 
 fn unsupported<T>(what: impl Into<String>) -> R<T> {
@@ -4642,6 +4644,12 @@ impl<'a> FnLower<'a> {
                 let r = self.new_local(Ty::Bool);
                 self.heap(Some(r), op, Some(h), Some(n));
                 r
+            }
+            ("replace", [from, to]) => {
+                let (from, to) = (self.expr(from)?, self.expr(to)?);
+                let dst = self.new_local(Ty::Obj);
+                self.emit(Inst::StrReplace { dst, h, from, to });
+                dst
             }
             ("split", [sep]) => {
                 let sep = self.expr(sep)?;
