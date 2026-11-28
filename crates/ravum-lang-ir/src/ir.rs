@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.10";
+pub const IR_VERSION: &str = "ravum-ir-1.11";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -359,6 +359,15 @@ pub enum Inst {
         ty: Ty,
         src: Local,
     },
+    /// IR v1.11: `dst = h.replace(from, to)` (STD-9.8). All four locals
+    /// are heap string handles; empty `from` follows Rust's character-boundary
+    /// insertion rule.
+    StrReplace {
+        dst: Local,
+        h: Local,
+        from: Local,
+        to: Local,
+    },
     /// IR v1.3: `h[i] = x` (traps `index out of bounds`).
     VecSet {
         h: Local,
@@ -472,6 +481,7 @@ impl Inst {
             | Inst::Heap { .. }
             | Inst::HeapText { .. }
             | Inst::HeapOfValue { .. }
+            | Inst::StrReplace { .. }
             | Inst::VecSet { .. }
             | Inst::VecPop { .. }
             | Inst::MapGet { .. }
@@ -682,6 +692,17 @@ impl Module {
                                 || !(ty.is_int() || ty.is_float() || *ty == Ty::Bool)
                             {
                                 return Err(format!("{}: mistyped to_string operand", f.name));
+                            }
+                        }
+                        Inst::StrReplace { dst, h, from, to } => {
+                            for x in [*dst, *h, *from, *to] {
+                                l(x)?;
+                                if f.locals[x as usize] != Ty::Obj {
+                                    return Err(format!(
+                                        "{}: replace operand is not a heap string",
+                                        f.name
+                                    ));
+                                }
                             }
                         }
                         Inst::VecSet { h, i, x } => {

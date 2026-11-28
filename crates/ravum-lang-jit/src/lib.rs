@@ -858,6 +858,11 @@ impl Gen<'_, '_> {
                 let r = self.host_heap(heap, exec::OP_OF_VALUE as i64, k, bits, high);
                 self.set(*dst, r);
             }
+            Inst::StrReplace { dst, h, from, to } => {
+                let (h, from, to) = (self.get(*h), self.get(*from), self.get(*to));
+                let out = self.host_heap(heap, exec::OP_STR_REPLACE as i64, h, from, Some(to));
+                self.set(*dst, out);
+            }
             Inst::VecSet { h, i, x } => {
                 let hv = self.get(*h);
                 let iv = self.get(*i);
@@ -1618,6 +1623,8 @@ pub(crate) mod exec {
     pub const OP_MAP_GET: u32 = 68;
     pub const OP_MAP_INSERT: u32 = 69;
     pub const OP_MAP_REMOVE: u32 = 70;
+    /// IR v1.11: three string handles (receiver, from, to).
+    pub const OP_STR_REPLACE: u32 = 71;
 
     fn scalar_text(kind: u64, bits: u64, high: u64) -> String {
         match kind {
@@ -1763,6 +1770,7 @@ pub(crate) mod exec {
                 None => Err(HeapStop::Fault("invalid object handle")),
             },
             OP_OF_VALUE => sink.heap.text(&scalar_text(a, b, c)),
+            OP_STR_REPLACE => sink.heap.str_replace(a, b, c),
             OP_VEC_SET => sink.heap.vec_set(a, b, c).map(|_| 0),
             OP_VEC_POP => sink.heap.vec_pop(a).map(|(p, w)| {
                 ctx.scratch = p as u64;

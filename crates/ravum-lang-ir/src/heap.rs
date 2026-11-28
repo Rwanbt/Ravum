@@ -435,6 +435,13 @@ impl Heap {
         })
     }
 
+    /// STD-9.8: replace all non-overlapping occurrences. Rust's `str::replace`
+    /// also defines empty-pattern insertion between Unicode scalar values.
+    pub fn str_replace(&mut self, h: u64, from: u64, to: u64) -> Result<u64, HeapStop> {
+        let out = self.str(h)?.replace(self.str(from)?, self.str(to)?);
+        self.text(&out)
+    }
+
     /// `VecSet`: three operands.
     pub fn vec_set(&mut self, h: u64, i: u64, x: u64) -> Result<(), HeapStop> {
         let v = self.vec_mut(h)?;
