@@ -4289,6 +4289,17 @@ impl<'a> FnLower<'a> {
             }
             _ => return unsupported(format!("method call `.{name}()`")),
         };
+        let parse_ty = match path.as_str() {
+            "String::parse_i64" | "str::parse_i64" => Some(Ty::I64),
+            "String::parse_f64" | "str::parse_f64" => Some(Ty::F64),
+            _ => None,
+        };
+        if let Some(ty) = parse_ty {
+            if !args.is_empty() {
+                return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+            }
+            return self.parse_number(e, recv, ty);
+        }
         let un = match path.as_str() {
             "int::abs" | "f64::abs" => Some(UnOp::Abs),
             "int::wrapping_neg" => Some(UnOp::WrappingNeg),
@@ -4539,6 +4550,68 @@ impl<'a> FnLower<'a> {
         self.switch_to(nb);
         let none = self.construct(t, 0, Vec::new())?;
         self.copy(result, 0, none, 0, t)?;
+        self.set_term(Term::Jump(join));
+        self.switch_to(join);
+        Ok(result)
+    }
+
+    /// STD-7: assemble the usual `Result<T, Error>` from the typed parse
+    /// outputs. The error message handle is used only on the Err branch.
+    fn parse_number(&mut self, e: &Expr, text: &Expr, ty: Ty) -> R<Local> {
+        let mut text_ty = self.type_of(text)?;
+        let mut h = self.expr(text)?;
+        // A direct heap reference is represented by the object handle; only
+        // further layers of references require loads.
+        while map_ty(&text_ty)? != Ty::Obj {
+            let Type::Ref { inner, .. } = text_ty else {
+                return Err(LowerError::MissingFact(
+                    "text operand of numeric parse".into(),
+                ));
+            };
+            text_ty = *inner;
+            let ty = map_ty(&text_ty)?;
+            let dst = self.new_local(ty);
+            self.emit(Inst::Load {
+                dst,
+                ty,
+                addr: h,
+                offset: 0,
+            });
+            h = dst;
+        }
+        let t = self.type_of(e)?;
+        let (_, err_ty) = self
+            .layouts
+            .variant_fields(&t, 1)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| LowerError::MissingFact("numeric parse Err payload".into()))?;
+        let ok = self.new_local(Ty::Bool);
+        let value = self.new_local(ty);
+        let message = self.new_local(Ty::Obj);
+        self.emit(Inst::StrParse {
+            ty,
+            h,
+            ok,
+            value,
+            message,
+        });
+        let result = self.alloc(&t)?;
+        let (good, bad, join) = (self.new_block(), self.new_block(), self.new_block());
+        self.set_term(Term::Branch {
+            cond: ok,
+            then_to: good,
+            else_to: bad,
+        });
+        self.switch_to(good);
+        let parsed = self.construct(&t, 0, vec![value])?;
+        self.copy(result, 0, parsed, 0, &t)?;
+        self.set_term(Term::Jump(join));
+        self.switch_to(bad);
+        let error = self.alloc(&err_ty)?;
+        self.store_value(error, 0, message, &Type::String)?;
+        let parsed = self.construct(&t, 1, vec![error])?;
+        self.copy(result, 0, parsed, 0, &t)?;
         self.set_term(Term::Jump(join));
         self.switch_to(join);
         Ok(result)
@@ -5411,6 +5484,22 @@ impl<'a> FnLower<'a> {
                     });
                 }
                 Ok(self.unit())
+            }
+            Some(CallTarget::BuiltinFn { path })
+                if matches!(
+                    path.as_str(),
+                    "std::string::parse_i64" | "std::string::parse_f64"
+                ) =>
+            {
+                let [text] = args else {
+                    return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                };
+                let ty = if path == "std::string::parse_i64" {
+                    Ty::I64
+                } else {
+                    Ty::F64
+                };
+                self.parse_number(e, text, ty)
             }
             Some(CallTarget::BuiltinFn { path }) if path == "std::string::join" => {
                 let [parts, sep] = args else {

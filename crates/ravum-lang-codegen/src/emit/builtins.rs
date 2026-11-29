@@ -180,10 +180,10 @@ pub(super) fn builtin_method_special(owner: &str, method: &str, receiver: &str) 
             format!("{receiver}.lines().map(|rv_line| rv_line.to_string()).collect::<Vec<String>>()")
         }
         ("String", "parse_i64") | ("str", "parse_i64") => format!(
-            "{receiver}.trim().parse::<i64>().map_err(|rv_error| crate::Error::new(&rv_error.to_string()))"
+            "crate::rv_parse_i64(({receiver}).as_ref()).map_err(crate::Error::new)"
         ),
         ("String", "parse_f64") | ("str", "parse_f64") => format!(
-            "{receiver}.trim().parse::<f64>().map_err(|rv_error| crate::Error::new(&rv_error.to_string()))"
+            "crate::rv_parse_f64(({receiver}).as_ref()).map_err(crate::Error::new)"
         ),
         _ => return None,
     };

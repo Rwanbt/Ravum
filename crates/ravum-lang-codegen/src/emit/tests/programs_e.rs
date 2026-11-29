@@ -1279,7 +1279,7 @@ pub(super) fn broad_program_compiles_runs_and_keeps_semantics() {
     assert!(code.contains("x as f64"));
     assert!(code.contains("name.trim().to_string()"));
     assert!(code.contains(".to_uppercase()"));
-    assert!(code.contains(".parse::<i64>()"));
+    assert!(code.contains("crate::rv_parse_i64("));
     assert!(code.contains("pub fn r#type() -> i32"));
     assert!(code.contains("crate::rvm_root::r#type()"));
     assert!(code.contains("pub mod rvm_util {"));

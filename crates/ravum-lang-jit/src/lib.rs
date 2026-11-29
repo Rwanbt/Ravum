@@ -863,6 +863,31 @@ impl Gen<'_, '_> {
                 let out = self.host_heap(heap, exec::OP_STR_REPLACE as i64, h, from, Some(to));
                 self.set(*dst, out);
             }
+            Inst::StrParse {
+                ty,
+                h,
+                ok,
+                value,
+                message,
+            } => {
+                let h = self.get(*h);
+                let code = if *ty == Ty::I64 {
+                    exec::OP_PARSE_I64
+                } else {
+                    exec::OP_PARSE_F64
+                };
+                let z = self.b.ins().iconst(types::I64, 0);
+                let bits = self.host_heap(heap, code as i64, h, z, None);
+                let msg = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlags::trusted(), self.ctxp, 32);
+                let success = self.b.ins().icmp_imm(IntCC::Equal, msg, 0);
+                let scalar = self.emit_unword(*ty, bits);
+                self.set(*ok, success);
+                self.set(*value, scalar);
+                self.set(*message, msg);
+            }
             Inst::VecSet { h, i, x } => {
                 let hv = self.get(*h);
                 let iv = self.get(*i);
@@ -1625,6 +1650,8 @@ pub(crate) mod exec {
     pub const OP_MAP_REMOVE: u32 = 70;
     /// IR v1.11: three string handles (receiver, from, to).
     pub const OP_STR_REPLACE: u32 = 71;
+    pub const OP_PARSE_I64: u32 = 72;
+    pub const OP_PARSE_F64: u32 = 73;
 
     fn scalar_text(kind: u64, bits: u64, high: u64) -> String {
         match kind {
@@ -1771,6 +1798,17 @@ pub(crate) mod exec {
             },
             OP_OF_VALUE => sink.heap.text(&scalar_text(a, b, c)),
             OP_STR_REPLACE => sink.heap.str_replace(a, b, c),
+            OP_PARSE_I64 | OP_PARSE_F64 => {
+                let ty = if op == OP_PARSE_I64 {
+                    super::Ty::I64
+                } else {
+                    super::Ty::F64
+                };
+                sink.heap.str_parse(a, ty).map(|(value, message)| {
+                    ctx.scratch = message;
+                    value
+                })
+            }
             OP_VEC_SET => sink.heap.vec_set(a, b, c).map(|_| 0),
             OP_VEC_POP => sink.heap.vec_pop(a).map(|(p, w)| {
                 ctx.scratch = p as u64;

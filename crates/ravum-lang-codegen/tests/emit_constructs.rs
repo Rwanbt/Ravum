@@ -644,8 +644,8 @@ fn main() {
         &[
             ".lines().map(|rv_line| rv_line.to_string()).collect::<Vec<String>>()",
             ".trim().to_string()",
-            ".parse::<i64>()",
-            ".parse::<f64>()",
+            "crate::rv_parse_i64(",
+            "crate::rv_parse_f64(",
         ],
         source,
     );
@@ -746,7 +746,11 @@ fn main() {
     let code = emitted(source);
     assert_emitted(
         &code,
-        &["parse::<i64>()", "parse::<f64>()", ".trim()"],
+        &[
+            "crate::rv_parse_i64(",
+            "crate::rv_parse_f64(",
+            ".map_err(crate::Error::new)",
+        ],
         source,
     );
 }
