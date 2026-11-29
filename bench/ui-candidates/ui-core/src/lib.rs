@@ -555,7 +555,9 @@ impl Ui {
 
     // ---------- events ----------
 
-    fn hit(&self, x: f32, y: f32) -> Option<Path> {
+    /// Chemin du nœud le plus profond atteint par ce point, après clipping.
+    /// Utilisé par l'adaptateur JIT pour traduire un clic en opération Ravum.
+    pub fn hit(&self, x: f32, y: f32) -> Option<Path> {
         // Le plus profond, puis le dernier dans l'ordre (dessiné au-dessus).
         let mut best: Option<&Path> = None;
         for (p, r) in &self.rects {

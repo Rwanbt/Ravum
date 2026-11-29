@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ui_core::Event;
-use ui_shell::{paint, Op, Shell};
+use ui_shell::{jit::JitShell, paint, Op, Shell};
 use vello::kurbo::{Affine, Rect as KRect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
 use vello::util::{DeviceHandle, RenderContext, RenderSurface};
@@ -120,8 +120,58 @@ struct Gfx {
     renderer: Renderer,
 }
 
+enum ShellMode {
+    Rust(Box<Shell>),
+    Jit(Box<JitShell>),
+}
+
+impl ShellMode {
+    fn ui(&self) -> &ui_core::Ui {
+        match self {
+            Self::Rust(shell) => &shell.ui,
+            Self::Jit(shell) => shell.ui(),
+        }
+    }
+
+    fn ui_mut(&mut self) -> &mut ui_core::Ui {
+        match self {
+            Self::Rust(shell) => &mut shell.ui,
+            Self::Jit(shell) => shell.ui_mut(),
+        }
+    }
+
+    fn resize(&mut self, viewport: (f32, f32)) {
+        match self {
+            Self::Rust(shell) => shell.resize(viewport),
+            Self::Jit(shell) => shell.ui_mut().resize(viewport),
+        }
+    }
+
+    fn event(&mut self, event: &Event) -> bool {
+        match self {
+            Self::Rust(shell) => shell.event(event),
+            Self::Jit(shell) => {
+                let mut changed = false;
+                if let Event::Click { x, y } = event {
+                    let path = shell.ui().hit(*x, *y);
+                    if let Some(path) = path {
+                        match shell.click(&path) {
+                            Ok(true) => changed = true,
+                            Ok(false) => {}
+                            Err(error) => eprintln!("JIT refusé : {error}"),
+                        }
+                    }
+                }
+                shell.ui_mut().dispatch(event);
+                let _ = shell.ui_mut().take_clicks();
+                changed
+            }
+        }
+    }
+}
+
 struct App {
-    shell: Shell,
+    shell: ShellMode,
     warm: Option<std::thread::JoinHandle<Warm>>,
     cx: Option<RenderContext>,
     text: Option<Rc<RefCell<Text>>>,
@@ -156,7 +206,7 @@ impl App {
 
     fn draw(&mut self) {
         let s = self.scale();
-        let ops = paint(&self.shell.ui);
+        let ops = paint(self.shell.ui());
         let engine = self.text.clone().expect("text engine");
         let mut engine = engine.borrow_mut();
         let mut sc = vello::Scene::new();
@@ -279,14 +329,25 @@ impl App {
         w.last = Some(read.clone());
         match read {
             Err(e) => eprintln!("habillage illisible ({e}) : l'actif reste en place"),
-            Ok(text) => match self.shell.reload_skin(&text) {
-                Ok(level) => {
-                    eprintln!("habillage activé : {level:?}");
-                    if let Some(g) = &self.gfx {
-                        g.window.request_redraw();
+            Ok(text) => match &mut self.shell {
+                ShellMode::Rust(shell) => match shell.reload_skin(&text) {
+                    Ok(level) => {
+                        eprintln!("habillage activé : {level:?}");
+                        if let Some(g) = &self.gfx {
+                            g.window.request_redraw();
+                        }
                     }
-                }
-                Err(e) => eprintln!("habillage refusé : {e:?} ; l'actif reste en place"),
+                    Err(e) => eprintln!("habillage refusé : {e:?} ; l'actif reste en place"),
+                },
+                ShellMode::Jit(shell) => match shell.reload_source(&text) {
+                    Ok(report) => {
+                        eprintln!("source JIT activée : {report}");
+                        if let Some(g) = &self.gfx {
+                            g.window.request_redraw();
+                        }
+                    }
+                    Err(e) => eprintln!("source JIT refusée : {e} ; l'active reste en place"),
+                },
             },
         }
     }
@@ -308,7 +369,11 @@ impl ApplicationHandler for App {
             return;
         }
         let attrs = WindowAttributes::default()
-            .with_title("Ravum UI — application 0")
+            .with_title(if matches!(self.shell, ShellMode::Jit(_)) {
+                "Ravum UI — JIT same-process"
+            } else {
+                "Ravum UI — application 0"
+            })
             .with_surface_size(winit::dpi::LogicalSize::new(1024.0, 700.0));
         let window: Arc<dyn Window> = Arc::from(el.create_window(attrs).expect("window"));
         let size = window.surface_size();
@@ -332,7 +397,7 @@ impl ApplicationHandler for App {
         // From here on, `ui-core` lays text out with Parley's real metrics
         // (in logical pixels) instead of the monospace stand-in.
         let m = text.clone();
-        let measured = self.shell.ui.set_measure(Rc::new(move |t: &str| {
+        let measured = self.shell.ui_mut().set_measure(Rc::new(move |t: &str| {
             let mut m = m.borrow_mut();
             let l = m.layout(t, 1.0);
             (l.width(), l.height())
@@ -427,8 +492,22 @@ impl ApplicationHandler for App {
 
 fn main() {
     let warm = std::thread::spawn(warm);
+    let jit = std::env::args_os().any(|arg| arg == "--jit");
+    let source =
+        std::env::var("UI_SHELL_SOURCE").unwrap_or_else(|_| ui_shell::jit::DEMO_SOURCE.to_string());
+    let shell = if jit {
+        match JitShell::new((1024.0, 700.0), &source) {
+            Ok(shell) => ShellMode::Jit(Box::new(shell)),
+            Err(error) => {
+                eprintln!("impossible de démarrer le prototype JIT : {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        ShellMode::Rust(Box::new(Shell::new((1024.0, 700.0))))
+    };
     let app = App {
-        shell: Shell::new((1024.0, 700.0)),
+        shell,
         warm: Some(warm),
         cx: None,
         text: None,
