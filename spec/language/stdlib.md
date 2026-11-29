@@ -929,3 +929,32 @@ fn f(a: &Arena<i64>, h: Handle<i64>) -> i64 { let o = a.get(h); 0 }
 // NÉGATIF — E-TYP-CMP (pas d'ordre sur un handle)
 fn g(h: Handle<i64>, k: Handle<i64>) -> bool { h < k }
 ```
+
+## 22. `std::ui` (flux de vue, RFC-STD-UI)
+
+Module optionnel, importé par `use std::ui`. La RFC reste **PROPOSED** ;
+cette section décrit la première tranche autorisée par UI-D22–UI-D25.
+
+```rv
+opaque type NodeId;
+
+pub fn node(key: u64) -> NodeId effects(ui, alloc)
+pub fn retire(id: NodeId) -> bool effects(ui, alloc)
+pub fn emit_begin(id: NodeId) effects(ui, alloc)
+pub fn emit_dir(id: NodeId, dir: u32) effects(ui, alloc)
+pub fn emit_len(id: NodeId, prop: u32, kind: u32, value: f32) effects(ui, alloc)
+pub fn emit_style(id: NodeId, prop: u32, value: f32) effects(ui, alloc)
+pub fn emit_text(id: NodeId, s: &str) effects(ui, alloc)
+pub fn emit_end(id: NodeId) effects(ui, alloc)
+pub fn snapshot() -> String effects(ui, alloc)
+```
+
+| ID | Règle | Niveau |
+|---|---|---|
+| STD-22.1 | `NodeId` est un handle générationnel opaque, `Copy`, comparable uniquement par `==`/`!=`. `node(key)` est idempotent tant que la clé est vivante. `retire` invalide l'ancien handle ; une réallocation de la même clé utilise une génération supérieure. | MUST |
+| STD-22.2 | `emit_begin`/`emit_end` délimitent un arbre à une racine. Style et texte ne s'appliquent qu'au nœud courant. Une imbrication invalide, un handle périmé ou une valeur de registre inconnue est un panic au message fixe. | MUST |
+| STD-22.3 | Registre v1 : `dir` 0=Row/1=Column ; `len.prop` 0=width/1=height ; `len.kind` 0=Auto/1=Fixed/2=Fill ; `style.prop` 0=padding/1=gap/2=offset_x/3=offset_y/4=scroll/5=focusable. Longueurs, padding et gap sont finis et ≥0 ; offsets finis ; booléens égaux aux bits de 0.0 ou 1.0. | MUST |
+| STD-22.4 | La file est bornée à 1 000 000 événements, 64 Mio de texte, 2^20 emplacements et des générations 24 bits. `snapshot` rend le flux canonique versionné `ui-events-v1`, avec clés décimales, flottants en bits hexadécimaux et texte UTF-8 échappé ; sa taille est plafonnée à 128 Mio ; le cumul comptable des snapshots rendus par transaction est plafonné à 128 Mio, chaque appel réservant sa taille plus 96 octets de surcoût tas/conteneur, et 1024 appels sont admis par transaction. Ces limites sont calculées avant allocation, au-delà `panic: ui: snapshot limit exceeded`. | MUST |
+| STD-22.5 | `ui` est interdit par `pure` et `rt`. Toute instruction UI touche le tas et est refusée dans un module temps réel (INV-05). | MUST |
+| STD-22.6 | La publication rustc, l'interpréteur IR v1.14 et le JIT exécutent le même runtime partagé et produisent le même snapshot octet pour octet. | MUST |
+| STD-22.7 | `NodeId` appartient à la file du run et ne traverse pas `thread::spawn` ni un canal (`E-CONC-NOT-TRANSFERABLE`). Une cible de `thread::spawn` dont la fermeture transitive contient l'effet `ui` est également refusée, même si elle crée ses propres nœuds localement. | MUST |

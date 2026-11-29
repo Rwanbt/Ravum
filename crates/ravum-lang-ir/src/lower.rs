@@ -151,8 +151,10 @@ pub fn map_ty(t: &Type) -> R<Ty> {
     if let Some(what) = wide_container {
         return unsupported(format!("{what} needs a 128-bit heap word"));
     }
-    // STD-21.9: a handle is one packed word.
-    if ravum_lang_sema::builtins::is_handle_type(t) {
+    // STD-21.9 / RFC-STD-UI: handles are one packed word.
+    if ravum_lang_sema::builtins::is_handle_type(t)
+        || ravum_lang_sema::builtins::is_ui_node_id_type(t)
+    {
         return Ok(Ty::U64);
     }
     if is_map(t) {
@@ -230,7 +232,10 @@ impl<'a> Layouts<'a> {
     fn is_agg(t: &Type) -> bool {
         // `Map<K, V>` / `Arena<T>` are heap objects, `Handle<T>` a scalar
         // word: none is an aggregate.
-        if is_map(t) || ravum_lang_sema::builtins::is_handle_type(t) {
+        if is_map(t)
+            || ravum_lang_sema::builtins::is_handle_type(t)
+            || ravum_lang_sema::builtins::is_ui_node_id_type(t)
+        {
             return false;
         }
         matches!(
@@ -5589,6 +5594,118 @@ impl<'a> FnLower<'a> {
                     Ty::F64
                 };
                 self.parse_number(e, text, ty)
+            }
+            Some(CallTarget::BuiltinFn { path }) if path.starts_with("std::ui::") => {
+                let name = &path["std::ui::".len()..];
+                match name {
+                    "node" => {
+                        let [key] = args else {
+                            return Err(LowerError::MissingFact("arity of `ui::node`".into()));
+                        };
+                        let key = self.expr(key)?;
+                        let dst = self.new_local(Ty::U64);
+                        self.emit(Inst::UiNode { dst, key });
+                        Ok(dst)
+                    }
+                    "retire" => {
+                        let [id] = args else {
+                            return Err(LowerError::MissingFact("arity of `ui::retire`".into()));
+                        };
+                        let id = self.expr(id)?;
+                        let dst = self.new_local(Ty::Bool);
+                        self.emit(Inst::UiRetire { dst, id });
+                        Ok(dst)
+                    }
+                    "snapshot" => {
+                        if !args.is_empty() {
+                            return Err(LowerError::MissingFact("arity of `ui::snapshot`".into()));
+                        }
+                        let dst = self.new_local(Ty::Obj);
+                        self.emit(Inst::UiSnapshot { dst });
+                        Ok(dst)
+                    }
+                    "emit_begin" | "emit_end" => {
+                        let [id] = args else {
+                            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                        };
+                        let id = self.expr(id)?;
+                        let op = if name == "emit_begin" {
+                            UiOp::Begin
+                        } else {
+                            UiOp::End
+                        };
+                        self.emit(Inst::UiEmit {
+                            op,
+                            id,
+                            a: None,
+                            b: None,
+                            c: None,
+                        });
+                        Ok(self.unit())
+                    }
+                    "emit_dir" => {
+                        let [id, dir] = args else {
+                            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                        };
+                        let (id, a) = (self.expr(id)?, self.expr(dir)?);
+                        self.emit(Inst::UiEmit {
+                            op: UiOp::Dir,
+                            id,
+                            a: Some(a),
+                            b: None,
+                            c: None,
+                        });
+                        Ok(self.unit())
+                    }
+                    "emit_len" => {
+                        let [id, prop, kind, value] = args else {
+                            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                        };
+                        let (id, a, b, c) = (
+                            self.expr(id)?,
+                            self.expr(prop)?,
+                            self.expr(kind)?,
+                            self.expr(value)?,
+                        );
+                        self.emit(Inst::UiEmit {
+                            op: UiOp::Len,
+                            id,
+                            a: Some(a),
+                            b: Some(b),
+                            c: Some(c),
+                        });
+                        Ok(self.unit())
+                    }
+                    "emit_style" => {
+                        let [id, prop, value] = args else {
+                            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                        };
+                        let (id, a, b) = (self.expr(id)?, self.expr(prop)?, self.expr(value)?);
+                        self.emit(Inst::UiEmit {
+                            op: UiOp::Style,
+                            id,
+                            a: Some(a),
+                            b: Some(b),
+                            c: None,
+                        });
+                        Ok(self.unit())
+                    }
+                    "emit_text" => {
+                        let [id, text] = args else {
+                            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                        };
+                        let (id, a) = (self.expr(id)?, self.expr(text)?);
+                        self.emit(Inst::UiEmit {
+                            op: UiOp::Text,
+                            id,
+                            a: Some(a),
+                            b: None,
+                            c: None,
+                        });
+                        Ok(self.unit())
+                    }
+                    _ => unsupported(format!("builtin `{path}`")),
+                }
             }
             Some(CallTarget::BuiltinFn { path }) if path == "std::string::join" => {
                 let [parts, sep] = args else {

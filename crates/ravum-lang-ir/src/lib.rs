@@ -24,6 +24,7 @@ pub mod lower;
 pub mod mono;
 
 pub use ir::{Module, IR_VERSION};
+pub use ravum_lang_sema::ui_runtime::{UiError, UiEvent, UiQueue};
 
 use ravum_lang_sema::syntax::{parser, SourceMap, LANGUAGE_EDITION};
 use ravum_lang_sema::{check, CheckOptions, Profile};

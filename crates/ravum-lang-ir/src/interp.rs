@@ -170,6 +170,13 @@ fn run_with_output_here(module: &Module, entry: &str, steps: u64) -> (RunOutcome
         Err(Stop::Diverge) => RunOutcome::Diverge,
         Err(Stop::Fault(s)) => RunOutcome::Fault(s),
     };
+    let r = match r {
+        RunOutcome::Value(_) => match m.out.ui.finish() {
+            Ok(()) => r,
+            Err(e) => RunOutcome::Panic(e.message().to_string()),
+        },
+        other => other,
+    };
     (r, m.out)
 }
 
@@ -281,12 +288,17 @@ pub fn from_word(ty: Ty, w: u64) -> Result<Val, crate::heap::HeapStop> {
     })
 }
 
+fn ui_stop(e: ravum_lang_sema::ui_runtime::UiError) -> Stop {
+    Stop::Panic(e.message().to_string())
+}
+
 fn heap_stop(e: crate::heap::HeapStop) -> Stop {
     match e {
         e @ (crate::heap::HeapStop::IndexOutOfBounds { .. } | crate::heap::HeapStop::Panic(_)) => {
             Stop::Panic(e.message())
         }
         crate::heap::HeapStop::Fault(m) => Stop::Fault(m.to_string()),
+        crate::heap::HeapStop::Ui(e) => Stop::Panic(e.message().to_string()),
     }
 }
 
@@ -299,6 +311,8 @@ pub struct Output {
     /// IR v1.4: text written to [`Stream::Note`], appended to the message of
     /// the trap that follows it.
     pub note: String,
+    /// IR v1.14: renderer-neutral UI commands emitted by this run.
+    pub ui: ravum_lang_sema::ui_runtime::UiQueue,
 }
 
 impl<'m> Machine<'m> {
@@ -459,6 +473,49 @@ impl<'m> Machine<'m> {
                 slots[*value as usize] = from_word(*ty, bits).map_err(heap_stop)?;
                 slots[*message as usize] = Val::Int(Ty::Obj, msg as i128);
             }
+            Inst::UiNode { dst, key } => {
+                let key = to_word(slots[*key as usize]).map_err(heap_stop)?;
+                let id = self.out.ui.node(key).map_err(ui_stop)?;
+                slots[*dst as usize] = Val::Int(Ty::U64, id as i128);
+            }
+            Inst::UiRetire { dst, id } => {
+                let id = to_word(slots[*id as usize]).map_err(heap_stop)?;
+                let retired = self.out.ui.retire(id).map_err(ui_stop)?;
+                slots[*dst as usize] = Val::Bool(retired);
+            }
+            Inst::UiSnapshot { dst } => {
+                let text = self.out.ui.snapshot().map_err(ui_stop)?;
+                let h = self.heap.text(&text).map_err(heap_stop)?;
+                slots[*dst as usize] = Val::Int(Ty::Obj, h as i128);
+            }
+            Inst::UiEmit { op, id, a, b, c } => {
+                let id = to_word(slots[*id as usize]).map_err(heap_stop)?;
+                let word = |x: &Option<Local>| {
+                    x.map(|l| to_word(slots[l as usize]).map_err(heap_stop))
+                        .unwrap_or(Ok(0))
+                };
+                let result = match op {
+                    UiOp::Begin => self.out.ui.begin(id),
+                    UiOp::End => self.out.ui.end(id),
+                    UiOp::Dir => self.out.ui.dir(id, word(a)? as u32),
+                    UiOp::Len => self.out.ui.len(
+                        id,
+                        word(a)? as u32,
+                        word(b)? as u32,
+                        f32::from_bits(word(c)? as u32),
+                    ),
+                    UiOp::Style => {
+                        self.out
+                            .ui
+                            .style(id, word(a)? as u32, f32::from_bits(word(b)? as u32))
+                    }
+                    UiOp::Text => {
+                        let text = self.heap.str(word(a)?).map_err(heap_stop)?.to_string();
+                        self.out.ui.text(id, &text)
+                    }
+                };
+                result.map_err(ui_stop)?;
+            }
             Inst::VecSet { h, i, x } => {
                 self.heap
                     .vec_set(
@@ -616,6 +673,10 @@ impl<'m> Machine<'m> {
                     | Inst::HeapOfValue { .. }
                     | Inst::StrReplace { .. }
                     | Inst::StrParse { .. }
+                    | Inst::UiNode { .. }
+                    | Inst::UiRetire { .. }
+                    | Inst::UiEmit { .. }
+                    | Inst::UiSnapshot { .. }
                     | Inst::VecSet { .. }
                     | Inst::VecPop { .. }
                     | Inst::MapGet { .. }

@@ -445,7 +445,18 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     ),
                 );
             }
-            if !is_transferable(ty) {
+            let holds_ui_node = self.holds_ui_node(ty, &mut Vec::new());
+            if holds_ui_node {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    target.span,
+                    format!(
+                        "the {what} type `{ty}` of `{}` holds a `NodeId`, which cannot cross threads (STD-22.7)",
+                        sig.name
+                    ),
+                );
+            }
+            if !holds_ui_node && !is_transferable(ty) {
                 self.error(
                     "E-CONC-NOT-TRANSFERABLE",
                     target.span,
@@ -525,8 +536,16 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 format!("`{ret}` holds an `Arena`, which never crosses threads (STD-21.13)"),
             );
         }
+        let holds_ui_node = self.holds_ui_node(&ret, &mut Vec::new());
+        if sig.path == "std::sync::channel" && holds_ui_node {
+            self.error(
+                "E-CONC-NOT-TRANSFERABLE",
+                span,
+                format!("`{ret}` holds a `NodeId`, which cannot cross threads (STD-22.7)"),
+            );
+        }
         // CONC-4.1: a channel carries only transferable values.
-        if sig.path == "std::sync::channel" && !is_transferable(&ret) {
+        if sig.path == "std::sync::channel" && !holds_ui_node && !is_transferable(&ret) {
             self.error(
                 "E-CONC-NOT-TRANSFERABLE",
                 span,
@@ -613,7 +632,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     && (a_ty.is_int()
                         || a_ty.is_float()
                         || a_ty == Type::Bool
-                        || a_ty == Type::Char));
+                        || a_ty == Type::Char
+                        || builtins::is_handle_type(&a_ty)
+                        || builtins::is_ui_node_id_type(&a_ty)));
             if !comparable && !matches!(a_ty, Type::Error) {
                 self.error(
                     "E-TYP-EQ",
@@ -916,6 +937,49 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     /// STD-21.13: does a value of `ty` contain an `Arena`, directly, in a
     /// type argument, or in a field or variant of a user type (`seen` guards
     /// recursive types)?
+    pub(super) fn holds_ui_node(&self, ty: &Type, seen: &mut Vec<NodeId>) -> bool {
+        match ty {
+            Type::Nominal { def, args, .. } => {
+                if *def == builtins::PRELUDE_UI_NODE_ID_DEF {
+                    return true;
+                }
+                if args.iter().any(|a| self.holds_ui_node(a, seen)) {
+                    return true;
+                }
+                if seen.contains(def) {
+                    return false;
+                }
+                seen.push(*def);
+                if let Some(info) = self.facts.structs.get(def) {
+                    let fields: Vec<Type> = info.fields.iter().map(|f| f.ty.clone()).collect();
+                    return fields.iter().any(|t| self.holds_ui_node(t, seen));
+                }
+                if let Some(info) = self.facts.enums.get(def) {
+                    let payloads: Vec<Type> = info
+                        .variants
+                        .iter()
+                        .flat_map(|v| {
+                            v.tuple_types
+                                .iter()
+                                .chain(v.fields.iter().map(|f| &f.ty))
+                                .cloned()
+                        })
+                        .collect();
+                    return payloads.iter().any(|t| self.holds_ui_node(t, seen));
+                }
+                false
+            }
+            Type::Ref { inner, .. }
+            | Type::Vec(inner)
+            | Type::Option(inner)
+            | Type::Slice(inner)
+            | Type::Array { elem: inner, .. } => self.holds_ui_node(inner, seen),
+            Type::Result(a, b) => self.holds_ui_node(a, seen) || self.holds_ui_node(b, seen),
+            Type::Tuple(items) => items.iter().any(|t| self.holds_ui_node(t, seen)),
+            _ => false,
+        }
+    }
+
     pub(super) fn holds_arena(&self, ty: &Type, seen: &mut Vec<NodeId>) -> bool {
         match ty {
             Type::Nominal { def, args, .. } => {

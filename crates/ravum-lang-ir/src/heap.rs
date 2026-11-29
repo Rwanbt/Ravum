@@ -125,6 +125,8 @@ pub enum HeapStop {
     Panic(&'static str),
     /// A fault: invalid handle (a compiler bug) or the heap limit.
     Fault(&'static str),
+    /// IR v1.14: a renderer-neutral UI queue error (fixed message).
+    Ui(ravum_lang_sema::ui_runtime::UiError),
 }
 
 #[derive(Debug, Default)]
@@ -143,6 +145,7 @@ impl HeapStop {
                 format!("index out of bounds: the len is {len} but the index is {index}")
             }
             HeapStop::Panic(m) | HeapStop::Fault(m) => m.to_string(),
+            HeapStop::Ui(e) => e.message().to_string(),
         }
     }
 }

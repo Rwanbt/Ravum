@@ -45,6 +45,7 @@ Ce répertoire contient les **propositions d'ingénierie** qui ne sont ni des AD
 | [RFC-E11-SQLITE](RFC-E11-SQLITE.md) | E11 : dépendances natives générales (`[native]`, digest, `-L`/`-l`, D7 élargi), puis `std::sqlite` en `.rv` (D-19-4) | `PROPOSED` | 2026-11-19 | `ravum-store` (Rust) | 023, 025 |
 | [RFC-E11-HOT-RELOAD](RFC-E11-HOT-RELOAD.md) | E11 : modèle `init`/`step`, digest de schéma d'état, remplacement entre deux étapes, refus fail-closed | `PROPOSED` | 2026-11-19 | `ravum-patch-host` (ABI DSP) | 012, 020 |
 | [RFC-E11-DSP-BLOCK](RFC-E11-DSP-BLOCK.md) | E11 : réouverture du bloc DSP (A2 annulée par D-18-2), profil `rt`, digest commun au hot reload | `PROPOSED` | 2026-11-19 | `ravum-patch-host`, `examples/dsp-gain-iir` | — |
+| [RFC-STD-UI](RFC-STD-UI.md) | Vue typée `std::ui`, handles générationnels et flux d’événements partagé publication/IR/JIT | `PROPOSED` (UI-D22–UI-D25) | 2026-11-29 | runtime et file d’événements ; prototype visuel à venir | — |
 
 ## Relation avec les autres documents
 

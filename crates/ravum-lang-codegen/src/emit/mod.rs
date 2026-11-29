@@ -675,6 +675,7 @@ impl<'a> Emitter<'a> {
         buf.line("fn main() -> std::process::ExitCode {");
         buf.indent += 1;
         buf.line("crate::rv_install_panic_hook();");
+        buf.line("crate::rv_ui_reset();");
         match self.index.user_main {
             Some(id) => {
                 let path = self.item_path(id)?;
@@ -683,10 +684,13 @@ impl<'a> Emitter<'a> {
                 match ret {
                     RetKind::Unit => {
                         buf.line(&format!("{}();", path));
+                        buf.line("crate::rv_ui_finish();");
                         buf.line("std::process::ExitCode::SUCCESS");
                     }
                     RetKind::Result => {
-                        buf.line(&format!("match {}() {{", path));
+                        buf.line(&format!("let rv_user_result = {}();", path));
+                        buf.line("crate::rv_ui_finish();");
+                        buf.line("match rv_user_result {");
                         buf.indent += 1;
                         buf.line("Ok(()) => std::process::ExitCode::SUCCESS,");
                         buf.line("Err(rv_error) => {");
@@ -706,6 +710,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             None => {
+                buf.line("crate::rv_ui_finish();");
                 buf.line("eprintln!(\"error: this Ravum program has no `main` function\");");
                 buf.line("std::process::ExitCode::from(1)");
             }

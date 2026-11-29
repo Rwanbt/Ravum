@@ -17,7 +17,8 @@
 //! checker decides effects and the CLI compiles with `-C overflow-checks=on`.
 
 /// Runtime prelude source, inserted verbatim after the crate-level attributes.
-pub const PRELUDE: &str = r##"// ---------------------------------------------------------------------------
+pub const PRELUDE: &str = concat!(
+    r##"// ---------------------------------------------------------------------------
 // Ravum Core 1.0 runtime prelude (generated; do not edit by hand).
 //
 // Safe Rust only: no `unsafe`, no raw pointers, no `transmute`. Generated
@@ -87,7 +88,12 @@ fn rv_take_test_panic() -> Option<String> {
 
 /// Run one generated test function; print `test <name> ... ok|FAILED`.
 pub fn rv_test(name: &str, test: fn()) -> bool {
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::rv_ui_reset();
+        let result = test();
+        crate::rv_ui_finish();
+        result
+    }));
     match outcome {
         Ok(()) => {
             println!("test {} ... ok", name);
@@ -105,7 +111,12 @@ pub fn rv_test(name: &str, test: fn()) -> bool {
 /// Run one generated `test fn` that returns `Result<(), Error>`:
 /// `Ok(())` succeeds, `Err(error)` fails with the error message, a panic fails.
 pub fn rv_test_result(name: &str, test: fn() -> Result<(), Error>) -> bool {
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::rv_ui_reset();
+        let result = test();
+        crate::rv_ui_finish();
+        result
+    }));
     match outcome {
         Ok(Ok(())) => {
             println!("test {} ... ok", name);
@@ -2372,7 +2383,16 @@ where
         );
     }
 }
-"##;
+"##,
+    include_str!("../../ravum-lang-sema/src/ui_runtime_impl.rs"),
+    include_str!("ui_prelude.rs"),
+);
+
+/// Shared bounded UI queue, embedded from the canonical sema implementation.
+pub const UI_RUNTIME: &str = ravum_lang_sema::ui_runtime::RUST_SOURCE;
+
+/// Publication wrappers and the opaque Ravum-facing node handle.
+pub const UI_PRELUDE: &str = include_str!("ui_prelude.rs");
 
 /// Reload runtime (RFC-E11-HOT-RELOAD), appended after [`PRELUDE`] only when a
 /// program is built with `GenOptions::reload`. Safe Rust only, like the
@@ -2725,7 +2745,12 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
         };
         match verb {
             "schema" => rv_reply(&format!("schema {} {}", schema, old_schema.unwrap_or("-"))),
-            "init" => match rv_guard(init) {
+            "init" => match rv_guard(|| {
+                crate::rv_ui_reset();
+                let value = init();
+                crate::rv_ui_finish();
+                value
+            }) {
                 Ok(value) => {
                     state = Some(value);
                     rv_reply("ok");
@@ -2742,7 +2767,12 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
             "migrate" => match (migrate, rv_canon_parse::<O>(rest)) {
                 (None, _) => rv_reply("err this module has no `migrate`"),
                 (Some(_), Err(text)) => rv_reply(&format!("err {}", rv_one_line(&text))),
-                (Some(convert), Ok(old)) => match rv_guard(move || convert(old)) {
+                (Some(convert), Ok(old)) => match rv_guard(move || {
+                    crate::rv_ui_reset();
+                    let value = convert(old);
+                    crate::rv_ui_finish();
+                    value
+                }) {
                     Ok(value) => {
                         state = Some(value);
                         rv_reply("ok");
@@ -2755,7 +2785,12 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
                 Some(current) => {
                     let before = current.clone();
                     let event = rest.to_string();
-                    match rv_guard(move || step(before, event)) {
+                    match rv_guard(move || {
+                        crate::rv_ui_reset();
+                        let value = step(before, event);
+                        crate::rv_ui_finish();
+                        value
+                    }) {
                         Ok(value) => {
                             state = Some(value);
                             rv_reply("ok");
@@ -2786,17 +2821,23 @@ mod tests {
         assert!(PRELUDE.contains("pub fn rv_assert_eq<"));
         assert!(PRELUDE.contains("pub fn rv_test("));
         assert!(PRELUDE.contains("pub fn rv_test_result("));
+        assert!(PRELUDE.contains(super::UI_RUNTIME));
+        assert!(PRELUDE.ends_with(super::UI_PRELUDE));
         // The reload runtime is safe Rust too, and holds the protocol entry.
         assert!(!super::RELOAD_PRELUDE.contains("unsafe"));
         assert!(!super::RELOAD_PRELUDE.contains("*mut "));
         assert!(super::RELOAD_PRELUDE.contains("pub fn rv_reload_main<"));
-        for forbidden in ["unsafe fn", "unsafe {", "transmute(", "*const ", "*mut "] {
-            assert!(
-                !PRELUDE.contains(forbidden),
-                "prelude must not use `{forbidden}`"
-            );
+        for source in [PRELUDE, super::UI_RUNTIME, super::UI_PRELUDE] {
+            for forbidden in ["unsafe fn", "unsafe {", "transmute(", "*const ", "*mut "] {
+                assert!(
+                    !source.contains(forbidden),
+                    "prelude must not use `{forbidden}`"
+                );
+            }
         }
         assert!(PRELUDE.ends_with('\n'));
+        assert!(super::UI_RUNTIME.ends_with('\n'));
+        assert!(super::UI_PRELUDE.ends_with('\n'));
     }
 
     #[test]

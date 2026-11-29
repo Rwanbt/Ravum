@@ -33,7 +33,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module as _};
 use ravum_lang_ir::interp::{range, RunOutcome, Val};
-use ravum_lang_ir::ir::{BinOp, Const, Inst, Module, PrintArg, Stream, Term, Ty, UnOp};
+use ravum_lang_ir::ir::{BinOp, Const, Inst, Module, PrintArg, Stream, Term, Ty, UiOp, UnOp};
 
 /// Runtime context shared by all compiled functions of one run.
 #[repr(C)]
@@ -86,6 +86,8 @@ pub(crate) const CODE_VEC_OOB: u32 = u32::MAX - 3;
 /// IR v1.8: a heap panic with a fixed text, `HEAP_PANICS[scratch]`
 /// (STD-21.9).
 pub(crate) const CODE_HEAP_PANIC: u32 = u32::MAX - 4;
+/// IR v1.14: a UI queue error; `scratch` is its stable numeric code.
+pub(crate) const CODE_UI_PANIC: u32 = u32::MAX - 5;
 pub(crate) const HEAP_PANICS: [&str; 2] = ["too many arenas in this run", "arena is full"];
 
 /// A compiled IR module, ready to run.
@@ -862,6 +864,54 @@ impl Gen<'_, '_> {
                 let (h, from, to) = (self.get(*h), self.get(*from), self.get(*to));
                 let out = self.host_heap(heap, exec::OP_STR_REPLACE as i64, h, from, Some(to));
                 self.set(*dst, out);
+            }
+            Inst::UiNode { dst, key } => {
+                let key = self.get(*key);
+                let key = self.emit_word(Ty::U64, key);
+                let z = self.b.ins().iconst(types::I64, 0);
+                let id = self.host_heap(heap, exec::OP_UI_NODE as i64, key, z, None);
+                self.set(*dst, id);
+            }
+            Inst::UiRetire { dst, id } => {
+                let id = self.get(*id);
+                let z = self.b.ins().iconst(types::I64, 0);
+                let retired = self.host_heap(heap, exec::OP_UI_RETIRE as i64, id, z, None);
+                let yes = self.b.ins().icmp_imm(IntCC::NotEqual, retired, 0);
+                self.set(*dst, yes);
+            }
+            Inst::UiSnapshot { dst } => {
+                let z = self.b.ins().iconst(types::I64, 0);
+                let text = self.host_heap(heap, exec::OP_UI_SNAPSHOT as i64, z, z, None);
+                self.set(*dst, text);
+            }
+            Inst::UiEmit { op, id, a, b, c } => {
+                let id = self.get(*id);
+                let z = self.b.ins().iconst(types::I64, 0);
+                let word = |me: &mut Self, x: &Option<u32>| match x {
+                    Some(l) => {
+                        let t = me.local_ty(*l);
+                        let v = me.get(*l);
+                        me.emit_word(t, v)
+                    }
+                    None => me.b.ins().iconst(types::I64, 0),
+                };
+                let (code, b, c) = match op {
+                    UiOp::Begin => (exec::OP_UI_BEGIN, z, z),
+                    UiOp::End => (exec::OP_UI_END, z, z),
+                    UiOp::Dir => (exec::OP_UI_DIR, word(self, a), z),
+                    UiOp::Len => {
+                        let prop = self.get(a.unwrap());
+                        let prop = self.emit_word(Ty::U32, prop);
+                        let kind = self.get(b.unwrap());
+                        let kind = self.emit_word(Ty::U32, kind);
+                        let shifted = self.b.ins().ishl_imm(kind, 32);
+                        let packed = self.b.ins().bor(prop, shifted);
+                        (exec::OP_UI_LEN, packed, word(self, c))
+                    }
+                    UiOp::Style => (exec::OP_UI_STYLE, word(self, a), word(self, b)),
+                    UiOp::Text => (exec::OP_UI_TEXT, word(self, a), z),
+                };
+                self.host_heap(heap, code as i64, id, b, Some(c));
             }
             Inst::StrParse {
                 ty,
@@ -1652,6 +1702,16 @@ pub(crate) mod exec {
     pub const OP_STR_REPLACE: u32 = 71;
     pub const OP_PARSE_I64: u32 = 72;
     pub const OP_PARSE_F64: u32 = 73;
+    /// IR v1.14 UI queue operations. All carry only portable 64-bit words.
+    pub const OP_UI_NODE: u32 = 74;
+    pub const OP_UI_RETIRE: u32 = 75;
+    pub const OP_UI_BEGIN: u32 = 76;
+    pub const OP_UI_DIR: u32 = 77;
+    pub const OP_UI_LEN: u32 = 78;
+    pub const OP_UI_STYLE: u32 = 79;
+    pub const OP_UI_TEXT: u32 = 80;
+    pub const OP_UI_END: u32 = 81;
+    pub const OP_UI_SNAPSHOT: u32 = 82;
 
     fn scalar_text(kind: u64, bits: u64, high: u64) -> String {
         match kind {
@@ -1809,6 +1869,60 @@ pub(crate) mod exec {
                     value
                 })
             }
+            OP_UI_NODE => sink
+                .out
+                .ui
+                .node(a)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_RETIRE => sink
+                .out
+                .ui
+                .retire(a)
+                .map(u64::from)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_BEGIN => sink
+                .out
+                .ui
+                .begin(a)
+                .map(|_| 0)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_DIR => sink
+                .out
+                .ui
+                .dir(a, b as u32)
+                .map(|_| 0)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_LEN => sink
+                .out
+                .ui
+                .len(a, b as u32, (b >> 32) as u32, f32::from_bits(c as u32))
+                .map(|_| 0)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_STYLE => sink
+                .out
+                .ui
+                .style(a, b as u32, f32::from_bits(c as u32))
+                .map(|_| 0)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_TEXT => match sink.heap.str(b) {
+                Ok(text) => sink
+                    .out
+                    .ui
+                    .text(a, text)
+                    .map(|_| 0)
+                    .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+                Err(_) => Err(ravum_lang_ir::heap::HeapStop::Fault("not a string")),
+            },
+            OP_UI_END => sink
+                .out
+                .ui
+                .end(a)
+                .map(|_| 0)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_SNAPSHOT => match sink.out.ui.snapshot() {
+                Ok(text) => sink.heap.text(&text),
+                Err(e) => Err(ravum_lang_ir::heap::HeapStop::Ui(e)),
+            },
             OP_VEC_SET => sink.heap.vec_set(a, b, c).map(|_| 0),
             OP_VEC_POP => sink.heap.vec_pop(a).map(|(p, w)| {
                 ctx.scratch = p as u64;
@@ -1852,6 +1966,11 @@ pub(crate) mod exec {
                 } else {
                     super::CODE_BAD_HANDLE
                 };
+                0
+            }
+            Err(HeapStop::Ui(e)) => {
+                ctx.code = super::CODE_UI_PANIC;
+                ctx.scratch = u64::from(e.code());
                 0
             }
         }
@@ -1936,6 +2055,7 @@ impl Compiled {
             stack_budget: 0,
         };
         let r = call_nullary(code, &mut ctx, f.ret, &self.messages);
+        let r = finish_ui(r, &sink.out);
         (with_note(r, &sink.out), sink.out)
     }
 }
@@ -1943,6 +2063,16 @@ impl Compiled {
 /// Call a no-argument entry returning `ret` and decode its outcome.
 /// IR v1.4: a trap's message carries the note written just before it
 /// (the values of a violated contract), as in the interpreter.
+pub(crate) fn finish_ui(r: RunOutcome, out: &ravum_lang_ir::interp::Output) -> RunOutcome {
+    match r {
+        RunOutcome::Value(_) => match out.ui.finish() {
+            Ok(()) => r,
+            Err(e) => RunOutcome::Panic(e.message().to_string()),
+        },
+        other => other,
+    }
+}
+
 pub(crate) fn with_note(r: RunOutcome, out: &ravum_lang_ir::interp::Output) -> RunOutcome {
     match r {
         RunOutcome::Panic(m) if !out.note.is_empty() => {
@@ -2007,6 +2137,11 @@ pub(crate) fn call_nullary(
         }
         CODE_BAD_HANDLE => RunOutcome::Fault("invalid object handle".into()),
         CODE_NO_HEAP => RunOutcome::Fault("heap use in a real-time entry".into()),
+        CODE_UI_PANIC => RunOutcome::Panic(
+            ravum_lang_ir::UiError::from_code(ctx.scratch as u32)
+                .unwrap_or("ui: unknown error")
+                .to_string(),
+        ),
         c => RunOutcome::Panic(messages[(c - CODE_TRAP0) as usize].clone()),
     }
 }

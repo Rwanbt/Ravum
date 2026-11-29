@@ -8,6 +8,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- IR v1.14 adds the PROPOSED `std::ui` event stream (`NodeId`, `ui::node`,
+  `ui::retire`, `ui::emit_*`, `ui::snapshot`) to the publication backend,
+  interpreter and development JIT. The queue is bounded and generational,
+  snapshots are deterministic, malformed IR is refused, and UI commands are
+  forbidden under the real-time profile (UI-D22–UI-D25).
 - IR v1.11 adds `String::replace` / `str::replace` to the interpreter and
   development JIT, including overlapping, empty and Unicode patterns, with
   malformed-IR and real-time refusals.

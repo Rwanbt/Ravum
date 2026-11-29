@@ -276,6 +276,7 @@ pub fn is_copy_type(ty: &Type, facts: &Facts) -> bool {
             // HDL-1: `Handle<T>` is a `Copy` value.
             if *def == crate::builtins::PRELUDE_CHANDLE_DEF
                 || *def == crate::builtins::PRELUDE_HANDLE_DEF
+                || *def == crate::builtins::PRELUDE_UI_NODE_ID_DEF
             {
                 true
             } else if let Some(info) = facts.structs.get(def) {
