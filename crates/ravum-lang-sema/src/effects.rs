@@ -102,7 +102,7 @@ pub fn infer_and_check(
     for (id, e) in &direct {
         facts.direct_effects.insert(*id, e.direct.clone());
     }
-    // Point fixe sur le graphe d'appels (monotone, borné par 10 effets).
+    // Point fixe sur le graphe d'appels (monotone, borné par 12 effets).
     let mut composed: BTreeMap<NodeId, EffectSet> = direct
         .iter()
         .map(|(id, e)| (*id, e.direct.clone()))

@@ -525,7 +525,7 @@ pub(super) fn clonability(
             }
             // HDL-7: a handle is a value (copied, no allocation); an arena is
             // clonable when its elements are (a new arena identifier).
-            if *def == b::PRELUDE_HANDLE_DEF {
+            if *def == b::PRELUDE_HANDLE_DEF || *def == b::PRELUDE_UI_NODE_ID_DEF {
                 return Ok(false);
             }
             if *def == b::PRELUDE_ARENA_DEF {

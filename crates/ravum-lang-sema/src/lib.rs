@@ -74,6 +74,8 @@ pub mod resolve;
 mod traps;
 pub mod typeck;
 pub mod types;
+/// Bounded deterministic UI queue shared with generated Rust and IR/JIT hosts.
+pub mod ui_runtime;
 
 pub use check::{
     check, check_entry_with_timings, check_with_entry, check_with_timings, PhaseTimings,

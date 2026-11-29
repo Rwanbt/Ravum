@@ -91,6 +91,18 @@ pub const PRELUDE_ARENA_DEF: NodeId = NodeId::MAX - 12;
 /// valeur `Copy` opaque (arène, place, génération), jamais une référence.
 pub const PRELUDE_HANDLE_DEF: NodeId = NodeId::MAX - 13;
 
+/// `NodeId` réservé au handle générationnel opaque de `std::ui` (UI-D23).
+pub const PRELUDE_UI_NODE_ID_DEF: NodeId = NodeId::MAX - 14;
+
+/// Le type opaque `NodeId` du prélude UI.
+pub fn ui_node_id_type() -> Type {
+    opaque_type(PRELUDE_UI_NODE_ID_DEF, "NodeId")
+}
+
+pub fn is_ui_node_id_type(t: &Type) -> bool {
+    matches!(t, Type::Nominal { def, .. } if *def == PRELUDE_UI_NODE_ID_DEF)
+}
+
 /// OWN-6.8 : méthodes qui rendent une **vue d'instruction** `Option<&V>` /
 /// `Option<&mut V>` (STD-20.3, HDL-6).
 pub fn is_view_method(path: &str) -> bool {
@@ -172,6 +184,9 @@ pub fn prelude_opaque_name(def: NodeId) -> Option<&'static str> {
     if def == PRELUDE_HANDLE_DEF {
         return Some("Handle");
     }
+    if def == PRELUDE_UI_NODE_ID_DEF {
+        return Some("NodeId");
+    }
     PRELUDE_GENERIC_OPAQUES
         .iter()
         .find(|(_, id)| *id == def)
@@ -243,6 +258,7 @@ pub const PRELUDE_TYPES: &[&str] = &[
     "Map",
     "Arena",
     "Handle",
+    "NodeId",
 ];
 
 /// Noms de valeurs réservés par le prélude (collision = `E-RES-CONFLICT`).
@@ -260,7 +276,7 @@ pub const PRELUDE_VALUES: &[&str] = &[
 /// Modules accessibles sans `use` (chemins canoniques).
 pub const PRELUDE_MODULES: &[&str] = &[
     "io", "fs", "net", "thread", "sync", "task", "ffi", "http", "string", "math", "env", "process",
-    "std",
+    "ui", "std",
 ];
 
 /// Module builtin canonique (`std::io`, ...) pour un nom racine non qualifié.
@@ -278,6 +294,7 @@ pub fn builtin_root_module(name: &str) -> Option<&'static str> {
         "math" => "std::math",
         "env" => "std::env",
         "process" => "std::process",
+        "ui" => "std::ui",
         "std" => "std",
         _ => return None,
     })
@@ -300,6 +317,7 @@ pub const BUILTIN_MODULES: &[&str] = &[
     "std::process",
     "std::panic",
     "std::mem",
+    "std::ui",
 ];
 
 /// Sous-module canonique de `parent` (ou `None`).
@@ -335,6 +353,7 @@ const ASYNC: &[Effect] = &[Effect::Async];
 const NET_ASYNC: &[Effect] = &[Effect::Net, Effect::Async, Effect::Alloc];
 const THREAD_ALLOC: &[Effect] = &[Effect::Thread, Effect::Alloc];
 const ALLOC: &[Effect] = &[Effect::Alloc];
+const UI_ALLOC: &[Effect] = &[Effect::Ui, Effect::Alloc];
 const PANIC: &[Effect] = &[Effect::Panic];
 const PURE: &[Effect] = &[];
 
@@ -849,6 +868,70 @@ pub static BUILTIN_FNS: &[BuiltinFnSig] = &[
         ret: "f64",
         effects: PURE,
     },
+    // --- std::ui (UI-D22..UI-D25) ---
+    BuiltinFnSig {
+        path: "std::ui::node",
+        generics: &[],
+        params: &["u64"],
+        ret: "NodeId",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::retire",
+        generics: &[],
+        params: &["NodeId"],
+        ret: "bool",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_begin",
+        generics: &[],
+        params: &["NodeId"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_dir",
+        generics: &[],
+        params: &["NodeId", "u32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_len",
+        generics: &[],
+        params: &["NodeId", "u32", "u32", "f32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_style",
+        generics: &[],
+        params: &["NodeId", "u32", "f32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_text",
+        generics: &[],
+        params: &["NodeId", "&str"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_end",
+        generics: &[],
+        params: &["NodeId"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::snapshot",
+        generics: &[],
+        params: &[],
+        ret: "String",
+        effects: UI_ALLOC,
+    },
     BuiltinFnSig {
         path: "Error::new",
         generics: &[],
@@ -923,6 +1006,7 @@ pub fn prelude_type(name: &str) -> Option<Type> {
         "CHandle" => return Some(chandle_type()),
         "HttpRequest" => return Some(opaque_type(PRELUDE_HTTP_REQUEST_DEF, "HttpRequest")),
         "HttpResponse" => return Some(opaque_type(PRELUDE_HTTP_RESPONSE_DEF, "HttpResponse")),
+        "NodeId" => return Some(ui_node_id_type()),
         _ => return None,
     })
 }
@@ -1880,6 +1964,7 @@ mod tests {
             ("CHandle", PRELUDE_CHANDLE_DEF),
             ("HttpRequest", PRELUDE_HTTP_REQUEST_DEF),
             ("HttpResponse", PRELUDE_HTTP_RESPONSE_DEF),
+            ("NodeId", PRELUDE_UI_NODE_ID_DEF),
         ];
         let mut ids = vec![PRELUDE_ERROR_DEF];
         for (name, def) in plain {

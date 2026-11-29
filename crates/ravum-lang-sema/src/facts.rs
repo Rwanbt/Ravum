@@ -25,6 +25,7 @@ pub enum Effect {
     Async,
     Rt,
     Nondet,
+    Ui,
 }
 
 impl Effect {
@@ -41,6 +42,7 @@ impl Effect {
             Effect::Async => "async",
             Effect::Rt => "rt",
             Effect::Nondet => "nondet",
+            Effect::Ui => "ui",
         }
     }
 
@@ -57,6 +59,7 @@ impl Effect {
             "async" => Effect::Async,
             "rt" => Effect::Rt,
             "nondet" => Effect::Nondet,
+            "ui" => Effect::Ui,
             _ => return None,
         })
     }
@@ -159,6 +162,7 @@ impl Profile {
                 Effect::Async,
                 Effect::Rt,
                 Effect::Nondet,
+                Effect::Ui,
             ])),
             Profile::Rt => Some(EffectSet::new([
                 Effect::Io,
@@ -171,6 +175,7 @@ impl Profile {
                 Effect::Ffi,
                 Effect::Async,
                 Effect::Rt,
+                Effect::Ui,
             ])),
             // DET-1: external inputs and native code are not replayable;
             // `thread`, `async`, `alloc`, `panic` and `io` output are allowed.
@@ -714,7 +719,7 @@ mod tests {
     use super::*;
     use ravum_lang_syntax::source::SourceMap;
 
-    const ALL_EFFECTS: [Effect; 11] = [
+    const ALL_EFFECTS: [Effect; 12] = [
         Effect::Io,
         Effect::Fs,
         Effect::Net,
@@ -726,6 +731,7 @@ mod tests {
         Effect::Async,
         Effect::Rt,
         Effect::Nondet,
+        Effect::Ui,
     ];
 
     /// Effect names are part of the diagnostic and JSON contract (EFF-* notes,

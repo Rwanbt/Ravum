@@ -727,7 +727,8 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         || l_ty.is_float()
                         || l_ty == Type::Bool
                         || l_ty == Type::Char
-                        || crate::builtins::is_handle_type(&l_ty));
+                        || crate::builtins::is_handle_type(&l_ty)
+                        || crate::builtins::is_ui_node_id_type(&l_ty));
                 if (is_text_like(&l_ty) && is_text_like(&r_ty)) || same_scalar {
                     Type::Bool
                 } else if l_ty.is_numeric() && r_ty.is_numeric() {

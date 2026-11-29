@@ -613,7 +613,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     && (a_ty.is_int()
                         || a_ty.is_float()
                         || a_ty == Type::Bool
-                        || a_ty == Type::Char));
+                        || a_ty == Type::Char
+                        || builtins::is_handle_type(&a_ty)
+                        || builtins::is_ui_node_id_type(&a_ty)));
             if !comparable && !matches!(a_ty, Type::Error) {
                 self.error(
                     "E-TYP-EQ",
