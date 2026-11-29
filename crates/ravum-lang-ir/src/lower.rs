@@ -2665,6 +2665,23 @@ impl<'a> FnLower<'a> {
     fn pat_test(&mut self, pat: &ast::Pat, p: &Place, t: &Type, fail: BlockId) -> R<()> {
         match &pat.kind {
             PatKind::Wild | PatKind::Binding { .. } => Ok(()),
+            PatKind::Lit(ast::LitPat::Str(text)) => {
+                if !matches!(t, Type::Str)
+                    && !matches!(t, Type::Ref { inner, .. } if matches!(**inner, Type::Str))
+                {
+                    return Err(LowerError::MissingFact("text pattern operand".into()));
+                }
+                let v = self.read_place(p)?;
+                let k = self.new_local(Ty::Obj);
+                self.emit(Inst::HeapText {
+                    dst: k,
+                    text: text.clone(),
+                });
+                let ok = self.new_local(Ty::Bool);
+                self.heap(Some(ok), HeapOp::StrEq, Some(v), Some(k));
+                self.branch_or_fail(ok, fail);
+                Ok(())
+            }
             PatKind::Lit(lit) => {
                 let ty = map_ty(t)?;
                 let k = match lit {
