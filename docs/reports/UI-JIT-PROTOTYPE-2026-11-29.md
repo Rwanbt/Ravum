@@ -114,7 +114,8 @@ Le chemin d'affichage du prototype faisait entrer du travail de rendu dans les
 interactions : `patch` recalculait chaque taille de texte (`Measure` arbitraire)
 et interpolait une racine échouée (`format!("{e:?}")` et `Debug` d'événements)
 sur le chemin d'un clic. Un adaptateur d'affichage ne doit ni mesurer, ni
-formater d'erreur, ni regénérer un `Desc` (UI-D31, RFC §10).
+formater d'erreur, ni regénérer un `Desc` (exigence RFC-STD-UI §10 ; elle n'a
+pas encore d'identifiant `UI-Dxx`, que le responsable lui attribuera).
 
 - `ui_core::Ui::validate_view_from_events` convertit, valide la forme et mesure
   **chaque texte une seule fois**, en cache (`sizes`), hors du chemin
@@ -134,9 +135,10 @@ sortie 0.
 
 Limite : cet étage mesure zéro texte au rendu, mais il ne réduit pas encore
 l'allocation du `Desc` ni la transcription des événements ; la réutilisation de
-`Desc` par slot et la mesure hors ligne à l'édition restent le lot suivant
-(UI-D31). Aucun chiffre de latence n'est revendiqué ici : les seuils de
-`docs/ui/PLAN.md` §7 se fixent à partir d'une baseline, avant les campagnes.
+`Desc` par slot et la mesure hors ligne à l'édition restent le lot suivant.
+Aucun chiffre de latence n'est revendiqué ici : la première baseline de cet
+étage est publiée dans `docs/reports/UI-BASELINE-2026-11-29.md`, et les seuils
+de `docs/ui/PLAN.md` §7 se fixent à partir d'elle, avant les campagnes.
 
 ## Limites et décisions humaines
 
