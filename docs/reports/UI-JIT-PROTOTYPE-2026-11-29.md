@@ -108,6 +108,28 @@ Preuves : `cargo test -p ravum-lang-ir -p ravum-lang-jit -p ravum-lang-cli
 vert, `ui-core` 55 et `ui-shell` 16 tests verts, `ui-shell --jit` une image
 réelle avec code de sortie 0.
 
+## Éditeur glisser-déposer (branche `ui-designer-drag`)
+
+Le banc n'a pas d'éditeur UI : le prototype mesure l'étage d'affichage, mais
+personne ne peut encore composer une interface avec Ravum. Avant de lancer ce
+lot, trois questions reviennent au responsable, parce qu'elles touchent au
+langage et aux décisions, pas au banc :
+
+1. **Le fichier produit est-il `.rv` ?** Un designer qui écrit du Ravum doit
+   traverser le vérificateur et l'IR : c'est la seule voie qui garantit que ce
+   que l'on voit est ce que le JIT exécutera. Une sortie `.json` n'aurait pas
+   cette garantie.
+2. **Propriétés exposées.** Le registre v1 (`dir`, `len`, `style`) ne suffit
+   pas pour un designer (bordure, arrondi, couleur) : ces propriétés sont en
+   U5 (jetons/couleurs), pas encore décidées. Le lot minimum couvrirait
+   `dir`/`len`/`style` (rembourrage, écart, défilement, focalisable) et rien de
+   plus.
+3. **Points d'entrée.** Édition par `ui::emit_*` sur un arbre existant, ou
+   génération de la fonction `view` complète ?
+
+Sans réponse à (2) au moins, le lot risque de fixer une API `std::ui` par la
+bande. Je ne fixe pas cette API seul.
+
 ## Canal d'affichage sans mesure (PR #258, `ui-optimistic-state`)
 
 Le chemin d'affichage du prototype faisait entrer du travail de rendu dans les
