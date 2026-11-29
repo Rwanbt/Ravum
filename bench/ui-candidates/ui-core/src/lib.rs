@@ -41,7 +41,10 @@ pub const MAX_UI_EXTENT: f32 = 1_000_000.0;
 
 /// A measured text size: finite and inside the bounded extent.
 pub fn valid_size((w, h): (f32, f32)) -> bool {
-    w.is_finite() && h.is_finite() && (0.0..=MAX_UI_EXTENT).contains(&w) && (0.0..=MAX_UI_EXTENT).contains(&h)
+    w.is_finite()
+        && h.is_finite()
+        && (0.0..=MAX_UI_EXTENT).contains(&w)
+        && (0.0..=MAX_UI_EXTENT).contains(&h)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -206,6 +209,13 @@ pub fn monospace(t: &str) -> (f32, f32) {
 
 pub struct Ui {
     measure: Measure,
+    /// Taille de chaque texte distinct de la vue installée, calculée au plus
+    /// une fois par vue : rempli par `validate_view_from_events`, lu par la
+    /// disposition, jamais vidé par l'installation. Vidé quand la mesure
+    /// change (`set_measure`).
+    sizes: std::cell::RefCell<BTreeMap<String, (f32, f32)>>,
+    /// Textes mesurés par ce renderer depuis la dernière remise à zéro.
+    pending_measures: std::cell::Cell<u64>,
     root: Desc,
     generation: u64,
     states: BTreeMap<Path, NodeState>,
@@ -259,6 +269,22 @@ fn validate_at(d: &Desc, path: &mut Path, depth: usize) -> Result<(), PatchError
     Ok(())
 }
 
+/// Textes distincts de la vue, racine vide comprise (un libellé vide se
+/// mesure comme les autres).
+fn collect_texts_of(d: &Desc) -> Vec<String> {
+    let mut refs = Vec::new();
+    collect_texts(d, &mut refs);
+    refs.push("");
+    let mut out: Vec<String> = Vec::with_capacity(refs.len());
+    for text in refs {
+        let text = text.to_string();
+        if !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    out
+}
+
 fn collect_texts<'a>(d: &'a Desc, out: &mut Vec<&'a str>) {
     if let Some(t) = &d.text {
         out.push(t);
@@ -300,6 +326,8 @@ impl Ui {
         validate(&root, &mut Vec::new())?;
         let mut ui = Ui {
             measure: std::rc::Rc::new(monospace),
+            sizes: std::cell::RefCell::new(BTreeMap::new()),
+            pending_measures: std::cell::Cell::new(0),
             root: Desc::new(0, Style::default()),
             generation: 0,
             states: BTreeMap::new(),
@@ -337,8 +365,38 @@ impl Ui {
             }
         }
         self.measure = m;
+        self.sizes.borrow_mut().clear();
         self.relayout();
         true
+    }
+
+    /// La taille d'un texte : celle de la dernière validation de la vue
+    /// installée quand elle existe, sinon celle de sa première mesure.
+    /// Le booléen dit si la taille venait du cache (validation).
+    ///
+    /// `validate_view` mémorise tous les textes hors du chemin d'affichage ;
+    /// une mesure étatique ne peut donc plus différer entre la validation et
+    /// la disposition, et un rendu d'affichage ne rappelle jamais la closure
+    /// pour un texte déjà connu de la vue.
+    fn sized_text(&self, text: &str) -> ((f32, f32), bool) {
+        if let Some(size) = self.sizes.borrow().get(text) {
+            return ((*size), true);
+        }
+        self.measure_text(text)
+    }
+
+    /// Mesure un texte, retient sa taille dans le cache de la vue et la
+    /// compte. Le booléen vaut faux : c'est une mesure, pas une lecture.
+    fn measure_text(&self, text: &str) -> ((f32, f32), bool) {
+        let size = (self.measure)(text);
+        self.sizes.borrow_mut().insert(text.to_string(), size);
+        self.pending_measures.set(self.pending_measures.get() + 1);
+        (size, false)
+    }
+
+    /// Remet à zéro le compteur de mesures (avant un rendu).
+    pub fn reset_pending_measures(&self) {
+        self.pending_measures.set(0);
     }
 
     /// Chaque texte doit avoir une mesure finie et positive.
@@ -346,10 +404,10 @@ impl Ui {
         fn walk(ui: &Ui, d: &Desc, p: &mut Path) -> Result<(), PatchError> {
             p.push(d.key);
             if let Some(t) = &d.text {
-                let first = (ui.measure)(t);
-                // A stateful measure must not answer differently to the
-                // layout pass than to this check.
-                if !valid_size(first) || (ui.measure)(t) != first {
+                // Read through the cache: the layout pass then uses exactly
+                // the size this check accepted.
+                let (size, _) = ui.sized_text(t);
+                if !valid_size(size) || (ui.measure)(t) != size {
                     return Err(PatchError::InvalidSize { path: p.clone() });
                 }
             }
@@ -377,6 +435,69 @@ impl Ui {
         }
         validate(&root, &mut Vec::new())?;
         self.validate_text(&root)?;
+        Ok(self.install(root))
+    }
+
+    /// Valide une vue hors du chemin d'affichage : forme puis textes, en
+    /// mémorisant la taille de chaque texte pour la disposition. `root` doit
+    /// être la vue que `patch_validated` installera ensuite.
+    pub fn validate_view(&self, root: &Desc) -> Result<(), PatchError> {
+        validate(root, &mut Vec::new())?;
+        // One measure per distinct text (empty text included), cached for the
+        // layout that follows. Every size is validated first, then the cache
+        // is replaced in one go: a refused view never leaves partial sizes.
+        // A stateful closure must answer the same way twice in a row, so the
+        // layout cannot see a different size than this check accepted.
+        let mut sizes = BTreeMap::new();
+        let mut invalid = false;
+        for text in collect_texts_of(root) {
+            let first = (self.measure)(&text);
+            self.pending_measures.set(self.pending_measures.get() + 1);
+            invalid |= !valid_size(first) || (self.measure)(&text) != first;
+            sizes.insert(text, first);
+        }
+        if invalid {
+            return Err(PatchError::InvalidSize { path: Vec::new() });
+        }
+        *self.sizes.borrow_mut() = sizes;
+        Ok(())
+    }
+
+    /// Valide une vue produite hors de ce composant (par exemple par
+    /// `EventToDesc` à partir des événements `std::ui`), sans interpolation
+    /// `f32` : conversion, forme, puis une mesure mise en cache par texte.
+    /// La vue renvoyée s'installe par [`Ui::patch_validated`], sans mesure.
+    pub fn validate_view_from_events(
+        &self,
+        events: &[ravum_lang_ir::UiEvent],
+    ) -> Result<Desc, String> {
+        let root = crate::events::EventToDesc::from_events(events.iter().cloned())
+            .map_err(|e| format!("{e:?}"))?;
+        self.validate_view(&root).map_err(|e| format!("{e:?}"))?;
+        Ok(root)
+    }
+
+    /// Textes mesurés depuis la dernière remise à zéro de ce compteur : un
+    /// adaptateur d'affichage le remet à zéro avant chaque rendu et le relit
+    /// après, pour prouver qu'il n'entre pas dans la mesure de texte.
+    pub fn take_pending_measures(&self) -> u64 {
+        let n = self.pending_measures.get();
+        self.pending_measures.set(0);
+        n
+    }
+
+    /// Installe une vue **déjà validée** (forme et textes) sans mesurer : le
+    /// rendu d'affichage ne doit ni interpoler `f32`, ni rappeler une closure
+    /// de mesure arbitraire, ni refuser sur une disposition. `validate_view`
+    /// doit avoir été appliqué à `root` pour la même mesure ; un écart de
+    /// génération est refusé comme pour [`Ui::patch`].
+    pub fn patch_validated(&mut self, base: u64, root: Desc) -> Result<Stats, PatchError> {
+        if base != self.generation {
+            return Err(PatchError::Stale {
+                expected: self.generation,
+                got: base,
+            });
+        }
         Ok(self.install(root))
     }
 
@@ -478,15 +599,23 @@ impl Ui {
     // ---------- layout ----------
 
     fn intrinsic(&self, d: &Desc) -> (f32, f32) {
+        self.intrinsic_counted(d).0
+    }
+
+    /// `intrinsic`, plus le nombre de tailles lues hors du cache.
+    fn intrinsic_counted(&self, d: &Desc) -> ((f32, f32), usize) {
         if let Some(t) = &d.text {
-            return (self.measure)(t);
+            let (size, cached) = self.sized_text(t);
+            return (size, usize::from(!cached));
         }
         let s = &d.style;
+        let mut measured = 0;
         let kids: Vec<(f32, f32)> = d
             .children
             .iter()
             .map(|c| {
-                let (iw, ih) = self.intrinsic(c);
+                let ((iw, ih), n) = self.intrinsic_counted(c);
+                measured += n;
                 (fixed_or(c.style.width, iw), fixed_or(c.style.height, ih))
             })
             .collect();
@@ -501,7 +630,7 @@ impl Ui {
                 kids.iter().map(|k| k.1).sum::<f32>() + gaps,
             ),
         };
-        (w + 2.0 * s.padding, h + 2.0 * s.padding)
+        ((w + 2.0 * s.padding, h + 2.0 * s.padding), measured)
     }
 
     fn relayout(&mut self) {
