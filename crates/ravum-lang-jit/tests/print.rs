@@ -127,6 +127,20 @@ fn a_real_time_entry_that_allocates_is_refused() {
 }
 
 #[test]
+fn trim_is_refused_in_a_module_with_a_real_time_entry() {
+    let src = r#"
+fn gain(x: f32) -> f32 { return x; }
+fn trim_text(s: &str) -> String effects(alloc) { return s.trim(); }
+"#;
+    let ir = compile_source(src).unwrap();
+    match HotEngine::start(&ir, "gain") {
+        Err(Refusal::Invalid(m)) => assert!(m.contains("INV-05"), "{m}"),
+        Err(other) => panic!("expected an INV-05 refusal, got {other:?}"),
+        Ok(_) => panic!("expected an INV-05 refusal, got a live engine"),
+    }
+}
+
+#[test]
 fn the_heap_limit_is_a_fault_not_a_crash() {
     // The string doubles 30 times: past the 256 MiB limit long before.
     let src = "fn check() -> i64 effects(alloc) {\n    let mut s = String::from(\"xxxxxxxxxxxxxxxxxxxx\");\n    let mut k: i64 = 0;\n    while k < 30 {\n        let c = s.clone();\n        s.push_str(c.as_str());\n        k = k + 1;\n    }\n    return 1;\n}\n";

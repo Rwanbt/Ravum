@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.12";
+pub const IR_VERSION: &str = "ravum-ir-1.13";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -270,11 +270,14 @@ pub enum HeapOp {
     StrPushChar,
     /// IR v1.9: a new string holding the one `char` `a` (`char::to_string`).
     StrOfChar,
+    /// IR v1.13: a new string with leading/trailing Unicode whitespace
+    /// removed from `a`; the receiver is unchanged.
+    StrTrim,
 }
 
 impl HeapOp {
     /// Every operation, in declaration order (`op as u32` is its index).
-    pub const ALL: [HeapOp; 30] = [
+    pub const ALL: [HeapOp; 31] = [
         HeapOp::StrNew,
         HeapOp::StrClone,
         HeapOp::StrPush,
@@ -305,6 +308,7 @@ impl HeapOp {
         HeapOp::ArenaInsert,
         HeapOp::StrPushChar,
         HeapOp::StrOfChar,
+        HeapOp::StrTrim,
     ];
 }
 
@@ -1066,7 +1070,7 @@ mod heap_op_tests {
         for (i, op) in HeapOp::ALL.iter().enumerate() {
             assert_eq!(*op as usize, i, "{op:?}");
         }
-        assert_eq!(HeapOp::StrOfChar as usize + 1, HeapOp::ALL.len());
+        assert_eq!(HeapOp::StrTrim as usize + 1, HeapOp::ALL.len());
         assert!(HeapOp::ALL.len() < 64);
     }
 }
