@@ -16,16 +16,21 @@
 //!   blocking happens on that thread: the version it leaves goes to a
 //!   `retired` slot that the editor side frees (`HotEngine::collect`). If the
 //!   retired slot is still full, the swap simply waits for the next boundary.
-//! * **Rollback (HR-1.5).** The runner keeps the previous version. If the new
-//!   code traps, the runner returns to the previous version and re-runs the
-//!   same sample with it, so a bad edit never produces a trap on the output.
+//! * **Rollback (HR-1.5, real-time entries only).** The runner keeps the
+//!   previous version. If the new code traps, it returns to the previous
+//!   version and re-runs the same sample with it, so a bad edit never produces
+//!   a trap on the audio output.
+//! * **Host calls.** `HostCall` is an editor-side entry for hot-swappable UI
+//!   view/update functions. It may allocate, print and emit UI commands. Each
+//!   call gets a fresh `OutputSink`; a non-value outcome restores
+//!   the host-owned state but reports the outcome without switching versions.
 //!
-//! # Limits (step 1)
+//! # Entry kinds
 //!
-//! The entry is `fn(f32) -> f32` or `fn(f64) -> f64` (a stateless sample
-//! processor). Host-owned state (`process_sample(&mut State, f32)`,
-//! RFC-E11-DSP-BLOCK) needs structs and references in IR v1, which are not
-//! there yet.
+//! Real-time entries are `fn(f32) -> f32`, `fn(f64) -> f64` and the stateful
+//! DSP entry `process_sample(&mut State, f32) -> f32`. Editor-side entries are
+//! no-argument functions and `HostCall`, whose exact surface is
+//! `fn(state: &mut State, op: u64, key: u64, value: f32) -> ()`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::SeqCst};
@@ -33,7 +38,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cranelift_jit::JITModule;
-use ravum_lang_ir::ir::{Function, Inst, Module, Ty};
+use ravum_lang_ir::ir::{Function, Inst, Module, StateInfo, Ty};
 
 use crate::{compile_funcs, exec, new_jit_module, Ctx, JitError, CODE_TRAP0, DEFAULT_FUEL};
 
@@ -48,6 +53,10 @@ pub enum EntryKind {
     /// A no-argument entry (`main`, `check`) run on demand from the editor
     /// side (`ravum-lang watch --backend jit`); not a real-time entry.
     Nullary(Ty),
+    /// `fn(state: &mut State, op: u64, key: u64, value: f32) -> ()`.
+    /// Hot-swappable UI view/update entry with host-owned state and per-call
+    /// output; not a real-time entry.
+    HostCall,
 }
 
 impl EntryKind {
@@ -58,10 +67,33 @@ impl EntryKind {
             (2, Some(Ty::Ptr), Ty::F32) if f.locals.get(1) == Some(&Ty::F32) => {
                 Some(EntryKind::DspF32)
             }
+            (4, Some(Ty::Ptr), Ty::Unit)
+                if f.locals.get(1) == Some(&Ty::U64)
+                    && f.locals.get(2) == Some(&Ty::U64)
+                    && f.locals.get(3) == Some(&Ty::F32) =>
+            {
+                Some(EntryKind::HostCall)
+            }
             (0, _, r) if r != Ty::Ptr => Some(EntryKind::Nullary(r)),
             _ => None,
         }
     }
+
+    fn has_host_state(self) -> bool {
+        matches!(self, EntryKind::DspF32 | EntryKind::HostCall)
+    }
+
+    fn is_real_time(self) -> bool {
+        !matches!(self, EntryKind::Nullary(_) | EntryKind::HostCall)
+    }
+}
+
+fn require_state<'a>(ir: &'a Module, entry: &str) -> Result<&'a StateInfo, Refusal> {
+    ir.state.as_ref().ok_or_else(|| {
+        Refusal::EntrySignature(format!(
+            "{entry}: a host-owned entry declares `struct State`"
+        ))
+    })
 }
 
 /// Why an update was refused. The running version is untouched.
@@ -199,7 +231,7 @@ pub struct HotEngine {
     mailbox: Arc<Mailbox>,
     entry: String,
     kind: EntryKind,
-    /// HR-1.1 digest of `struct State` (DSP entry only).
+    /// HR-1.1 digest of `struct State` (DSP and HostCall entries).
     state_digest: Option<String>,
     /// A built version waiting for the runner's state snapshot (HR-1.7):
     /// (version, its module, the snapshot sequence number to wait past).
@@ -242,8 +274,8 @@ pub struct RtRunner {
     /// V2-G10: fuel of the last **call**, all attempts included (the trapping
     /// one and its re-run after rollback), not only the last attempt.
     call_fuel: u64,
-    /// Host-owned state (DSP entry), 8-byte aligned, and the copy taken
-    /// before each call so a trapping version cannot leave it half-written.
+    /// Host-owned state (DSP or HostCall), 8-byte aligned, and the copy taken
+    /// before each call so a failed version cannot leave it half-written.
     state: Box<[u64]>,
     backup: Box<[u64]>,
 }
@@ -260,7 +292,9 @@ impl HotEngine {
             .ok_or_else(|| Refusal::EntryMissing(entry.into()))?;
         let kind = EntryKind::of(&ir.functions[id as usize]).ok_or_else(|| {
             Refusal::EntrySignature(format!(
-                "{entry}: expected fn() -> T, fn(f32) -> f32, fn(f64) -> f64 or process_sample(&mut State, f32) -> f32"
+                "{entry}: expected fn() -> T, fn(f32) -> f32, fn(f64) -> f64, \
+                 process_sample(&mut State, f32) -> f32 or \
+                 host_call(&mut State, u64, u64, f32) -> ()"
             ))
         })?;
         let mut engine = HotEngine {
@@ -277,7 +311,7 @@ impl HotEngine {
             msg_ids: BTreeMap::new(),
             mailbox: Arc::new({
                 let mut mb = Mailbox::default();
-                if kind == EntryKind::DspF32 {
+                if kind.has_host_state() {
                     // Preallocated here, on the editor side.
                     mb.snapshot = (0..MAX_SNAPSHOT_WORDS).map(|_| AtomicU64::new(0)).collect();
                 }
@@ -288,10 +322,8 @@ impl HotEngine {
             kind,
             state_digest: None,
         };
-        let words = if kind == EntryKind::DspF32 {
-            let st = ir.state.as_ref().ok_or_else(|| {
-                Refusal::EntrySignature(format!("{entry}: a DSP block declares `struct State`"))
-            })?;
+        let words = if kind.has_host_state() {
+            let st = require_state(ir, entry)?;
             engine.state_digest = Some(st.digest.clone());
             (st.size as usize).div_ceil(8).max(1)
         } else {
@@ -301,7 +333,7 @@ impl HotEngine {
         // Allocated here, on the editor side, never on the real-time thread.
         let mut state = vec![0u64; words].into_boxed_slice();
         let backup = vec![0u64; words].into_boxed_slice();
-        if kind == EntryKind::DspF32 {
+        if kind.has_host_state() {
             engine.run_init(ir, &version, &mut state)?;
         }
         engine
@@ -325,12 +357,12 @@ impl HotEngine {
                 stack_budget: 0,
             },
             kind,
-            // A real-time entry gets a bounded budget per call; an editor-side
-            // run (`Nullary`) keeps the large default.
-            fuel: if matches!(kind, EntryKind::Nullary(_)) {
-                DEFAULT_FUEL
-            } else {
+            // A real-time entry gets a bounded budget per call; editor-side
+            // runs (`Nullary` and `HostCall`) keep the large default.
+            fuel: if kind.is_real_time() {
                 RT_FUEL
+            } else {
+                DEFAULT_FUEL
             },
             state,
             backup,
@@ -352,12 +384,13 @@ impl HotEngine {
             ));
         }
         let slot = self.slots["init"] as usize;
+        let mut sink = crate::exec::OutputSink::new(&self.messages);
         let mut ctx = Ctx {
             code: 0,
             depth: 0,
             fuel: DEFAULT_FUEL,
             table: v.table.as_ptr() as usize,
-            out: 0,
+            out: &mut sink as *mut crate::exec::OutputSink as usize,
             scratch: 0,
             scratch2: 0,
             stack_floor: 0,
@@ -368,11 +401,17 @@ impl HotEngine {
             state.as_mut_ptr() as usize,
             &mut ctx,
         );
+        ctx.out = 0;
         if ctx.code != 0 {
             return Err(Refusal::Invalid(format!(
                 "init stopped with code {}",
                 ctx.code
             )));
+        }
+        if self.kind == EntryKind::HostCall {
+            if let Err(e) = sink.out.ui.finish() {
+                return Err(Refusal::Invalid(format!("init stopped: {}", e.message())));
+            }
         }
         Ok(())
     }
@@ -406,12 +445,8 @@ impl HotEngine {
         if EntryKind::of(&ir.functions[id as usize]) != Some(self.kind) {
             return Err(Refusal::EntrySignature(self.entry.clone()));
         }
-        if self.kind == EntryKind::DspF32 {
-            let new = ir
-                .state
-                .as_ref()
-                .map(|s| s.digest.clone())
-                .unwrap_or_default();
+        if self.kind.has_host_state() {
+            let new = require_state(ir, &self.entry)?.digest.clone();
             let old = self.state_digest.clone().unwrap_or_default();
             if new != old {
                 return self.begin_migration(ir, old, new);
@@ -440,18 +475,18 @@ impl HotEngine {
     fn build(&mut self, ir: &Module) -> Result<(Box<Version>, UpdateReport), Refusal> {
         let started = Instant::now();
         ir.validate().map_err(Refusal::Invalid)?;
-        if self.kind == EntryKind::DspF32
-            && (ir.state.as_ref().is_some_and(|s| s.align > 8)
-                || ir.migrate_from.as_ref().is_some_and(|s| s.align > 8))
-        {
-            return Err(Refusal::Invalid(
-                "state alignment exceeds the host buffer's 8-byte alignment".into(),
-            ));
+        if self.kind.has_host_state() {
+            let st = require_state(ir, &self.entry)?;
+            if st.align > 8 || ir.migrate_from.as_ref().is_some_and(|s| s.align > 8) {
+                return Err(Refusal::Invalid(
+                    "state alignment exceeds the host buffer's 8-byte alignment".into(),
+                ));
+            }
         }
         // INV-05: no I/O and no allocation on the real-time thread.
         // Conservative: any `Print` or heap instruction anywhere in the
         // module refuses a real-time entry.
-        if !matches!(self.kind, EntryKind::Nullary(_)) {
+        if self.kind.is_real_time() {
             let mut kinds = ir
                 .functions
                 .iter()
@@ -584,12 +619,7 @@ impl HotEngine {
                 "a state migration is already in progress".into(),
             ));
         }
-        let st = ir.state.as_ref().ok_or_else(|| {
-            Refusal::EntrySignature(format!(
-                "{}: a DSP block declares `struct State`",
-                self.entry
-            ))
-        })?;
+        let st = require_state(ir, &self.entry)?;
         let words = (st.size as usize).div_ceil(8).max(1);
         let old_words = ir
             .migrate_from
@@ -638,12 +668,13 @@ impl HotEngine {
                 "migrate: expected fn(old: T) -> State".into(),
             ));
         }
+        let mut sink = crate::exec::OutputSink::new(&self.messages);
         let mut ctx = Ctx {
             code: 0,
             depth: 0,
             fuel: DEFAULT_FUEL,
             table: version.table.as_ptr() as usize,
-            out: 0,
+            out: &mut sink as *mut crate::exec::OutputSink as usize,
             scratch: 0,
             scratch2: 0,
             stack_floor: 0,
@@ -655,6 +686,7 @@ impl HotEngine {
             old.as_mut_ptr() as usize,
             &mut ctx,
         );
+        ctx.out = 0;
         if ctx.code != 0 {
             // Not published. Its `live` entry stays: the engine's table, and
             // so every later version, may reuse this version's machine code;
@@ -664,6 +696,15 @@ impl HotEngine {
                 self.trap_message(ctx.code as u64).unwrap_or("fault")
             )));
         }
+        if self.kind == EntryKind::HostCall {
+            if let Err(e) = sink.out.ui.finish() {
+                return Err(Refusal::Invalid(format!(
+                    "migrate stopped: {}",
+                    e.message()
+                )));
+            }
+        }
+        drop(sink);
         version.bufs = Some(StateBufs {
             backup: vec![0u64; words].into_boxed_slice(),
             state,
@@ -938,6 +979,68 @@ impl RtRunner {
             return self.run_nullary_with_output(messages).0;
         }
         self.run_nullary_inner(messages)
+    }
+
+    /// Run the current HostCall entry once and return its per-call output.
+    ///
+    /// This is not a real-time call: it uses [`DEFAULT_FUEL`] and permits heap,
+    /// I/O and UI instructions. The host-owned state is committed only for a
+    /// [`ravum_lang_ir::interp::RunOutcome::Value`] (including successful UI
+    /// finalization); every other outcome restores the pre-call state. Output
+    /// already produced by a failed call is returned, but the active version is
+    /// not rolled back or switched. A Rust panic also clears `ctx.out`, restores
+    /// the state and resumes unwinding; normal IR failures are outcomes, not
+    /// Rust panics.
+    pub fn run_host_with_output(
+        &mut self,
+        op: u64,
+        key: u64,
+        value: f32,
+        messages: &[String],
+    ) -> (
+        ravum_lang_ir::interp::RunOutcome,
+        ravum_lang_ir::interp::Output,
+    ) {
+        assert_eq!(self.kind, EntryKind::HostCall);
+        let mut sink = crate::exec::OutputSink::new(messages);
+        let ctx = &mut self.ctx;
+        let state = &mut self.state;
+        let backup = &mut self.backup;
+        let current = &self.current;
+        ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
+        let attempted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            backup.copy_from_slice(state);
+            ctx.code = 0;
+            ctx.depth = 0;
+            ctx.fuel = DEFAULT_FUEL;
+            ctx.table = current.table.as_ptr() as usize;
+            ctx.scratch = 0;
+            ctx.scratch2 = 0;
+            let code = current.table[current.entry_slot as usize] as *const u8;
+            let _ = exec::call4::<usize, u64, u64, f32, u8>(
+                code,
+                state.as_mut_ptr() as usize,
+                op,
+                key,
+                value,
+                ctx,
+            );
+            let r = crate::decode_outcome(ctx, ravum_lang_ir::interp::Val::Unit, messages);
+            crate::finish_ui(r, &sink.out)
+        }));
+        ctx.out = 0;
+        let outcome = match attempted {
+            Ok(r) => r,
+            Err(payload) => {
+                state.copy_from_slice(backup);
+                std::panic::resume_unwind(payload);
+            }
+        };
+        if !matches!(outcome, ravum_lang_ir::interp::RunOutcome::Value(_)) {
+            state.copy_from_slice(backup);
+        }
+        let outcome = crate::with_note(outcome, &sink.out);
+        (outcome, sink.out)
     }
 
     fn run_nullary_inner(&mut self, messages: &[String]) -> ravum_lang_ir::interp::RunOutcome {
