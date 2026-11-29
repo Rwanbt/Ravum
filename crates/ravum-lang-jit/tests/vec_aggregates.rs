@@ -89,23 +89,104 @@ fn main() -> () effects(io, alloc) {
 }
 
 #[test]
-fn unsupported_vec_aggregate_forms_are_refused() {
-    for (body, why) in [
+fn arrays_of_structs_and_tuples_inside_vec_elements_agree() {
+    for (body, print, expected) in [
         (
             "let mut v: Vec<B> = Vec::new(); v.push(B { z: [P { a: 1, b: 2 }] }); v[0].z[0].a = 5;",
-            "an array of aggregates inside a `Vec` element",
+            "io::println(&v[0].z[0].a.to_string());",
+            "5\n",
         ),
         (
             "let mut v: Vec<C> = Vec::new(); v.push(C { z: [(1, 2)] }); let x: i64 = v[0].z[0].1; drop(x);",
-            "an array of aggregates inside a `Vec` element",
+            "io::println(&v[0].z[0].1.to_string());",
+            "2\n",
         ),
     ] {
         let source = format!(
-            "struct P {{ a: i64, b: i64 }}\nstruct B {{ z: [P; 1] }}\nstruct C {{ z: [(i64, i64); 1] }}\nfn bump(p: &mut P) -> () effects() {{ p.a = 3; }}\nfn main() -> () effects(alloc) {{ {body} }}\n"
+            "use std::io;\nstruct P {{ a: i64, b: i64 }}\nstruct B {{ z: [P; 1] }}\nstruct C {{ z: [(i64, i64); 1] }}\nfn bump(p: &mut P) -> () effects() {{ p.a = 3; }}\nfn main() -> () effects(io, alloc) {{ {body} {print} }}\n"
         );
-        let err = format!("{:?}", compile_source(&source).expect_err(body));
-        assert!(err.contains(why), "{body}: {err}");
+        assert_eq!(agree(&source).1, expected);
     }
+}
+
+#[test]
+fn dynamic_array_leaf_offsets_compose_and_write_back() {
+    let source = r#"use std::io;
+
+struct Cell { tag: u8, value: i64, samples: [i64; 2] }
+
+fn bump(p: &mut Cell, i: &mut usize) -> () effects() {
+    p.value += 1;
+    p.samples[*i] = 99;
+    *i = 0usize;
+}
+
+fn main() -> () effects(io, alloc) {
+    let mut cells: Vec<[[Cell; 2]; 2]> = Vec::new();
+    cells.push([
+        [Cell { tag: 1, value: 10, samples: [11, 12] }, Cell { tag: 2, value: 20, samples: [21, 22] }],
+        [Cell { tag: 3, value: 30, samples: [31, 32] }, Cell { tag: 4, value: 40, samples: [41, 42] }],
+    ]);
+    let mut i = 1usize;
+    let j = 0usize;
+    cells[0][i][j].value = 42;
+    let copy = cells[0][i][j];
+    bump(&mut cells[0][i][j], &mut i);
+    cells[0][i][j] = copy;
+    io::println(&cells[0][0][0].tag.to_string());
+    io::println(&cells[0][0][0].value.to_string());
+    io::println(&cells[0][1][0].value.to_string());
+    io::println(&cells[0][1][0].samples[1].to_string());
+    io::println(&cells[0][1][1].samples[1].to_string());
+}
+"#;
+    assert_eq!(agree(source).1, "3\n42\n43\n99\n42\n");
+}
+
+#[test]
+fn aggregate_array_bounds_are_checked_before_scaling() {
+    for (index, expected) in [("2", "2"), ("9223372036854775808", "9223372036854775808")] {
+        let source = format!(
+            r#"
+struct Cell {{ tag: u8, value: i64 }}
+
+fn main() -> () effects(alloc, panic) {{
+    let mut cells: Vec<[[Cell; 2]; 2]> = Vec::new();
+    cells.push([
+        [Cell {{ tag: 1, value: 10 }}, Cell {{ tag: 2, value: 20 }}],
+        [Cell {{ tag: 3, value: 30 }}, Cell {{ tag: 4, value: 40 }}],
+    ]);
+    let bad: usize = {index};
+    cells[0][0][bad].value = 42;
+}}
+"#
+        );
+        let (render, out) = agree(&source);
+        assert!(out.is_empty());
+        assert!(
+            render.contains(&format!("the len is 2 but the index is {expected}")),
+            "{render}"
+        );
+    }
+}
+
+#[test]
+fn vec_aggregate_arrays_still_refuse_wide_leaves() {
+    let source = r#"
+struct Cell { value: i128 }
+fn main() -> () effects(alloc) {
+    let mut cells: Vec<[Cell; 1]> = Vec::new();
+    cells.push([Cell { value: 42 }]);
+}
+"#;
+    let error = format!(
+        "{:?}",
+        compile_source(source).expect_err("a wide heap leaf")
+    );
+    assert!(
+        error.contains("`Vec` element needs a 128-bit heap word"),
+        "{error}"
+    );
 }
 
 const FOR_VEC: &str = r#"use std::io;
