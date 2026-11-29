@@ -1,7 +1,10 @@
 # RFC-STD-UI — Interface de vue typée pour `std::ui`
 
-Statut : **PROPOSED**. Aucune adoption, aucun ADR ratifié, aucune dépendance
-ajoutée. Décision du responsable requise avant intégration dans la spec.
+Statut : **PROPOSED**. Aucune adoption d'ensemble, aucun ADR ratifié, aucune
+dépendance ajoutée. Les quatre choix de syntaxe, d'identité, d'effets et de
+moteur sont validés par le responsable (UI-D22 à UI-D25,
+[`DECISIONS-2026-11-29-UI.md`](../decision/DECISIONS-2026-11-29-UI.md)) ;
+l'intégration normative dans la spec reste à valider.
 Références : [`PLAN.md`](../ui/PLAN.md) U2/U3,
 [`RFC-UI-LANG-1`](RFC-UI-LANG-1.md) (emprunts bornés, `Map`, texte),
 [`RFC-UI-LANG-2`](RFC-UI-LANG-2.md) (handles), `ui-core` et `ui-shell` dans
@@ -54,15 +57,14 @@ pub fn text(id: u64, s: &str) -> Node effects(alloc);
 pub fn group(id: u64, dir: Dir, children: Vec<Node>) -> Node effects(alloc);
 
 // Intrinsèques de la vue : le JIT remplit directement la file ui-core.
-pub fnemit node_begin(id: NodeId) effects(ui);
-pub fnemit node_style(id: NodeId, prop: u32, value: f32) effects(ui);
-pub fnemit node_text(id: NodeId, s: &str) effects(ui);
-pub fnemit node_end(id: NodeId) effects(ui);
+pub fn emit_begin(id: NodeId) effects(ui);
+pub fn emit_style(id: NodeId, prop: u32, value: f32) effects(ui);
+pub fn emit_text(id: NodeId, s: &str) effects(ui);
+pub fn emit_end(id: NodeId) effects(ui);
 ```
 
-Le suffixe `fnemit` est une proposition de syntaxe à ratifier : il marque
-une intrinsèque qui émet un événement dans le runtime UI, sans être un appel
-de fonction ordinaire. Une syntaxe alternative (`ui::emit`) est ouverte.
+`ui::emit` est un appel de fonction builtin du module `std::ui` (UI-D22) :
+aucun nouveau mot-clé ni forme syntaxique n'est ajouté au langage.
 
 `NodeId` est un handle générationnel (RFC-UI-LANG-2) : une clé périmée est
 refusée, jamais réutilisée silencieusement. Les propriétés sont des `u32`
@@ -80,7 +82,7 @@ est l’arbre sérialisé (identifiants, texte, propriétés, ordre des enfants)
 
 ### Voie développement (IR + JIT)
 
-Chaque `fnemit` est une instruction IR additive, avec un opcode hôte dédié
+Chaque `ui::emit` est une instruction IR additive, avec un opcode hôte dédié
 dans le JIT, qui dépose un événement dans la même file `ui-core`. Le moteur
 JIT et l’interpréteur doivent produire le même arbre sérialisé que la voie
 publication. Le remplacement d’une fonction `view` ne reconstruit que les
@@ -111,11 +113,12 @@ preuve d’architecture, pas un produit : il reste dans `bench/ui-candidates`.
 - Ne traite ni U4 (plugins), U5 (jetons), U6 (responsive), U7 (motion), U8
   (Verify complet), ni le mobile.
 
-## 7. Décisions demandées au responsable
+## 7. Décisions enregistrées (UI-D22 à UI-D25)
 
-1. Accepter la syntaxe `fnemit` ou lui préférer `ui::emit`.
-2. Accepter `NodeId` comme handle générationnel opaque (RFC-UI-LANG-2) ou
-   comme simple `u64` validé par le runtime.
-3. Confirmer que `view` garde l’effet `alloc` sans devenir `pure`.
-4. Autoriser l’ajout des intrinsèques dans l’IR (nouvelle version) et le JIT
-   après acceptation de cette RFC.
+1. Syntaxe : `ui::emit`, sans nouveau mot-clé.
+2. Identité : `NodeId` est un handle générationnel opaque.
+3. Effets : `view` garde `alloc`, sans devenir `pure`.
+4. Moteur : intrinsèques IR/JIT autorisées après validation, avec refus INV-05.
+
+L'adoption d'ensemble de la RFC et son intégration normative dans la spec
+restent des décisions du responsable.
