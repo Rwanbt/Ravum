@@ -749,6 +749,89 @@ mod tests {
             .all(|set| set.effects.is_empty()));
     }
 
+    #[test]
+    fn missing_signatures_still_produce_named_profile_diagnostics() {
+        let mut program = checked(SOURCE);
+        let main = program.facts.main_fn.expect("main fixture");
+        program.facts.fn_sigs.clear();
+
+        let mut explicit = DiagnosticBag::new();
+        infer_and_check(
+            &program.program,
+            &mut program.facts,
+            Profile::Pure,
+            Some(main),
+            &mut explicit,
+        );
+        assert!(explicit
+            .iter()
+            .any(|d| { d.code == "E-EFF-PROFILE" && d.message.contains("fn#") }));
+
+        let mut implicit = DiagnosticBag::new();
+        infer_and_check(
+            &program.program,
+            &mut program.facts,
+            Profile::Pure,
+            None,
+            &mut implicit,
+        );
+        assert!(implicit
+            .iter()
+            .any(|d| { d.code == "E-EFF-PROFILE" && d.message.contains("main") }));
+    }
+
+    #[test]
+    fn contract_call_edges_charge_the_callees_effects() {
+        let src = "use std::io;\n\
+            fn noisy() -> bool effects(io) { io::println(\"x\"); return true; }\n\
+            fn quiet() -> bool { return true; }\n\
+            fn f() -> i64 requires quiet() { return 1; }\n\
+            fn main() { let n = f(); drop(n); }\n";
+        let mut program = checked(src);
+        let id = |name: &str| {
+            program
+                .facts
+                .fn_sigs
+                .iter()
+                .find(|(_, sig)| sig.name == name)
+                .map(|(id, _)| *id)
+                .expect("named function")
+        };
+        let quiet = id("quiet");
+        let noisy = id("noisy");
+        for target in program.facts.calls.values_mut() {
+            if let CallTarget::UserFn { item } = target {
+                if *item == quiet {
+                    *item = noisy;
+                }
+            }
+        }
+        let mut diags = DiagnosticBag::new();
+        infer_and_check(
+            &program.program,
+            &mut program.facts,
+            Profile::Core,
+            None,
+            &mut diags,
+        );
+        assert!(diags.iter().any(|d| d.code == "E-CON-EFFECT"));
+    }
+
+    #[test]
+    fn an_impl_without_a_nominal_self_type_adds_no_invariant_edge() {
+        let mut program = checked("struct S; impl S { fn f(&self) {} } fn main() {}");
+        for item in &program.program.root.items {
+            if let ravum_lang_syntax::ast::ItemKind::Impl(imp) = &item.kind {
+                program
+                    .facts
+                    .type_nodes
+                    .insert(imp.self_ty.id, crate::types::Type::Error);
+            }
+        }
+        let diags = rerun(&mut program, Profile::Core);
+        assert!(!diags.has_errors());
+    }
+
     /// Run the whole check of `src` under `profile`: the diagnostics.
     fn check_under(src: &str, profile: Profile) -> Vec<(String, String)> {
         let mut sources = SourceMap::new();
