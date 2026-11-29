@@ -639,18 +639,19 @@ impl Module {
     /// Parse JSON, refusing an unknown version (fail-closed).
     pub fn from_json(text: &str) -> Result<Module, String> {
         let m: Module = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        if m.version != IR_VERSION {
-            return Err(format!(
-                "unsupported IR version `{}` (expected `{IR_VERSION}`)",
-                m.version
-            ));
-        }
         m.validate()?;
         Ok(m)
     }
 
-    /// Structural validation: every index in range, every block terminated.
+    /// Structural validation: every index in range, every block terminated,
+    /// and the wire version is exactly the one this consumer implements.
     pub fn validate(&self) -> Result<(), String> {
+        if self.version != IR_VERSION {
+            return Err(format!(
+                "unsupported IR version `{}` (expected `{IR_VERSION}`)",
+                self.version
+            ));
+        }
         for f in &self.functions {
             let nl = f.locals.len() as u32;
             let nb = f.blocks.len() as u32;

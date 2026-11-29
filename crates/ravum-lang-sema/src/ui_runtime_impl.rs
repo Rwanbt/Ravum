@@ -6,6 +6,9 @@ pub const RV_UI_SLOT_MAX: u32 = (1 << 20) - 1;
 pub const RV_UI_GENERATION_MAX: u32 = (1 << 24) - 1;
 pub const RV_UI_MAX_EVENTS: usize = 1_000_000;
 pub const RV_UI_MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
+/// Debug escaping can expand text sixfold; cap the canonical snapshot well
+/// below the IR run-heap limit so publication, interpreter and JIT agree.
+pub const RV_UI_MAX_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
 
 const RV_UI_ARENA_SHIFT: u32 = 44;
 const RV_UI_SLOT_SHIFT: u32 = 24;
@@ -32,6 +35,7 @@ pub enum UiError {
     InvalidLengthKind,
     InvalidStyleProperty,
     InvalidNumericValue,
+    SnapshotLimit,
 }
 
 impl UiError {
@@ -53,6 +57,7 @@ impl UiError {
             Self::InvalidLengthKind => 14,
             Self::InvalidStyleProperty => 15,
             Self::InvalidNumericValue => 16,
+            Self::SnapshotLimit => 17,
         }
     }
 
@@ -74,6 +79,7 @@ impl UiError {
             Self::InvalidLengthKind => "ui: invalid UI length kind",
             Self::InvalidStyleProperty => "ui: invalid UI style property",
             Self::InvalidNumericValue => "ui: invalid UI numeric value",
+            Self::SnapshotLimit => "ui: snapshot limit exceeded",
         }
     }
 
@@ -95,6 +101,7 @@ impl UiError {
             14 => "ui: invalid UI length kind",
             15 => "ui: invalid UI style property",
             16 => "ui: invalid UI numeric value",
+            17 => "ui: snapshot limit exceeded",
             _ => return None,
         })
     }
@@ -226,11 +233,17 @@ impl UiQueue {
         if let Some(handle) = self.live.get(&key) {
             return Ok(*handle);
         }
-        let slot = if let Some(&slot) = self.free.first() {
-            if self.slots[slot as usize].generation >= RV_UI_GENERATION_MAX {
-                return Err(UiError::GenerationExhausted);
-            }
+        let mut reusable = None;
+        while let Some(&slot) = self.free.first() {
             self.free.pop_first();
+            if self.slots[slot as usize].generation < RV_UI_GENERATION_MAX {
+                reusable = Some(slot);
+                break;
+            }
+            // Permanently retired slots are not reusable, but they must not
+            // hide another free slot or remaining arena capacity.
+        }
+        let slot = if let Some(slot) = reusable {
             self.slots[slot as usize].key = Some(key);
             slot
         } else {
@@ -395,10 +408,77 @@ impl UiQueue {
         }
     }
 
+    fn decimal_len(mut value: u64) -> usize {
+        let mut len = 1;
+        while value >= 10 {
+            value /= 10;
+            len += 1;
+        }
+        len
+    }
+
+    /// Byte length of Rust's `str::Debug` payload, without allocating an
+    /// escaped copy. `char::escape_debug` differs from `str::Debug` only for
+    /// the apostrophe, which string debugging leaves literal.
+    fn debug_text_len(text: &str) -> usize {
+        2 + text
+            .chars()
+            .map(|c| {
+                if c == '\'' {
+                    1
+                } else {
+                    c.escape_debug().map(char::len_utf8).sum::<usize>()
+                }
+            })
+            .sum::<usize>()
+    }
+
+    fn snapshot_add(total: usize, extra: usize, limit: usize) -> Result<usize, UiError> {
+        total
+            .checked_add(extra)
+            .filter(|total| *total <= limit)
+            .ok_or(UiError::SnapshotLimit)
+    }
+
+    fn snapshot_len(&self, limit: usize) -> Result<usize, UiError> {
+        let mut total = "ui-events-v1\n".len();
+        for event in &self.events {
+            match event {
+                UiEvent::Begin { key } => {
+                    total = Self::snapshot_add(total, "begin ".len() + Self::decimal_len(*key) + 1, limit)?;
+                }
+                UiEvent::Dir { key, dir } => {
+                    total = Self::snapshot_add(total, "dir ".len() + Self::decimal_len(*key) + 1 + Self::decimal_len(u64::from(*dir)) + 1, limit)?;
+                }
+                UiEvent::Len { key, prop, kind, .. } => {
+                    total = Self::snapshot_add(total, "len ".len() + Self::decimal_len(*key) + 1 + Self::decimal_len(u64::from(*prop)) + 1 + Self::decimal_len(u64::from(*kind)) + 1 + 8 + 1, limit)?;
+                }
+                UiEvent::Style { key, prop, .. } => {
+                    total = Self::snapshot_add(total, "style ".len() + Self::decimal_len(*key) + 1 + Self::decimal_len(u64::from(*prop)) + 1 + 8 + 1, limit)?;
+                }
+                UiEvent::Text { key, text } => {
+                    total = Self::snapshot_add(total, "text ".len() + Self::decimal_len(*key) + 1 + Self::decimal_len(text.len() as u64) + 1 + Self::debug_text_len(text) + 1, limit)?;
+                }
+                UiEvent::End { key } => {
+                    total = Self::snapshot_add(total, "end ".len() + Self::decimal_len(*key) + 1, limit)?;
+                }
+            }
+        }
+        Ok(total)
+    }
+
     /// Render the canonical, deterministic event snapshot.
     pub fn snapshot(&self) -> Result<String, UiError> {
+        self.snapshot_with_limit(RV_UI_MAX_SNAPSHOT_BYTES)
+    }
+
+    fn snapshot_with_limit(&self, limit: usize) -> Result<String, UiError> {
         self.finish()?;
-        let mut out = String::from("ui-events-v1\n");
+        let len = self.snapshot_len(limit)?;
+        let mut out = String::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| UiError::SnapshotLimit)?;
+        out.push_str("ui-events-v1\n");
         for event in &self.events {
             match event {
                 UiEvent::Begin { key } => {
@@ -413,12 +493,7 @@ impl UiQueue {
                     out.push_str(&dir.to_string());
                     out.push('\n');
                 }
-                UiEvent::Len {
-                    key,
-                    prop,
-                    kind,
-                    value_bits,
-                } => {
+                UiEvent::Len { key, prop, kind, value_bits } => {
                     out.push_str("len ");
                     out.push_str(&key.to_string());
                     out.push(' ');
@@ -429,11 +504,7 @@ impl UiQueue {
                     out.push_str(&format!("{value_bits:08x}"));
                     out.push('\n');
                 }
-                UiEvent::Style {
-                    key,
-                    prop,
-                    value_bits,
-                } => {
+                UiEvent::Style { key, prop, value_bits } => {
                     out.push_str("style ");
                     out.push_str(&key.to_string());
                     out.push(' ');
@@ -448,7 +519,15 @@ impl UiQueue {
                     out.push(' ');
                     out.push_str(&text.len().to_string());
                     out.push(' ');
-                    out.push_str(&format!("{text:?}"));
+                    out.push('"');
+                    for c in text.chars() {
+                        if c == '\'' {
+                            out.push(c);
+                        } else {
+                            out.extend(c.escape_debug());
+                        }
+                    }
+                    out.push('"');
                     out.push('\n');
                 }
                 UiEvent::End { key } => {
@@ -458,6 +537,7 @@ impl UiQueue {
                 }
             }
         }
+        debug_assert_eq!(out.len(), len);
         Ok(out)
     }
 }

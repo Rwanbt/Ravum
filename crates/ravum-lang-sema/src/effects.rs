@@ -127,6 +127,28 @@ pub fn infer_and_check(
             break;
         }
     }
+    // STD-22.7: a spawned OS thread owns a separate thread-local UI queue.
+    // Forbid UI effects on the target transitively, even when it creates its
+    // own NodeId locally and no handle crosses the boundary.
+    for (&_call, &target) in &facts.spawn_targets {
+        if composed
+            .get(&target)
+            .is_some_and(|set| set.contains(Effect::Ui))
+        {
+            let (name, span) = fns
+                .get(&target)
+                .map(|f| (f.name.name.as_str(), f.span))
+                .unwrap_or(("thread::spawn target", Span::dummy()));
+            diags.push(ravum_lang_syntax::diag::Diagnostic::error(
+                "E-CONC-NOT-TRANSFERABLE",
+                span,
+                format!(
+                    "thread::spawn target `{name}` has effect `ui` and cannot cross threads (STD-22.7)"
+                ),
+            ));
+        }
+    }
+
     // RFC-CONTRACTS-1 CON-2: a clause is pure (its own effects and those of
     // the functions it calls); CON-7: no clause in profile `rt`, where a
     // violation would be an implicit trap (RFC-RT-TRAPS-1).

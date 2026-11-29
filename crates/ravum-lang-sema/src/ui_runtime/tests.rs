@@ -1,6 +1,6 @@
 use super::*;
 
-fn error_cases() -> [(UiError, u32, &'static str); 16] {
+fn error_cases() -> [(UiError, u32, &'static str); 17] {
     [
         (UiError::InvalidHandle, 1, "ui: invalid node handle"),
         (UiError::StaleHandle, 2, "ui: stale node handle"),
@@ -46,6 +46,7 @@ fn error_cases() -> [(UiError, u32, &'static str); 16] {
             16,
             "ui: invalid UI numeric value",
         ),
+        (UiError::SnapshotLimit, 17, "ui: snapshot limit exceeded"),
     ]
 }
 
@@ -58,7 +59,7 @@ fn errors_have_fixed_codes_and_messages() {
         assert_eq!(UiError::from_code(code), Some(message));
     }
     assert_eq!(UiError::from_code(0), None);
-    assert_eq!(UiError::from_code(17), None);
+    assert_eq!(UiError::from_code(18), None);
     assert_eq!(UiError::from_code(u32::MAX), None);
 }
 
@@ -115,7 +116,18 @@ fn maximum_generation_is_never_reused() {
         key: None,
     });
     queue.free.insert(2);
-    assert_eq!(queue.node(9), Err(UiError::GenerationExhausted));
+    queue.slots.push(UiSlot {
+        generation: 0,
+        key: None,
+    });
+    queue.free.insert(3);
+    let reused = queue.node(9).unwrap();
+    assert_eq!((reused >> RV_UI_SLOT_SHIFT) & RV_UI_SLOT_MASK, 3);
+    assert!(!queue.free.contains(&2), "retired slot stays retired");
+    assert_eq!(
+        queue.node(10).unwrap() >> RV_UI_SLOT_SHIFT & RV_UI_SLOT_MASK,
+        4
+    );
 }
 
 #[test]
@@ -275,6 +287,26 @@ fn event_and_text_limits_are_exact() {
     assert_eq!(events.len(), 2);
     assert_eq!(queue.text_bytes, 0);
     assert!(queue.is_empty());
+}
+
+#[test]
+fn snapshot_limit_counts_debug_expansion_without_building_it() {
+    let mut queue = UiQueue::new();
+    let node = queue.node(1).unwrap();
+    queue.begin(node).unwrap();
+    queue.text(node, "'\u{1}é😀").unwrap();
+    queue.end(node).unwrap();
+    let expected = "ui-events-v1\nbegin 1\ntext 1 8 \"'\\u{1}é😀\"\nend 1\n";
+    assert_eq!(queue.snapshot_with_limit(expected.len()).unwrap(), expected);
+    assert_eq!(
+        queue.snapshot_with_limit(expected.len() - 1),
+        Err(UiError::SnapshotLimit)
+    );
+    assert!(queue
+        .snapshot_with_limit(expected.len() - 1)
+        .unwrap_err()
+        .to_string()
+        .starts_with("ui:"));
 }
 
 #[test]

@@ -195,7 +195,21 @@ fn main() effects(ui, alloc, thread) {
     drop(sender);
 }
 "#;
-    for source in [direct, nested, channel] {
+    let local_ui = r#"
+use std::ui;
+use std::thread;
+fn leaf() -> () effects(ui, alloc) {
+    let id: NodeId = ui::node(1);
+    ui::emit_begin(id);
+    ui::emit_end(id);
+}
+fn worker(key: u64) -> u64 effects(ui, alloc) { leaf(); key }
+fn main() effects(ui, alloc, thread) {
+    let handle: JoinHandle<u64> = thread::spawn(worker, 1);
+    drop(handle);
+}
+"#;
+    for source in [direct, nested, channel, local_ui] {
         assert_eq!(
             errors(&run(source, Profile::Core)),
             vec!["E-CONC-NOT-TRANSFERABLE"]

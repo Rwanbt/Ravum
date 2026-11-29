@@ -29,7 +29,10 @@ déclaré `PASS`.
 - `cargo test -p ravum-lang-codegen --test std_ui` : 5 tests réussis —
   snapshot, panic handle périmé, finish de `main`, reset/finish des tests.
 - Tests du runtime partagé : limites, registre, validation numérique,
-  générations et snapshot.
+  générations et snapshot. La revue adverse a ajouté le refus transitif de
+  `ui` dans `thread::spawn`, la reprise d'allocation après une place génération
+  épuisée, le contrôle de version par `Module::validate` et un plafond de
+  snapshot de 128 Mio calculé avant allocation.
 
 ## Limites
 

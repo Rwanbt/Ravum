@@ -126,6 +126,21 @@ fn ui_errors_are_the_same_panic_on_both_engines() {
 }
 
 #[test]
+fn direct_consumers_refuse_an_old_ir_version() {
+    let mut ir = compile_source(SOURCE).unwrap();
+    ir.version = "ravum-ir-1.13".into();
+    assert!(ir
+        .validate()
+        .unwrap_err()
+        .contains("unsupported IR version"));
+    assert!(ravum_lang_ir::Module::from_json(&ir.to_json()).is_err());
+    assert!(run(&ir, "main", DEFAULT_STEPS)
+        .render()
+        .contains("invalid IR: unsupported IR version"));
+    assert!(compile(&ir).is_err());
+}
+
+#[test]
 fn real_time_engine_refuses_ui_commands() {
     let ir = compile_source(
         r#"use std::ui;
