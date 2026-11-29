@@ -8,6 +8,14 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- IR v1.15 makes host-owned state safe to erase: each function records which
+  `Ptr` parameter (if any) is the checked `State`, which pointer is the
+  `migrate` source, whether the hidden result is a `State`, and
+  `StateInfo` records whether the state holds a run-heap handle. The
+  development JIT now refuses a host entry whose pointer is not proven to be
+  `State`, refuses a `State` that keeps heap handles across calls, and keeps a
+  published migration's state buffers when a newer version replaces it before
+  adoption. Both previously ran with the wrong ABI or a dangling allocation.
 - IR v1.14 adds the PROPOSED `std::ui` event stream (`NodeId`, `ui::node`,
   `ui::retire`, `ui::emit_*`, `ui::snapshot`) to the publication backend,
   interpreter and development JIT. The queue is bounded and generational,

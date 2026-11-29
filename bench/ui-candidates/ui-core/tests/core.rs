@@ -499,3 +499,21 @@ fn a_bad_measure_is_refused_and_changes_nothing() {
     assert_eq!(ui.generation(), g);
     assert_eq!(ui.find(&[1, 2]).unwrap().text.as_deref(), Some("abc"));
 }
+
+#[test]
+fn a_stateful_measure_cannot_pass_validation_then_break_layout() {
+    let mut ui = Ui::new(app(2).view(), (400.0, 300.0)).unwrap();
+    let flip = std::cell::Cell::new(0u32);
+    let naive = std::rc::Rc::new(move |t: &str| {
+        let n = flip.get();
+        flip.set(n + 1);
+        // First answer is valid, every later one is NaN.
+        if n == 0 {
+            (t.chars().count() as f32 * 8.0, 16.0)
+        } else {
+            (f32::NAN, 16.0)
+        }
+    });
+    assert!(!ui.set_measure(naive));
+    assert!(ui.rect(&[1]).is_some(), "the active layout is untouched");
+}

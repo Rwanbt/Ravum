@@ -702,6 +702,9 @@ fn stub(name: &str, why: &LowerError) -> Function {
             term: Term::Trap(format!("`{name}` is not available on this backend: {why}")),
         }],
         stack: Vec::new(),
+        state_param: None,
+        state_result: false,
+        migrate_param: false,
     }
 }
 
@@ -876,9 +879,40 @@ struct FnLower<'a> {
     /// RFC-INVARIANTS-1 INV-3: a `&mut self` method of a struct with
     /// invariants: (struct, receiver address), checked at every return.
     inv_receiver: Option<(NodeId, Local)>,
+    /// IR v1.15: which erased pointer is the root `State` (checked nominal
+    /// type), and the same marks for the hidden result and `migrate`'s source.
+    state_param: Option<u32>,
+    state_result: bool,
+    migrate_param: bool,
 }
 
 impl<'a> FnLower<'a> {
+    /// IR v1.15: mark the pointers the checked types prove to be the root
+    /// `State`: a `&State`/`&mut State` parameter, an aggregate result whose
+    /// type is `State`, and `migrate`'s `T` parameter. The IR erases both to
+    /// `Ptr`; a host entry must not guess a buffer size from a raw shape.
+    fn mark_host_state(&mut self, f: &FnItem, sig: &ravum_lang_sema::facts::FnSig) {
+        let root = &self.checked.program.root.items;
+        let state_def = root.iter().find_map(|item| match &item.kind {
+            ast::ItemKind::Struct(st) if st.name.name == "State" => Some(item.id),
+            ast::ItemKind::Enum(en) if en.name.name == "State" => Some(item.id),
+            _ => None,
+        });
+        let Some(state_def) = state_def else {
+            return;
+        };
+        let is_state = |ty: &Type| matches!(ty, Type::Nominal { def, args, .. } if *def == state_def && args.is_empty());
+        self.state_param = sig
+            .params
+            .iter()
+            .position(|p| matches!(&p.ty, Type::Ref { inner, .. } if is_state(inner.as_ref())))
+            .map(|index| index as u32);
+        self.state_result = is_state(&sig.ret);
+        self.migrate_param = f.name.name == "migrate"
+            && sig.params.len() == 1
+            && matches!(&sig.params[0].ty, Type::Nominal { args, .. } if args.is_empty());
+    }
+
     fn new(
         checked: &'a CheckedProgram,
         layouts: &'a Layouts<'a>,
@@ -953,7 +987,11 @@ impl<'a> FnLower<'a> {
                 .collect(),
             shown_result: contracts::shown(&sig0.ret, true),
             inv_receiver: None,
+            state_param: None,
+            state_result: false,
+            migrate_param: false,
         };
+        me.mark_host_state(f, sig);
         map_ty(&sig.ret)?;
         // Core 1.0 returns only `&'static str` (E-OWN-REF-ESCAPE otherwise):
         // a heap handle. A pointer return stays refused.
@@ -1048,6 +1086,9 @@ impl<'a> FnLower<'a> {
             locals: self.locals,
             blocks: prune_unreachable(self.blocks),
             stack: self.stack,
+            state_param: self.state_param,
+            state_result: self.state_result,
+            migrate_param: self.migrate_param,
         })
     }
 
@@ -6052,6 +6093,9 @@ fn main_wrapper(layouts: &Layouts, ret: &Type, body: FuncId) -> R<Function> {
             size: l.size.max(1),
             align: l.align.max(1),
         }],
+        state_param: None,
+        state_result: false,
+        migrate_param: false,
     })
 }
 

@@ -217,6 +217,41 @@ fn host_call_requires_the_exact_signature_state_and_alignment() {
 }
 
 #[test]
+fn a_real_unrelated_pointer_entry_is_refused() {
+    // `&mut Big` erases to the same `Ptr` as `&mut State`: without the
+    // lowering mark, the engine used to hand it a `State`-sized buffer and a
+    // write through `a[63]` escaped it.
+    let source = "struct State { x: u64 }\n\
+        struct Big { a: [u64; 64] }\n\
+        fn run(p: &mut Big, op: u64, key: u64, value: f32) -> () { p.a[63] = key; }\n";
+    let ir = compile_source(source).unwrap();
+    assert_eq!(
+        ir.func_id("run")
+            .map(|id| &ir.functions[id as usize].state_param),
+        Some(&None)
+    );
+    assert!(matches!(
+        HotEngine::start(&ir, "run"),
+        Err(Refusal::EntrySignature(_))
+    ));
+}
+
+#[test]
+fn heap_bearing_host_state_is_refused() {
+    // A `String` field is a handle into the call's heap: it cannot outlive
+    // the call, so a host-owned buffer must not keep it.
+    let source = "struct State { last: String }\n\
+        fn init() -> State { return State { last: String::from(\"seed\") }; }\n\
+        fn run(_state: &mut State, op: u64, key: u64, value: f32) -> () {}\n";
+    let ir = compile_source(source).unwrap();
+    assert!(ir.state.as_ref().unwrap().has_heap_handles);
+    assert!(matches!(
+        HotEngine::start(&ir, "run"),
+        Err(Refusal::EntrySignature(message)) if message.contains("run-heap handle")
+    ));
+}
+
+#[test]
 fn host_call_migration_preserves_the_host_state() {
     let v1 = compile_source(&program("return 1.0;")).unwrap();
     let (mut engine, mut runner) = HotEngine::start(&v1, "host_call").unwrap();
@@ -255,6 +290,9 @@ fn host_call_migration_preserves_the_host_state() {
     assert!(report.migration_pending);
     assert!(runner.poll_event().snapshot);
     engine.collect_migration().unwrap();
+    // Replacing a published migration before adoption must carry its buffers.
+    let v3 = compile_source(&migrated.replace("return 1.0;", "return 2.0;")).unwrap();
+    engine.update(&v3).unwrap();
     assert!(runner.poll());
     assert_eq!(state_count(runner.state_words()), 12);
     assert_eq!(state_total(runner.state_words()), 3.0);
@@ -262,7 +300,8 @@ fn host_call_migration_preserves_the_host_state() {
     let (outcome, _) = runner.run_host_with_output(1, 1, 1.0, &messages);
     assert_eq!(outcome, RunOutcome::Value(Val::Unit));
     assert_eq!(state_count(runner.state_words()), 13);
-    assert_eq!(state_total(runner.state_words()), 5.0);
+    // `label_value` now returns 2.0: the adopted version is the new one.
+    assert_eq!(state_total(runner.state_words()), 7.0);
 }
 
 #[test]

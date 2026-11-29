@@ -54,6 +54,9 @@ pub enum EventError {
     InvalidNumericValue { key: u64, value_bits: u32 },
     /// Profondeur maximale de l'arbre atteinte.
     DepthLimit { depth: usize },
+    /// Un nœud porte à la fois un texte et des enfants : le layout d'un texte
+    /// n'agrège pas ses enfants.
+    TextWithChildren { key: u64 },
 }
 
 #[derive(Debug)]
@@ -169,7 +172,14 @@ impl EventToDesc {
                 Ok(())
             }
             UiEvent::Text { key, text } => {
-                self.current_mut(key)?.desc.text = Some(text);
+                let current = self.current_mut(key)?;
+                if !current.desc.children.is_empty() {
+                    // Layout sizes a text node by its text alone and never
+                    // reaches its children, so a text with children would be
+                    // placed outside its own (auto-sized) parent.
+                    return Err(EventError::TextWithChildren { key });
+                }
+                current.desc.text = Some(text);
                 Ok(())
             }
             UiEvent::End { key } => self.end(key),
