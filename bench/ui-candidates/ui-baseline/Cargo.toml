@@ -1,0 +1,10 @@
+[package]
+name = "ui-baseline"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "UI-D9 : mesure de référence (latence exécution JIT → validation → installation) sur des vues `std::ui` synthétiques. Banc, hors crates Ravum."
+
+[dependencies]
+ui-core = { path = "../ui-core" }
+ravum-lang-ir = { path = "../../../crates/ravum-lang-ir" }

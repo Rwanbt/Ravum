@@ -1,0 +1,135 @@
+//! UI-D9 : mesure de référence de l'étage « événements → vue affichable ».
+//!
+//! Ce banc ne revendique ni un chiffre de performance produit, ni un seuil :
+//! il établit la **baseline** (machine, SHA, commande cités) à partir de
+//! laquelle les seuils de `docs/ui/PLAN.md` §7 se fixent, et il compare deux
+//! chemins pour le **même** flux `std::ui` :
+//!
+//! - `ui_core::Ui::patch` : l'ancien chemin, qui revalide la forme, remesure
+//!   chaque texte et rappelle la disposition ;
+//! - `Ui::validate_view` + `Ui::patch_validated` : le chemin d'affichage, qui
+//!   mesure chaque texte une seule fois, hors du chemin, puis installe.
+//!
+//! Le flux est synthétique et déterministe (largeur fixe, texte court) : la
+//! mesure porte sur le coût de l'étage, pas sur la qualité du texte.
+
+pub use ravum_lang_ir::UiEvent;
+
+/// Nombre de nœuds d'une vue de la baseline (nœuds feuilles, texte compris).
+pub const NODES: u64 = 120;
+
+/// Où la mesure commence : les événements sont déjà produits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// `Ui::patch` sur un `Desc` construit par l'adaptateur transactionnel.
+    Patch,
+    /// `Ui::validate_view_from_events` puis `Ui::patch_validated`.
+    Validated,
+}
+
+/// Flux `ui-events-v1` d'une vue à `nodes` feuilles sous une racine `Row`.
+///
+/// Chaque feuille porte un texte court et un style ; la racine porte la
+/// direction, les longueurs et le rembourrage. Aucun identifiant ne réutilise
+/// une clé encore ouverte, et l'empilement est équilibré.
+pub fn events(nodes: u64, tag: u64) -> Vec<UiEvent> {
+    let mut out = Vec::with_capacity((nodes as usize) * 7 + 6);
+    out.push(UiEvent::Begin { key: 1 });
+    out.push(UiEvent::Dir { key: 1, dir: 1 });
+    out.push(UiEvent::Len {
+        key: 1,
+        prop: 0,
+        kind: 2,
+        value_bits: 1.0f32.to_bits(),
+    });
+    out.push(UiEvent::Len {
+        key: 1,
+        prop: 1,
+        kind: 2,
+        value_bits: 1.0f32.to_bits(),
+    });
+    out.push(UiEvent::Style {
+        key: 1,
+        prop: 0,
+        value_bits: 8.0f32.to_bits(),
+    });
+    for index in 0..nodes {
+        let key = 1_000 + index;
+        out.push(UiEvent::Begin { key });
+        out.push(UiEvent::Len {
+            key,
+            prop: 0,
+            kind: 1,
+            value_bits: 64.0f32.to_bits(),
+        });
+        out.push(UiEvent::Len {
+            key,
+            prop: 1,
+            kind: 1,
+            value_bits: 32.0f32.to_bits(),
+        });
+        out.push(UiEvent::Style {
+            key,
+            prop: 0,
+            value_bits: 4.0f32.to_bits(),
+        });
+        out.push(UiEvent::Text {
+            key,
+            text: format!("n{index}-{tag}"),
+        });
+        out.push(UiEvent::End { key });
+    }
+    out.push(UiEvent::End { key: 1 });
+    out
+}
+
+/// Enregistre les durées (nanosecondes) d'une exécution et les résume.
+pub fn summarize(mut nanos: Vec<u64>) -> Summary {
+    if nanos.is_empty() {
+        return Summary::default();
+    }
+    nanos.sort_unstable();
+    let pick = |q: f64| {
+        let index = ((nanos.len() - 1) as f64 * q).round() as usize;
+        nanos[index]
+    };
+    Summary {
+        samples: nanos.len(),
+        min: nanos[0],
+        p50: pick(0.50),
+        p95: pick(0.95),
+        p99: pick(0.99),
+        max: nanos[nanos.len() - 1],
+        sum: nanos.iter().sum(),
+    }
+}
+
+/// Quantiles d'une série de durées, en nanosecondes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub samples: usize,
+    pub min: u64,
+    pub p50: u64,
+    pub p95: u64,
+    pub p99: u64,
+    pub max: u64,
+    pub sum: u64,
+}
+
+impl Summary {
+    /// Durée moyenne par échantillon, en nanosecondes.
+    pub fn mean(&self) -> u64 {
+        if self.samples == 0 {
+            0
+        } else {
+            self.sum / self.samples as u64
+        }
+    }
+}
+
+/// Hors du bruit de mesure : deux exécutions du même chemin sur la même
+/// machine, dans le même processus. Sert au test de stabilité de la baseline,
+/// jamais de preuve de performance produit.
+pub fn same_machine_note() -> &'static str {
+    "baseline locale ; ni seuil ni garantie de production"
+}
