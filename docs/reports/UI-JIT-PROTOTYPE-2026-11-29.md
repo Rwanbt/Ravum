@@ -108,6 +108,36 @@ Preuves : `cargo test -p ravum-lang-ir -p ravum-lang-jit -p ravum-lang-cli
 vert, `ui-core` 55 et `ui-shell` 16 tests verts, `ui-shell --jit` une image
 réelle avec code de sortie 0.
 
+## Canal d'affichage sans mesure (PR #258, `ui-optimistic-state`)
+
+Le chemin d'affichage du prototype faisait entrer du travail de rendu dans les
+interactions : `patch` recalculait chaque taille de texte (`Measure` arbitraire)
+et interpolait une racine échouée (`format!("{e:?}")` et `Debug` d'événements)
+sur le chemin d'un clic. Un adaptateur d'affichage ne doit ni mesurer, ni
+formater d'erreur, ni regénérer un `Desc` (UI-D31, RFC §10).
+
+- `ui_core::Ui::validate_view_from_events` convertit, valide la forme et mesure
+  **chaque texte une seule fois**, en cache (`sizes`), hors du chemin
+  d'affichage ; une mesure étatique qui répond différemment au second appel est
+  encore refusée.
+- `Ui::patch_validated` installe la vue validée sans mesurer ; il refuse une
+  base périmée comme `patch`.
+- `Ui::sized_text` sert la disposition depuis ce cache ; le compteur
+  `take_pending_measures` prouve au test qu'une installation ne mesure rien.
+- `JitShell::render` enchaîne exécution, validation hors chemin, installation
+  validée, et vérifie en debug qu'aucune mesure n'a lieu pendant l'installation.
+
+Preuves : `ui-core` 55 tests et `ui-shell` 16 tests verts, dont
+`patch_validated_skips_measurement_but_still_refuses_a_stale_base` ; Clippy du
+banc vert ; `UI_SHELL_EXIT_FRAMES=1 ui-shell --jit` : une image réelle, code de
+sortie 0.
+
+Limite : cet étage mesure zéro texte au rendu, mais il ne réduit pas encore
+l'allocation du `Desc` ni la transcription des événements ; la réutilisation de
+`Desc` par slot et la mesure hors ligne à l'édition restent le lot suivant
+(UI-D31). Aucun chiffre de latence n'est revendiqué ici : les seuils de
+`docs/ui/PLAN.md` §7 se fixent à partir d'une baseline, avant les campagnes.
+
 ## Limites et décisions humaines
 
 - Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni

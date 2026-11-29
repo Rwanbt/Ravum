@@ -517,3 +517,36 @@ fn a_stateful_measure_cannot_pass_validation_then_break_layout() {
     assert!(!ui.set_measure(naive));
     assert!(ui.rect(&[1]).is_some(), "the active layout is untouched");
 }
+
+#[test]
+fn patch_validated_skips_measurement_but_still_refuses_a_stale_base() {
+    let mut ui = Ui::new(app(2).view(), (400.0, 300.0)).unwrap();
+    let root = app(3).view();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let counted = std::rc::Rc::clone(&seen);
+    let watchful = std::rc::Rc::new(move |text: &str| {
+        counted.set(counted.get() + 1);
+        (text.chars().count() as f32 * 8.0, 16.0)
+    });
+    assert!(ui.set_measure(watchful));
+    // Validation (editor thread) measures each text once and caches it; the
+    // install path that follows reuses those sizes and measures nothing.
+    let before = seen.get();
+    ui.validate_view(&root).unwrap();
+    let checked = seen.get();
+    assert!(checked > before, "validation measures every distinct text");
+    assert!(ui.take_pending_measures() > 0);
+    let generation = ui.generation();
+    let stats = ui.patch_validated(generation, root).unwrap();
+    assert!(stats.kept > 0);
+    assert_eq!(
+        seen.get(),
+        checked,
+        "the install path itself never measures"
+    );
+    assert_eq!(ui.take_pending_measures(), 0);
+    assert!(matches!(
+        ui.patch_validated(generation, app(4).view()),
+        Err(PatchError::Stale { .. })
+    ));
+}

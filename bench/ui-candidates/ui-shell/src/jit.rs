@@ -6,7 +6,6 @@
 
 use ravum_lang_ir::{compile_source, interp::RunOutcome, Module};
 use ravum_lang_jit::hot::{HotEngine, RtRunner};
-use ui_core::events::EventToDesc;
 use ui_core::{Desc, Ui};
 
 /// Source de démonstration : un compteur et deux boutons. `update` et `view`
@@ -178,15 +177,20 @@ impl JitShell {
             RunOutcome::Value(_) => {}
             other => return Err(JitError::Run(other.render())),
         }
-        let result = EventToDesc::from_events(output.ui.events().iter().cloned())
-            .map_err(|e| JitError::View(format!("{e:?}")))
+        // The display channel never measures: the view is validated (shape and
+        // every text size) here, then installed with the cached sizes.
+        self.ui.reset_pending_measures();
+        let result = self
+            .ui
+            .validate_view_from_events(output.ui.events())
+            .map_err(JitError::View)
             .and_then(|root| {
-                let generation = self.ui.generation();
                 self.ui
-                    .patch(generation, root)
+                    .patch_validated(self.ui.generation(), root)
                     .map(|_| ())
                     .map_err(|e| JitError::View(format!("{e:?}")))
             });
+        let _ = self.ui.take_pending_measures();
         if result.is_err() {
             self.runner.restore_state_words(&before);
         }
