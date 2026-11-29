@@ -150,6 +150,18 @@ fn node_id_rejects_forgery_arithmetic_order_and_field_access() {
 }
 
 #[test]
+fn node_id_supports_assert_eq_without_becoming_ordered() {
+    let source = r#"
+use std::ui;
+fn main() effects(ui, alloc, panic) {
+    let id: NodeId = ui::node(1);
+    assert_eq(id, id);
+}
+"#;
+    assert!(errors(&run(source, Profile::Core)).is_empty());
+}
+
+#[test]
 fn ui_arguments_are_strictly_typed() {
     let source = r#"
 use std::ui;

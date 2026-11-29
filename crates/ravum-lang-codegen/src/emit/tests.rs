@@ -1380,7 +1380,12 @@ fn main_detection_falls_back_to_the_declared_name() {
     // find `fn main` in the root module when the fact is absent.
     program.checked.facts.main_fn = None;
     let code = generate_ok(&program.checked, &GenOptions::default());
-    assert!(code.contains("match crate::rvm_root::rv_user_main() {"));
+    let expected = concat!(
+        "let rv_user_result = crate::rvm_root::rv_user_main();\n",
+        "    crate::rv_ui_finish();\n",
+        "    match rv_user_result {",
+    );
+    assert!(code.contains(expected), "generated entry point:\n{code}");
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! (STD-21.4 / HDL-3) and `arena is full` (STD-21.9) are reached quickly.
 //! A separate test pins the real limits to the values of the spec.
 
-use ravum_lang_codegen::prelude::PRELUDE;
+use ravum_lang_codegen::prelude::{PRELUDE, UI_PRELUDE, UI_RUNTIME};
 
 const MAIN: &str = r#"
 fn order(cycles: u32) -> String {
@@ -44,7 +44,7 @@ fn rustc() -> String {
 
 #[test]
 fn reduced_limits_retire_slots_and_fill_up() {
-    let mut src = PRELUDE
+    let mut src = format!("{PRELUDE}{UI_RUNTIME}{UI_PRELUDE}")
         .replace(
             "pub const RV_ARENA_GEN_MAX: u32 = (1 << 24) - 1;",
             "pub const RV_ARENA_GEN_MAX: u32 = 3;",

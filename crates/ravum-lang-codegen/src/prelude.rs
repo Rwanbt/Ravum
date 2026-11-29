@@ -2881,13 +2881,17 @@ mod tests {
         assert!(!super::RELOAD_PRELUDE.contains("unsafe"));
         assert!(!super::RELOAD_PRELUDE.contains("*mut "));
         assert!(super::RELOAD_PRELUDE.contains("pub fn rv_reload_main<"));
-        for forbidden in ["unsafe fn", "unsafe {", "transmute(", "*const ", "*mut "] {
-            assert!(
-                !PRELUDE.contains(forbidden),
-                "prelude must not use `{forbidden}`"
-            );
+        for source in [PRELUDE, super::UI_RUNTIME, super::UI_PRELUDE] {
+            for forbidden in ["unsafe fn", "unsafe {", "transmute(", "*const ", "*mut "] {
+                assert!(
+                    !source.contains(forbidden),
+                    "prelude must not use `{forbidden}`"
+                );
+            }
         }
         assert!(PRELUDE.ends_with('\n'));
+        assert!(super::UI_RUNTIME.ends_with('\n'));
+        assert!(super::UI_PRELUDE.ends_with('\n'));
     }
 
     #[test]

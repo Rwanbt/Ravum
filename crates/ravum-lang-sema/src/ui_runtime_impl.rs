@@ -226,12 +226,12 @@ impl UiQueue {
         if let Some(handle) = self.live.get(&key) {
             return Ok(*handle);
         }
-        let slot = if let Some(slot) = self.free.pop_first() {
-            let entry = &mut self.slots[slot as usize];
-            if entry.generation >= RV_UI_GENERATION_MAX {
+        let slot = if let Some(&slot) = self.free.first() {
+            if self.slots[slot as usize].generation >= RV_UI_GENERATION_MAX {
                 return Err(UiError::GenerationExhausted);
             }
-            entry.key = Some(key);
+            self.free.pop_first();
+            self.slots[slot as usize].key = Some(key);
             slot
         } else {
             if self.slots.len() as u64 > RV_UI_SLOT_MAX as u64 {

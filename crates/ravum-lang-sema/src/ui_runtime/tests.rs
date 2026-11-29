@@ -119,6 +119,24 @@ fn maximum_generation_is_never_reused() {
 }
 
 #[test]
+fn slot_limit_is_exact_and_invalid_handles_are_refused() {
+    let mut queue = UiQueue::new();
+    let maximum = UiQueue::pack(RV_UI_SLOT_MAX, RV_UI_GENERATION_MAX);
+    assert_eq!(queue.dir(maximum, 0), Err(UiError::StaleHandle));
+    assert_eq!(queue.dir(0, 0), Err(UiError::InvalidHandle));
+
+    queue.slots.reserve(RV_UI_SLOT_MAX as usize + 1);
+    queue.slots.resize(
+        RV_UI_SLOT_MAX as usize + 1,
+        UiSlot {
+            generation: RV_UI_GENERATION_MAX,
+            key: None,
+        },
+    );
+    assert_eq!(queue.node(1), Err(UiError::ArenaFull));
+}
+
+#[test]
 fn stack_validation_is_fail_closed() {
     let mut queue = UiQueue::new();
     let root = queue.node(1).unwrap();
