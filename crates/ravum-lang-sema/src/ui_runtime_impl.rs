@@ -9,6 +9,10 @@ pub const RV_UI_MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// Debug escaping can expand text sixfold; cap the canonical snapshot well
 /// below the IR run-heap limit so publication, interpreter and JIT agree.
 pub const RV_UI_MAX_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
+/// Cumulative budget for snapshots returned during one queue transaction.
+/// Together with the 64 MiB text budget this leaves headroom under the IR
+/// run-heap limit even when every returned snapshot is retained.
+pub const RV_UI_MAX_TOTAL_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
 
 const RV_UI_ARENA_SHIFT: u32 = 44;
 const RV_UI_SLOT_SHIFT: u32 = 24;
@@ -159,6 +163,7 @@ pub struct UiQueue {
     open: std::collections::BTreeMap<u64, u64>,
     root_active: bool,
     text_bytes: usize,
+    snapshot_bytes: usize,
 }
 
 impl UiQueue {
@@ -189,6 +194,7 @@ impl UiQueue {
         self.open.clear();
         self.root_active = false;
         self.text_bytes = 0;
+        self.snapshot_bytes = 0;
     }
 
     pub fn reset(&mut self) {
@@ -468,13 +474,18 @@ impl UiQueue {
     }
 
     /// Render the canonical, deterministic event snapshot.
-    pub fn snapshot(&self) -> Result<String, UiError> {
+    pub fn snapshot(&mut self) -> Result<String, UiError> {
         self.snapshot_with_limit(RV_UI_MAX_SNAPSHOT_BYTES)
     }
 
-    fn snapshot_with_limit(&self, limit: usize) -> Result<String, UiError> {
+    fn snapshot_with_limit(&mut self, limit: usize) -> Result<String, UiError> {
         self.finish()?;
         let len = self.snapshot_len(limit)?;
+        let total = self
+            .snapshot_bytes
+            .checked_add(len)
+            .filter(|total| *total <= RV_UI_MAX_TOTAL_SNAPSHOT_BYTES)
+            .ok_or(UiError::SnapshotLimit)?;
         let mut out = String::new();
         out.try_reserve_exact(len)
             .map_err(|_| UiError::SnapshotLimit)?;
@@ -538,6 +549,7 @@ impl UiQueue {
             }
         }
         debug_assert_eq!(out.len(), len);
+        self.snapshot_bytes = total;
         Ok(out)
     }
 }

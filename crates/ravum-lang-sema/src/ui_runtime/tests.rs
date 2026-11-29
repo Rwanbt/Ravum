@@ -307,6 +307,11 @@ fn snapshot_limit_counts_debug_expansion_without_building_it() {
         .unwrap_err()
         .to_string()
         .starts_with("ui:"));
+
+    queue.snapshot_bytes = RV_UI_MAX_TOTAL_SNAPSHOT_BYTES - expected.len() + 1;
+    assert_eq!(queue.snapshot(), Err(UiError::SnapshotLimit));
+    queue.reset();
+    assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
 }
 
 #[test]

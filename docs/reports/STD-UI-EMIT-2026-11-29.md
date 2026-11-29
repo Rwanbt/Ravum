@@ -32,7 +32,8 @@ déclaré `PASS`.
   générations et snapshot. La revue adverse a ajouté le refus transitif de
   `ui` dans `thread::spawn`, la reprise d'allocation après une place génération
   épuisée, le contrôle de version par `Module::validate` et un plafond de
-  snapshot de 128 Mio calculé avant allocation.
+  snapshot de 128 Mio calculé avant allocation, doublé d’un budget cumulé de
+  128 Mio par transaction pour préserver la parité de limite du tas IR.
 
 ## Limites
 
