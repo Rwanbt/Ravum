@@ -54,6 +54,22 @@ fn text_patterns_match_the_rustc_path() {
 }
 
 #[test]
+fn real_time_engine_rejects_a_text_pattern() {
+    let ir = compile_source(
+        r#"fn process_sample(x: f32) -> f32 {
+            match "a" { "a" => x, _ => 0.0 }
+        }"#,
+    )
+    .unwrap();
+    match ravum_lang_jit::hot::HotEngine::start(&ir, "process_sample") {
+        Err(ravum_lang_jit::hot::Refusal::Invalid(detail)) => {
+            assert!(detail.contains("INV-05"), "{detail}");
+        }
+        _ => panic!("text patterns touch the heap and must be refused in real time"),
+    }
+}
+
+#[test]
 fn non_exhaustive_text_patterns_are_rejected() {
     assert!(compile_source("fn classify(s: &str) -> i32 { match s { \"a\" => 1 } }").is_err());
 }

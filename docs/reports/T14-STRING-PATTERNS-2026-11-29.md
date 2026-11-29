@@ -14,7 +14,8 @@ non-correspondances (forme Unicode décomposée et suffixe supplémentaire).
 Un `match` texte sans branche de repli reste refusé.
 
 Vérifications ciblées réussies sur Linux, rustc 1.95.0 :
-`cargo test -p ravum-lang-cli --test jit_string_patterns_rustc` (2 tests) et
+`cargo test -p ravum-lang-cli --test jit_string_patterns_rustc` (3 tests,
+dont refus du moteur temps réel sous INV-05) et
 `cargo test -p ravum-lang-ir --test oracle string_literal_patterns_compare_text_contents`.
 Suites IR/JIT/CLI (dont `ir_corpus_oracle`) et Clippy `-D warnings` réussis.
 Recensement : 124/161. Conformance : 849 réussis, 0 échec, 2 ignorés
