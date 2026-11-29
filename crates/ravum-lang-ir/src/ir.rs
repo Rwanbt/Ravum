@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.13";
+pub const IR_VERSION: &str = "ravum-ir-1.14";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -312,6 +312,17 @@ impl HeapOp {
     ];
 }
 
+/// Renderer-neutral UI commands (RFC-STD-UI, IR v1.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiOp {
+    Begin,
+    Dir,
+    Len,
+    Style,
+    Text,
+    End,
+}
+
 /// Output stream of a [`Inst::Print`] (IR v1.2, `io::print`/`println`/`eprintln`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stream {
@@ -371,6 +382,28 @@ pub enum Inst {
         h: Local,
         from: Local,
         to: Local,
+    },
+    /// IR v1.14: allocate a generational UI node handle for stable key `key`.
+    UiNode {
+        dst: Local,
+        key: Local,
+    },
+    /// IR v1.14: retire `id`; `dst` is whether a live node was retired.
+    UiRetire {
+        dst: Local,
+        id: Local,
+    },
+    /// IR v1.14: emit one renderer-neutral UI command for `id`.
+    UiEmit {
+        op: UiOp,
+        id: Local,
+        a: Option<Local>,
+        b: Option<Local>,
+        c: Option<Local>,
+    },
+    /// IR v1.14: serialize the current UI command stream to a heap string.
+    UiSnapshot {
+        dst: Local,
     },
     /// IR v1.12 (STD-7): parse heap string `h` as `I64` or `F64`. On
     /// success `value` holds the scalar and `message` is zero. On a parse
@@ -497,6 +530,10 @@ impl Inst {
             | Inst::HeapOfValue { .. }
             | Inst::StrReplace { .. }
             | Inst::StrParse { .. }
+            | Inst::UiNode { .. }
+            | Inst::UiRetire { .. }
+            | Inst::UiEmit { .. }
+            | Inst::UiSnapshot { .. }
             | Inst::VecSet { .. }
             | Inst::VecPop { .. }
             | Inst::MapGet { .. }
@@ -737,6 +774,58 @@ impl Module {
                                 || f.locals[*message as usize] != Ty::Obj
                             {
                                 return Err(format!("{}: mistyped string parse", f.name));
+                            }
+                        }
+                        Inst::UiNode { dst, key } => {
+                            l(*dst)?;
+                            l(*key)?;
+                            if f.locals[*dst as usize] != Ty::U64
+                                || f.locals[*key as usize] != Ty::U64
+                            {
+                                return Err(format!("{}: mistyped UI node", f.name));
+                            }
+                        }
+                        Inst::UiRetire { dst, id } => {
+                            l(*dst)?;
+                            l(*id)?;
+                            if f.locals[*dst as usize] != Ty::Bool
+                                || f.locals[*id as usize] != Ty::U64
+                            {
+                                return Err(format!("{}: mistyped UI retire", f.name));
+                            }
+                        }
+                        Inst::UiSnapshot { dst } => {
+                            l(*dst)?;
+                            if f.locals[*dst as usize] != Ty::Obj {
+                                return Err(format!("{}: UI snapshot is not a string", f.name));
+                            }
+                        }
+                        Inst::UiEmit { op, id, a, b, c } => {
+                            l(*id)?;
+                            if f.locals[*id as usize] != Ty::U64 {
+                                return Err(format!("{}: UI emitter id is not u64", f.name));
+                            }
+                            for x in [*a, *b, *c].into_iter().flatten() {
+                                l(x)?;
+                            }
+                            let typed = |x: &Option<Local>, ty: Ty| {
+                                x.is_some_and(|x| f.locals[x as usize] == ty)
+                            };
+                            let valid = match op {
+                                UiOp::Begin | UiOp::End => {
+                                    a.is_none() && b.is_none() && c.is_none()
+                                }
+                                UiOp::Dir => typed(a, Ty::U32) && b.is_none() && c.is_none(),
+                                UiOp::Len => {
+                                    typed(a, Ty::U32) && typed(b, Ty::U32) && typed(c, Ty::F32)
+                                }
+                                UiOp::Style => {
+                                    typed(a, Ty::U32) && typed(b, Ty::F32) && c.is_none()
+                                }
+                                UiOp::Text => typed(a, Ty::Obj) && b.is_none() && c.is_none(),
+                            };
+                            if !valid {
+                                return Err(format!("{}: mistyped UI emitter {op:?}", f.name));
                             }
                         }
                         Inst::VecSet { h, i, x } => {

@@ -24,13 +24,7 @@ impl Emitter<'_> {
         let root = &self.index.modules[&self.checked.program.root.id];
         buf.line("fn main() -> std::process::ExitCode {");
         buf.indent += 1;
-        buf.line("crate::rv_ui_reset();");
-        buf.line(&format!(
-            "let rv_reload_exit = crate::{}::rv_reload_entry();",
-            root.rust_name
-        ));
-        buf.line("crate::rv_ui_finish();");
-        buf.line("rv_reload_exit");
+        buf.line(&format!("crate::{}::rv_reload_entry()", root.rust_name));
         buf.indent -= 1;
         buf.line("}");
         Ok(())

@@ -162,6 +162,48 @@ fn main() effects(ui, alloc, panic) {
 }
 
 #[test]
+fn node_id_cannot_cross_a_thread_boundary() {
+    let direct = r#"
+use std::ui;
+use std::thread;
+fn worker(id: NodeId) -> NodeId effects(ui, alloc) { id }
+fn main() effects(ui, alloc, thread) {
+    let id: NodeId = ui::node(1);
+    let handle: JoinHandle<NodeId> = thread::spawn(worker, id);
+    drop(handle);
+}
+"#;
+    let nested = r#"
+use std::ui;
+use std::thread;
+struct Bundle { id: NodeId }
+fn worker(bundle: Bundle) -> Bundle effects(ui, alloc) { bundle }
+fn main() effects(ui, alloc, thread) {
+    let id: NodeId = ui::node(1);
+    let handle: JoinHandle<Bundle> = thread::spawn(worker, Bundle { id: id });
+    drop(handle);
+}
+"#;
+    let channel = r#"
+use std::ui;
+use std::sync;
+struct Bundle { id: NodeId }
+fn main() effects(ui, alloc, thread) {
+    let id: NodeId = ui::node(1);
+    let channel: Channel<Bundle> = sync::channel();
+    let sender: Sender<Bundle> = sync::sender(&channel);
+    drop(sender);
+}
+"#;
+    for source in [direct, nested, channel] {
+        assert_eq!(
+            errors(&run(source, Profile::Core)),
+            vec!["E-CONC-NOT-TRANSFERABLE"]
+        );
+    }
+}
+
+#[test]
 fn ui_arguments_are_strictly_typed() {
     let source = r#"
 use std::ui;

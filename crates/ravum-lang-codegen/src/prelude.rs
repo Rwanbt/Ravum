@@ -2745,7 +2745,12 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
         };
         match verb {
             "schema" => rv_reply(&format!("schema {} {}", schema, old_schema.unwrap_or("-"))),
-            "init" => match rv_guard(init) {
+            "init" => match rv_guard(|| {
+                crate::rv_ui_reset();
+                let value = init();
+                crate::rv_ui_finish();
+                value
+            }) {
                 Ok(value) => {
                     state = Some(value);
                     rv_reply("ok");
@@ -2762,7 +2767,12 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
             "migrate" => match (migrate, rv_canon_parse::<O>(rest)) {
                 (None, _) => rv_reply("err this module has no `migrate`"),
                 (Some(_), Err(text)) => rv_reply(&format!("err {}", rv_one_line(&text))),
-                (Some(convert), Ok(old)) => match rv_guard(move || convert(old)) {
+                (Some(convert), Ok(old)) => match rv_guard(move || {
+                    crate::rv_ui_reset();
+                    let value = convert(old);
+                    crate::rv_ui_finish();
+                    value
+                }) {
                     Ok(value) => {
                         state = Some(value);
                         rv_reply("ok");
@@ -2775,7 +2785,12 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
                 Some(current) => {
                     let before = current.clone();
                     let event = rest.to_string();
-                    match rv_guard(move || step(before, event)) {
+                    match rv_guard(move || {
+                        crate::rv_ui_reset();
+                        let value = step(before, event);
+                        crate::rv_ui_finish();
+                        value
+                    }) {
                         Ok(value) => {
                             state = Some(value);
                             rv_reply("ok");

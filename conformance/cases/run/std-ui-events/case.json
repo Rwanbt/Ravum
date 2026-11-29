@@ -1,0 +1,6 @@
+{
+  "id": "run/std-ui-events",
+  "mode": "run-pass",
+  "stdout_contains": "ui-events-v1\nbegin 7\ndir 7 1\nlen 7 0 1 43700000\nstyle 7 4 3f800000\ntext 7 2 \"é\"\nend 7\n",
+  "notes": "RFC-STD-UI / STD-22: deterministic renderer-neutral event snapshot on the publication path."
+}

@@ -35,41 +35,46 @@ sans générer de code à l’exécution.
   identifiants inclus) doit être identique octet pour octet entre `rustc`,
   l’interpréteur IR et le JIT.
 
-## 3. API proposée (surface Core 1.0)
+## 3. Première tranche d’API (surface Core 1.0)
 
 ```rv
 // Identifiant stable, alloué par le runtime, jamais fabricable par l'user.
 opaque type NodeId;
 
-enum Align { Start, Center, End }
-enum Dir { Row, Column }
-
-struct Node {
-    id: NodeId,          // fourni par ui::node()
-    text: Option<String>,
-    dir: Dir,
-    align: Align,
-    children: Vec<Node>,
-}
-
-pub fn node(id: u64) -> NodeId effects();       // clé explicite stable
-pub fn text(id: u64, s: &str) -> Node effects(alloc);
-pub fn group(id: u64, dir: Dir, children: Vec<Node>) -> Node effects(alloc);
+pub fn node(key: u64) -> NodeId effects(ui, alloc);
+pub fn retire(id: NodeId) -> bool effects(ui, alloc);
 
 // Intrinsèques de la vue : le JIT remplit directement la file ui-core.
-pub fn emit_begin(id: NodeId) effects(ui);
-pub fn emit_style(id: NodeId, prop: u32, value: f32) effects(ui);
-pub fn emit_text(id: NodeId, s: &str) effects(ui);
-pub fn emit_end(id: NodeId) effects(ui);
+pub fn emit_begin(id: NodeId) effects(ui, alloc);
+pub fn emit_dir(id: NodeId, dir: u32) effects(ui, alloc);
+pub fn emit_len(id: NodeId, prop: u32, kind: u32, value: f32) effects(ui, alloc);
+pub fn emit_style(id: NodeId, prop: u32, value: f32) effects(ui, alloc);
+pub fn emit_text(id: NodeId, s: &str) effects(ui, alloc);
+pub fn emit_end(id: NodeId) effects(ui, alloc);
+
+// Sérialisation déterministe de la file, pour les oracles et Verify.
+pub fn snapshot() -> String effects(ui, alloc);
 ```
 
 `ui::emit` est un appel de fonction builtin du module `std::ui` (UI-D22) :
 aucun nouveau mot-clé ni forme syntaxique n'est ajouté au langage.
 
-`NodeId` est un handle générationnel (RFC-UI-LANG-2) : une clé périmée est
-refusée, jamais réutilisée silencieusement. Les propriétés sont des `u32`
-issus d’un registre versionné, pas des chaînes : aucun style implicite,
-aucune dépendance à un moteur de rendu.
+`NodeId` est un handle générationnel opaque (UI-D23). `node(key)` est
+idempotent tant que la clé est vivante ; `retire` invalide l'ancien handle et
+la prochaine allocation de la même clé utilise une génération supérieure.
+Les propriétés sont des `u32` issus d’un registre versionné, pas des
+chaînes : aucun style implicite, aucune dépendance à un moteur de rendu.
+
+| Registre v1 | Valeurs |
+|---|---|
+| `dir` | `0 = Row`, `1 = Column` |
+| `len.prop` | `0 = width`, `1 = height` |
+| `len.kind` | `0 = Auto`, `1 = Fixed`, `2 = Fill` |
+| `style.prop` | `0 = padding`, `1 = gap`, `2 = offset_x`, `3 = offset_y`, `4 = scroll`, `5 = focusable` |
+
+Les longueurs, paddings et gaps doivent être finis et positifs ou nuls ;
+les offsets doivent être finis. `scroll` et `focusable` utilisent les bits
+de `0.0` ou `1.0`. Toute autre valeur est refusée avec un message fixe.
 
 ## 4. Contrat d’exécution
 

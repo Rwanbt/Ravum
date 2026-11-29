@@ -928,6 +928,7 @@ impl RtRunner {
         self.ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
         let r = self.run_nullary_inner(messages);
         self.ctx.out = 0;
+        let r = crate::finish_ui(r, &sink.out);
         (crate::with_note(r, &sink.out), sink.out)
     }
 

@@ -7,7 +7,8 @@
 
 ## 1. Groupes d'effets
 
-Dix groupes, exactement ceux du design §3.6 :
+Douze groupes : les onze groupes du design §3.6 et l'effet `ui` ajouté par
+[`RFC-STD-UI`](../../docs/rfc/RFC-STD-UI.md) (UI-D22–UI-D25) :
 
 | Groupe | Sens | Inféré en Core 1.0 ? | Déclarable ? |
 |---|---|---|---|
@@ -22,6 +23,7 @@ Dix groupes, exactement ceux du design §3.6 :
 | `unsafe` | code non vérifié (bloc `unsafe`) | **oui** (bloc `unsafe`) | oui |
 | `ffi` | frontière étrangère (appel `extern`) | **oui** (appel `extern`) | oui |
 | `async` | exécution asynchrone (`async fn`, `std::task`) | implémenté (D-19-9) | produit par toute `async fn` et `task::*` ([`concurrency.md`](concurrency.md) §6) |
+| `ui` | émission d’une vue dans le runtime UI (`std::ui`, [`RFC-STD-UI`](../../docs/rfc/RFC-STD-UI.md)) | oui | oui ; interdit par `pure` et `rt` |
 
 > `unsafe` et `ffi` sont désormais **inférés** : un bloc `unsafe { ... }` ajoute
 > `unsafe`, un appel de fonction `extern` ajoute `unsafe` + `ffi`. Ils restent
@@ -33,7 +35,7 @@ Dix groupes, exactement ceux du design §3.6 :
 
 | ID | Règle | Niveau |
 |---|---|---|
-| EFF-1.1 | Un ensemble d'effets est un sous-ensemble des 10 groupes ; il n'existe aucun effet personnalisé, aucune capacité paramétrée, aucun niveau de granularité. | MUST |
+| EFF-1.1 | Un ensemble d'effets est un sous-ensemble des 12 groupes ; il n'existe aucun effet personnalisé, aucune capacité paramétrée, aucun niveau de granularité. | MUST |
 | EFF-1.2 | Un nom d'effet inconnu (`effects(network)`, `effects(io, memory)`) est `E-EFF-UNKNOWN` (span du nom). | MUST |
 | EFF-1.3 | Un effet répété dans la même liste est accepté **sans diagnostic** : l'ensemble est idempotent. | MUST |
 | EFF-1.4 | `effects()` (liste vide) déclare l'ensemble vide : la fonction ne peut atteindre **aucun** effet, y compris `alloc` et `panic`. | MUST |
@@ -131,19 +133,19 @@ Un profil est un **mode de vérification** choisi par `--profile` (`check`, `bui
 | Profil | Statut | Ce qu'il vérifie | Effets interdits |
 |---|---|---|---|
 | `core` (défaut) | candidate-stable | aucun contrôle supplémentaire ; le programme doit être accepté par le checker standard | — |
-| `pure` | candidate-stable | le **point d'entrée** (`main`, ou la fonction ciblée par `test`) ne peut atteindre **aucun** effet interdit, transitivement | `io fs net thread alloc panic unsafe ffi async rt nondet` |
-| `rt` | **expérimental** | le corps et la fermeture transitive des fonctions atteignables depuis l'entrée ne contiennent aucun effet interdit ; ne certifie **pas** le hard-RT | `io fs net thread alloc panic unsafe ffi async rt` |
+| `pure` | candidate-stable | le **point d'entrée** (`main`, ou la fonction ciblée par `test`) ne peut atteindre **aucun** effet interdit, transitivement | `io fs net thread alloc panic unsafe ffi async rt nondet ui` |
+| `rt` | **expérimental** | le corps et la fermeture transitive des fonctions atteignables depuis l'entrée ne contiennent aucun effet interdit ; ne certifie **pas** le hard-RT | `io fs net thread alloc panic unsafe ffi async rt ui` |
 | `det` | **expérimental** ([`RFC-DETERMINISTIC-PROFILE-1`](../../docs/rfc/RFC-DETERMINISTIC-PROFILE-1.md), `ACCEPTED`) | le point d'entrée n'atteint aucune entrée non rejouable ; refus statique (DET-1) et, pour `run --profile det --seed N`, ordonnancement déterministe des threads (DET-3, DET-4, DET-6) | `fs net unsafe ffi`, et les lectures `io::read_line`, `env::var` |
 
 | ID | Règle | Niveau |
 |---|---|---|
 | EFF-4.1 | `core` n'interdit aucun effet. C'est le profil par défaut. | MUST |
-| EFF-4.2 | `pure` exige que le point d'entrée n'atteigne **aucun** des neuf effets interdits (design §3.6, formulation corrigée — voir Q-EFF-1). Un seul effet atteint est `E-EFF-PROFILE`. | MUST |
+| EFF-4.2 | `pure` exige que le point d'entrée n'atteigne **aucun** des douze effets interdits (design §3.6, formulation corrigée — voir Q-EFF-1). Un seul effet atteint est `E-EFF-PROFILE`. | MUST |
 | EFF-4.3 | Sous `pure`, une fonction **non atteignable** depuis l'entrée peut avoir des effets : elle n'est pas vérifiée. Le profil est **contextuel à l'entrée**, pas global. | MUST |
 | EFF-4.4 | `pure` interdit `alloc` : un programme `pure` ne peut donc utiliser ni `String`, ni `Vec`, ni aucune conversion texte, ni `println`. Il est limité aux scalaires, tuples, tableaux, structs/enums `Copy` et mathématiques `f64`. | MUST |
 | EFF-4.5 | `pure` n'implique **pas** l'absence de panic runtime : le débordement, la division par zéro et l'index hors bornes peuvent toujours survenir (les traps arithmétiques ne sont pas des effets). Un programme `pure` peut terminer par un panic (voir Q-EFF-2). | MUST |
 | EFF-4.6 | `rt` est **expérimental** : il est vérifié, mais aucun résultat ne peut être présenté comme certification temps réel, WCET, ni hard-RT (design §3.6 ; `docs/specs/04-temps-reel.md`). Le libellé d'un rapport doit contenir `PARTIAL`/`EXPERIMENTAL`, jamais `RT-CERTIFIED`. | MUST |
-| EFF-4.7 | `rt` interdit `io fs net thread alloc panic unsafe ffi async rt`. Les interdits effectifs comprennent `async` depuis qu'il est produit (D-19-9) (+ `rt` si déclaré). | MUST |
+| EFF-4.7 | `rt` interdit `io fs net thread alloc panic unsafe ffi async rt ui`. Les interdits effectifs comprennent `async` depuis qu'il est produit (D-19-9) (+ `rt` si déclaré). | MUST |
 | EFF-4.8 | Aucun profil n'est une **garantie de sécurité d'exécution** : voir §6. | MUST |
 | EFF-4.9 | Le profil ne change **jamais** la sémantique du programme accepté : il ne fait qu'ajouter des refus. Deux programmes identiques acceptés sous `core` et `pure` ont le même comportement. | MUST |
 | EFF-4.10 | Un profil inconnu (`--profile hard_rt`) est un usage invalide : code de sortie `2` (et non `1`). | MUST |

@@ -1,11 +1,12 @@
 use ravum_lang_codegen::{generate, GenOptions};
-use ravum_lang_sema::facts::{CheckOptions, Profile};
+use ravum_lang_sema::facts::{CheckOptions, CheckedProgram, Profile};
+use ravum_lang_sema::reload::reload_contract;
 use ravum_lang_sema::{check, syntax};
 use ravum_lang_syntax::parser::parse_file;
 use ravum_lang_syntax::source::SourceMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn compile_source(source: &str, options: &GenOptions) -> String {
+fn check_source(source: &str) -> CheckedProgram {
     let mut sources = SourceMap::new();
     let file = sources.add("main.rv", source);
     let parsed = parse_file(file, source);
@@ -27,8 +28,11 @@ fn compile_source(source: &str, options: &GenOptions) -> String {
         "{}",
         result.diags.render(&sources)
     );
-    let checked = result.checked.expect("checked program");
-    generate(&checked, options).expect("generated Rust")
+    result.checked.expect("checked program")
+}
+
+fn compile_source(source: &str, options: &GenOptions) -> String {
+    generate(&check_source(source), options).expect("generated Rust")
 }
 
 struct RunOutput {
@@ -38,6 +42,10 @@ struct RunOutput {
 }
 
 fn rustc_run(rust: &str, label: &str) -> RunOutput {
+    rustc_run_with_input(rust, label, "")
+}
+
+fn rustc_run_with_input(rust: &str, label: &str, input: &str) -> RunOutput {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -72,9 +80,20 @@ fn rustc_run(rust: &str, label: &str) -> RunOutput {
         "{label}: {}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    let run = std::process::Command::new(&binary)
-        .output()
+    use std::io::Write;
+    let mut child = std::process::Command::new(&binary)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .expect("generated binary");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let run = child.wait_with_output().expect("generated binary");
     let _ = std::fs::remove_dir_all(&dir);
     RunOutput {
         stdout: String::from_utf8_lossy(&run.stdout).to_string(),
@@ -202,6 +221,43 @@ fn main() {}
     let run = rustc_run(&compile_source(source, &options), "test-reset");
     assert_eq!(run.code, 0, "{}", run.stdout);
     assert!(run.stdout.contains("2 passed; 0 failed"), "{}", run.stdout);
+}
+
+#[test]
+fn reload_transactions_reset_and_finish_the_ui_queue_per_event() {
+    let source = r#"
+use std::ui;
+struct State { count: i64 }
+fn init() -> State effects(alloc) { State { count: 0 } }
+fn step(state: State, line: String) -> State effects(ui, alloc) {
+    drop(line);
+    let root: NodeId = ui::node(1);
+    ui::emit_begin(root);
+    ui::emit_end(root);
+    State { count: state.count + 1 }
+}
+fn main() {}
+"#;
+    let checked = check_source(source);
+    let contract = reload_contract(&checked).expect("reload contract");
+    let rust = generate(
+        &checked,
+        &GenOptions {
+            reload: Some(contract),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let run = rustc_run_with_input(&rust, "reload-ui", "init\nstep x\nstep x\nquit\n");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+    assert_eq!(
+        run.stdout.matches("\u{1}rvr ok").count(),
+        3,
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("panic"), "{}", run.stdout);
 }
 
 #[test]
