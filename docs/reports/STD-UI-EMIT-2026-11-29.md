@@ -33,7 +33,8 @@ déclaré `PASS`.
   `ui` dans `thread::spawn`, la reprise d'allocation après une place génération
   épuisée, le contrôle de version par `Module::validate` et un plafond de
   snapshot de 128 Mio calculé avant allocation, doublé d’un budget cumulé de
-  128 Mio par transaction pour préserver la parité de limite du tas IR.
+  128 Mio par transaction (taille + 96 octets de surcoût tas/conteneur) et de
+  1024 appels maximum pour préserver la parité de limite du tas IR.
 
 ## Limites
 

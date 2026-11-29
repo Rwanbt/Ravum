@@ -9,10 +9,16 @@ pub const RV_UI_MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// Debug escaping can expand text sixfold; cap the canonical snapshot well
 /// below the IR run-heap limit so publication, interpreter and JIT agree.
 pub const RV_UI_MAX_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
-/// Cumulative budget for snapshots returned during one queue transaction.
-/// Together with the 64 MiB text budget this leaves headroom under the IR
-/// run-heap limit even when every returned snapshot is retained.
+/// Cumulative accounting budget for snapshots returned during one queue
+/// transaction. Each call reserves its payload plus heap/container overhead;
+/// together with the 64 MiB text budget this stays below the IR run-heap limit.
 pub const RV_UI_MAX_TOTAL_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
+/// One `Object::Str` (32 B), one map entry (24 B), one map object (32 B), and
+/// rounding headroom. This is charged per returned snapshot, not per payload.
+pub const RV_UI_SNAPSHOT_HEAP_OVERHEAD: usize = 96;
+/// A transaction is a view/update boundary, not a bulk serialization stream.
+/// The count bound also stops tiny snapshots from creating unbounded objects.
+pub const RV_UI_MAX_SNAPSHOTS: usize = 1024;
 
 const RV_UI_ARENA_SHIFT: u32 = 44;
 const RV_UI_SLOT_SHIFT: u32 = 24;
@@ -164,6 +170,7 @@ pub struct UiQueue {
     root_active: bool,
     text_bytes: usize,
     snapshot_bytes: usize,
+    snapshot_count: usize,
 }
 
 impl UiQueue {
@@ -195,6 +202,7 @@ impl UiQueue {
         self.root_active = false;
         self.text_bytes = 0;
         self.snapshot_bytes = 0;
+        self.snapshot_count = 0;
     }
 
     pub fn reset(&mut self) {
@@ -480,10 +488,16 @@ impl UiQueue {
 
     fn snapshot_with_limit(&mut self, limit: usize) -> Result<String, UiError> {
         self.finish()?;
+        if self.snapshot_count >= RV_UI_MAX_SNAPSHOTS {
+            return Err(UiError::SnapshotLimit);
+        }
         let len = self.snapshot_len(limit)?;
+        let charge = len
+            .checked_add(RV_UI_SNAPSHOT_HEAP_OVERHEAD)
+            .ok_or(UiError::SnapshotLimit)?;
         let total = self
             .snapshot_bytes
-            .checked_add(len)
+            .checked_add(charge)
             .filter(|total| *total <= RV_UI_MAX_TOTAL_SNAPSHOT_BYTES)
             .ok_or(UiError::SnapshotLimit)?;
         let mut out = String::new();
@@ -550,6 +564,7 @@ impl UiQueue {
         }
         debug_assert_eq!(out.len(), len);
         self.snapshot_bytes = total;
+        self.snapshot_count += 1;
         Ok(out)
     }
 }

@@ -297,7 +297,10 @@ fn snapshot_limit_counts_debug_expansion_without_building_it() {
     queue.text(node, "'\u{1}é😀").unwrap();
     queue.end(node).unwrap();
     let expected = "ui-events-v1\nbegin 1\ntext 1 8 \"'\\u{1}é😀\"\nend 1\n";
+    let charge = expected.len() + RV_UI_SNAPSHOT_HEAP_OVERHEAD;
     assert_eq!(queue.snapshot_with_limit(expected.len()).unwrap(), expected);
+    assert_eq!(queue.snapshot_bytes, charge);
+    assert_eq!(queue.snapshot_count, 1);
     assert_eq!(
         queue.snapshot_with_limit(expected.len() - 1),
         Err(UiError::SnapshotLimit)
@@ -308,7 +311,12 @@ fn snapshot_limit_counts_debug_expansion_without_building_it() {
         .to_string()
         .starts_with("ui:"));
 
-    queue.snapshot_bytes = RV_UI_MAX_TOTAL_SNAPSHOT_BYTES - expected.len() + 1;
+    queue.snapshot_bytes = RV_UI_MAX_TOTAL_SNAPSHOT_BYTES - charge + 1;
+    assert_eq!(queue.snapshot(), Err(UiError::SnapshotLimit));
+    queue.reset();
+    assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
+
+    queue.snapshot_count = RV_UI_MAX_SNAPSHOTS;
     assert_eq!(queue.snapshot(), Err(UiError::SnapshotLimit));
     queue.reset();
     assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
