@@ -45,10 +45,11 @@ n'est lancé à l'exécution. Le rendu reste winit/wgpu/Vello/Parley du banc.
 Commandes depuis la racine du worktree :
 
 - `cargo test -p ui-core --manifest-path bench/ui-candidates/Cargo.toml` :
-  **52 tests passés, 0 échec** (dont 8 tests de l'adaptateur).
+  **55 tests passés, 0 échec** (dont 9 tests de l'adaptateur).
 - `cargo test -p ui-shell --manifest-path bench/ui-candidates/Cargo.toml --lib` :
-  **15 tests passés, 0 échec**, dont compteur, hot swap d'une seule fonction et
-  source refusée sans changement d'état/arbre.
+  **16 tests passés, 0 échec**, dont compteur, hot swap d'une seule fonction,
+  source refusée sans changement d'état/arbre et vue équilibrée mais refusée
+  par l'adaptateur avec restauration de l'état et de la version active.
 - `cargo clippy -p ui-core -p ui-shell --manifest-path
   bench/ui-candidates/Cargo.toml --all-targets -- -D warnings` : vert.
 - `rustfmt --edition 2021 --config skip_children=true --check` sur les quatre
@@ -68,7 +69,11 @@ Commandes depuis la racine du worktree :
 - Côté JIT : `cargo test -p ravum-lang-jit` et
   `cargo clippy -p ravum-lang-jit --all-targets -- -D warnings` : verts ;
   8 tests `HostCall` couvrent état/UI, rollback UI, trap après swap, recompile
-  d'un helper seulement, fuel, ABI, schéma et migration.
+  d'un helper seulement, fuel, ABI, schéma et migration, y compris le refus
+  d'une signature de migration incorrecte avant l'appel natif.
+- Revue adverse indépendante : les transactions de vue/reload, l'ABI de
+  migration, la profondeur, l'ordre de peinture/hit-test, les débordements
+  numériques et le défilement non fini ont été corrigés puis retestés.
 
 ## Limites et décisions humaines
 

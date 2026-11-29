@@ -4,7 +4,7 @@
 //! L'état vit dans `RtRunner` ; `ui-core` garde focus et défilement. Une vue
 //! refusée laisse l'arbre actif et l'état hôte intacts.
 
-use ravum_lang_ir::{compile_source, interp::RunOutcome};
+use ravum_lang_ir::{compile_source, interp::RunOutcome, Module};
 use ravum_lang_jit::hot::{HotEngine, RtRunner};
 use ui_core::events::EventToDesc;
 use ui_core::{Desc, Ui};
@@ -77,6 +77,7 @@ pub struct JitShell {
     runner: RtRunner,
     ui: Ui,
     source: String,
+    active_ir: Module,
     last_report: Option<String>,
 }
 
@@ -91,6 +92,7 @@ impl JitShell {
             ui: Ui::new(Desc::text(0, "Ravum JIT"), viewport)
                 .map_err(|e| JitError::View(format!("{e:?}")))?,
             source: source.to_string(),
+            active_ir: ir.clone(),
             last_report: None,
         };
         shell.render(0, 0, 0.0)?;
@@ -117,17 +119,36 @@ impl JitShell {
     /// conserve la version active, l'état et l'arbre.
     pub fn reload_source(&mut self, source: &str) -> Result<String, JitError> {
         let ir = compile_source(source).map_err(|e| JitError::Source(format!("{e:?}")))?;
+        let before = self.runner.state_words().to_vec();
+        self.engine.collect();
         let report = self
             .engine
             .update(&ir)
             .map_err(|e| JitError::Update(e.to_string()))?;
+        if report.migration_pending {
+            if !self.runner.poll_event().snapshot {
+                self.restore_session(&before)?;
+                return Err(JitError::Update(
+                    "la migration n'a pas pu capturer l'état au safepoint".into(),
+                ));
+            }
+            if let Err(error) = self.engine.collect_migration() {
+                self.restore_session(&before)?;
+                return Err(JitError::Update(error.to_string()));
+            }
+        }
         if !self.runner.poll() {
+            self.restore_session(&before)?;
             return Err(JitError::Update(
                 "la version n'a pas pu être adoptée au safepoint".into(),
             ));
         }
+        if let Err(error) = self.render(0, 0, 0.0) {
+            self.restore_session(&before)?;
+            return Err(error);
+        }
         self.source = source.to_string();
-        self.render(0, 0, 0.0)?;
+        self.active_ir = ir;
         let text = format!(
             "génération {} : {} recompilée(s), {} réutilisée(s), {:?}",
             report.generation,
@@ -150,18 +171,38 @@ impl JitShell {
     }
 
     fn render(&mut self, op: u64, key: u64, value: f32) -> Result<(), JitError> {
+        let before = self.runner.state_words().to_vec();
         let messages = self.engine.messages().to_vec();
         let (outcome, output) = self.runner.run_host_with_output(op, key, value, &messages);
         match outcome {
             RunOutcome::Value(_) => {}
             other => return Err(JitError::Run(other.render())),
         }
-        let root = EventToDesc::from_events(output.ui.events().iter().cloned())
-            .map_err(|e| JitError::View(format!("{e:?}")))?;
-        let generation = self.ui.generation();
-        self.ui
-            .patch(generation, root)
-            .map_err(|e| JitError::View(format!("{e:?}")))?;
+        let result = EventToDesc::from_events(output.ui.events().iter().cloned())
+            .map_err(|e| JitError::View(format!("{e:?}")))
+            .and_then(|root| {
+                let generation = self.ui.generation();
+                self.ui
+                    .patch(generation, root)
+                    .map(|_| ())
+                    .map_err(|e| JitError::View(format!("{e:?}")))
+            });
+        if result.is_err() {
+            self.runner.restore_state_words(&before);
+        }
+        result
+    }
+
+    /// Rebuild the last accepted session after a candidate failed at runtime.
+    /// This is editor-side work, never an audio/render callback.
+    fn restore_session(&mut self, state: &[u64]) -> Result<(), JitError> {
+        let (engine, mut runner) = HotEngine::start(&self.active_ir, "run")
+            .map_err(|e| JitError::Update(format!("restauration: {e}")))?;
+        runner.restore_state_words(state);
+        let old_runner = std::mem::replace(&mut self.runner, runner);
+        let old_engine = std::mem::replace(&mut self.engine, engine);
+        drop(old_runner);
+        drop(old_engine);
         Ok(())
     }
 }
@@ -188,6 +229,33 @@ mod tests {
             shell.ui.find(&[1, 4]).unwrap().text.as_deref(),
             Some("plus")
         );
+    }
+
+    fn duplicate_sibling_source() -> String {
+        DEMO_SOURCE.replace(
+            "    label(4, String::from(\"+\"), 48.0);",
+            "    label(4, String::from(\"+\"), 48.0);\n    let duplicate: NodeId = ui::node(4);\n    ui::emit_begin(duplicate);\n    ui::emit_end(duplicate);",
+        )
+    }
+
+    #[test]
+    fn a_balanced_but_invalid_view_rolls_back_state_and_active_code() {
+        let mut shell = JitShell::new((640.0, 480.0), DEMO_SOURCE).unwrap();
+        shell.click(&[1, 4]).unwrap();
+        let before = shell.ui.find(&[1, 3]).unwrap().text.clone();
+        let generation = shell.runner.generation();
+
+        assert!(shell.reload_source(&duplicate_sibling_source()).is_err());
+        assert_eq!(shell.source(), DEMO_SOURCE);
+        assert_eq!(shell.runner.state_words()[0] as i64, 1);
+        assert_eq!(
+            shell.ui.find(&[1, 3]).unwrap().text.as_ref(),
+            before.as_ref()
+        );
+        assert!(shell.runner.generation() < generation + 2);
+
+        shell.click(&[1, 4]).unwrap();
+        assert_eq!(shell.runner.state_words()[0] as i64, 2);
     }
 
     #[test]

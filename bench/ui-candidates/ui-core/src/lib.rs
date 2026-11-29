@@ -32,6 +32,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const CHAR_W: f32 = 8.0;
 pub const LINE_H: f32 = 16.0;
+/// Profondeur maximale d'un arbre validé : borne la récursion native.
+pub const MAX_UI_DEPTH: usize = 256;
+/// Toute longueur, aire de padding/gap, offset et viewport tient sous cette
+/// borne. Même avec le nombre maximal de nœuds, les sommes layout restent
+/// finies en f32 au lieu de produire `inf`/`NaN`.
+pub const MAX_UI_EXTENT: f32 = 1_000_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Len {
@@ -200,25 +206,35 @@ pub struct Ui {
     states: BTreeMap<Path, NodeState>,
     focus: Option<Path>,
     rects: BTreeMap<Path, Rect>,
+    paint_order: BTreeMap<Path, usize>,
     clicks: Vec<Path>,
     viewport: (f32, f32),
 }
 
 fn validate(d: &Desc, path: &mut Path) -> Result<(), PatchError> {
+    validate_at(d, path, 0)
+}
+
+fn validate_at(d: &Desc, path: &mut Path, depth: usize) -> Result<(), PatchError> {
+    if depth >= MAX_UI_DEPTH {
+        return Err(PatchError::InvalidSize { path: path.clone() });
+    }
     path.push(d.key);
     let bad = |l: Len| match l {
-        Len::Fixed(v) | Len::Fill(v) => !v.is_finite() || v < 0.0,
+        Len::Fixed(v) | Len::Fill(v) => !v.is_finite() || !(0.0..=MAX_UI_EXTENT).contains(&v),
         Len::Auto => false,
     };
     let s = &d.style;
     if bad(s.width)
         || bad(s.height)
         || !s.padding.is_finite()
-        || s.padding < 0.0
+        || !(0.0..=MAX_UI_EXTENT).contains(&s.padding)
         || !s.gap.is_finite()
-        || s.gap < 0.0
+        || !(0.0..=MAX_UI_EXTENT).contains(&s.gap)
         || !s.offset.0.is_finite()
+        || s.offset.0.abs() > MAX_UI_EXTENT
         || !s.offset.1.is_finite()
+        || s.offset.1.abs() > MAX_UI_EXTENT
     {
         return Err(PatchError::InvalidSize { path: path.clone() });
     }
@@ -232,7 +248,7 @@ fn validate(d: &Desc, path: &mut Path) -> Result<(), PatchError> {
         }
     }
     for c in &d.children {
-        validate(c, path)?;
+        validate_at(c, path, depth + 1)?;
     }
     path.pop();
     Ok(())
@@ -269,6 +285,13 @@ fn first_focusable(d: &Desc, p: &mut Path, out: &mut Vec<Path>) {
 
 impl Ui {
     pub fn new(root: Desc, viewport: (f32, f32)) -> Result<Ui, PatchError> {
+        if !viewport.0.is_finite()
+            || !viewport.1.is_finite()
+            || !(0.0..=MAX_UI_EXTENT).contains(&viewport.0)
+            || !(0.0..=MAX_UI_EXTENT).contains(&viewport.1)
+        {
+            return Err(PatchError::InvalidSize { path: Vec::new() });
+        }
         validate(&root, &mut Vec::new())?;
         let mut ui = Ui {
             measure: std::rc::Rc::new(monospace),
@@ -277,6 +300,7 @@ impl Ui {
             states: BTreeMap::new(),
             focus: None,
             rects: BTreeMap::new(),
+            paint_order: BTreeMap::new(),
             clicks: Vec::new(),
             viewport,
         };
@@ -298,7 +322,10 @@ impl Ui {
         collect_texts(&self.root, &mut texts);
         let ok = |s: &str| {
             let (w, h) = m(s);
-            w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0
+            w.is_finite()
+                && h.is_finite()
+                && (0.0..=MAX_UI_EXTENT).contains(&w)
+                && (0.0..=MAX_UI_EXTENT).contains(&h)
         };
         if !texts.iter().all(|t| ok(t)) || !ok("") {
             return false;
@@ -314,7 +341,11 @@ impl Ui {
             p.push(d.key);
             if let Some(t) = &d.text {
                 let (w, h) = (ui.measure)(t);
-                if !(w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0) {
+                if !(w.is_finite()
+                    && h.is_finite()
+                    && (0.0..=MAX_UI_EXTENT).contains(&w)
+                    && (0.0..=MAX_UI_EXTENT).contains(&h))
+                {
                     return Err(PatchError::InvalidSize { path: p.clone() });
                 }
             }
@@ -396,7 +427,11 @@ impl Ui {
     /// Fixe le décalage d'animation d'un nœud ; `false` si le nœud n'existe
     /// pas ou si le décalage n'est pas fini (rien ne change alors).
     pub fn set_motion_offset(&mut self, p: &[u64], off: (f32, f32)) -> bool {
-        if !(off.0.is_finite() && off.1.is_finite()) {
+        if !off.0.is_finite()
+            || !off.1.is_finite()
+            || off.0.abs() > MAX_UI_EXTENT
+            || off.1.abs() > MAX_UI_EXTENT
+        {
             return false;
         }
         match self.states.get_mut(p) {
@@ -425,6 +460,13 @@ impl Ui {
     }
 
     pub fn resize(&mut self, viewport: (f32, f32)) {
+        if !viewport.0.is_finite()
+            || !viewport.1.is_finite()
+            || !(0.0..=MAX_UI_EXTENT).contains(&viewport.0)
+            || !(0.0..=MAX_UI_EXTENT).contains(&viewport.1)
+        {
+            return;
+        }
         self.viewport = viewport;
         self.relayout();
     }
@@ -460,6 +502,7 @@ impl Ui {
 
     fn relayout(&mut self) {
         self.rects.clear();
+        self.paint_order.clear();
         let root = self.root.clone();
         let r = Rect {
             x: 0.0,
@@ -473,6 +516,8 @@ impl Ui {
     fn place(&mut self, d: &Desc, r: Rect, path: &mut Path) {
         path.push(d.key);
         self.rects.insert(path.clone(), r);
+        self.paint_order
+            .insert(path.clone(), self.paint_order.len());
         let s = &d.style;
         let inner = Rect {
             x: r.x + s.padding,
@@ -561,8 +606,16 @@ impl Ui {
         // Le plus profond, puis le dernier dans l'ordre (dessiné au-dessus).
         let mut best: Option<&Path> = None;
         for (p, r) in &self.rects {
-            if r.contains(x, y) && self.visible(p, x, y) && best.is_none_or(|b| p.len() >= b.len())
-            {
+            let order = self.paint_order.get(p).copied().unwrap_or(0);
+            let rank = (p.len(), order);
+            let better = match best {
+                None => true,
+                Some(b) => {
+                    let b_order = self.paint_order.get(b).copied().unwrap_or(0);
+                    rank > (b.len(), b_order)
+                }
+            };
+            if r.contains(x, y) && self.visible(p, x, y) && better {
                 best = Some(p);
             }
         }
@@ -592,6 +645,9 @@ impl Ui {
                 }
             }
             Event::Scroll { x, y, dy } => {
+                if !x.is_finite() || !y.is_finite() || !dy.is_finite() {
+                    return;
+                }
                 let Some(mut p) = self.hit(x, y) else { return };
                 loop {
                     if let Some(d) = self.find(&p) {

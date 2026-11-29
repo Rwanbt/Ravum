@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use ravum_lang_ir::UiEvent;
 
-use crate::{Desc, Dir, Len, Style};
+use crate::{Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT};
 
 /// Refus défensif de l'adaptation du flux UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,13 +50,16 @@ pub enum EventError {
     UnknownLengthKind { key: u64, value: u32 },
     /// Propriété de style absente du registre v1 (`0..=5`).
     UnknownStyleProperty { key: u64, value: u32 },
-    /// Valeur non finie, négative ou booléenne non binaire.
+    /// Valeur non finie, négative, hors borne ou booléenne non binaire.
     InvalidNumericValue { key: u64, value_bits: u32 },
+    /// Profondeur maximale de l'arbre atteinte.
+    DepthLimit { depth: usize },
 }
 
 #[derive(Debug)]
 struct Frame {
     desc: Desc,
+    child_keys: BTreeSet<u64>,
 }
 
 /// Builder transactionnel qui consomme les [`UiEvent`] possédés et rend un
@@ -106,7 +109,7 @@ impl EventToDesc {
                     value => return Err(EventError::UnknownLengthKind { key, value }),
                 };
                 let value = f32::from_bits(value_bits);
-                if !value.is_finite() || value < 0.0 {
+                if !value.is_finite() || !(0.0..=MAX_UI_EXTENT).contains(&value) {
                     return Err(EventError::InvalidNumericValue { key, value_bits });
                 }
                 let len = match kind {
@@ -131,7 +134,7 @@ impl EventToDesc {
                 let style = &mut self.current_mut(key)?.desc.style;
                 match prop {
                     0 | 1 => {
-                        if !value.is_finite() || value < 0.0 {
+                        if !value.is_finite() || !(0.0..=MAX_UI_EXTENT).contains(&value) {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
                         }
                         if prop == 0 {
@@ -141,7 +144,7 @@ impl EventToDesc {
                         }
                     }
                     2 | 3 => {
-                        if !value.is_finite() {
+                        if !value.is_finite() || value.abs() > MAX_UI_EXTENT {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
                         }
                         if prop == 2 {
@@ -194,13 +197,18 @@ impl EventToDesc {
     }
 
     fn begin(&mut self, key: u64) -> Result<(), EventError> {
+        if self.stack.len() >= MAX_UI_DEPTH {
+            return Err(EventError::DepthLimit {
+                depth: self.stack.len() + 1,
+            });
+        }
         if self.stack.is_empty() {
             if self.root.is_some() {
                 return Err(EventError::MultipleRoots { key });
             }
         } else {
             let parent = self.stack.last().expect("non-empty stack");
-            if parent.desc.children.iter().any(|child| child.key == key) {
+            if parent.child_keys.contains(&key) {
                 return Err(EventError::DuplicateKey {
                     parent: parent.desc.key,
                     key,
@@ -210,8 +218,12 @@ impl EventToDesc {
         if !self.open.insert(key) {
             return Err(EventError::NodeAlreadyOpen { key });
         }
+        if let Some(parent) = self.stack.last_mut() {
+            parent.child_keys.insert(key);
+        }
         self.stack.push(Frame {
             desc: Desc::new(key, Style::default()),
+            child_keys: BTreeSet::new(),
         });
         Ok(())
     }

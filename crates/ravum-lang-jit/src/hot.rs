@@ -620,6 +620,16 @@ impl HotEngine {
             ));
         }
         let st = require_state(ir, &self.entry)?;
+        let migrate = ir.func_id("migrate").expect("checked above");
+        let migrate_fn = &ir.functions[migrate as usize];
+        if migrate_fn.params != 2
+            || migrate_fn.ret != Ty::Unit
+            || migrate_fn.locals.get(..2) != Some([Ty::Ptr, Ty::Ptr].as_slice())
+        {
+            return Err(Refusal::EntrySignature(
+                "migrate: expected fn(old: &T) -> &mut State".into(),
+            ));
+        }
         let words = (st.size as usize).div_ceil(8).max(1);
         let old_words = ir
             .migrate_from
@@ -663,9 +673,12 @@ impl HotEngine {
         let id = ir.func_id("migrate").expect("checked in begin_migration");
         let slot = self.slots["migrate"] as usize;
         let f = &ir.functions[id as usize];
-        if f.params != 2 || f.ret != Ty::Unit {
+        if f.params != 2
+            || f.ret != Ty::Unit
+            || f.locals.get(..2) != Some([Ty::Ptr, Ty::Ptr].as_slice())
+        {
             return Err(Refusal::EntrySignature(
-                "migrate: expected fn(old: T) -> State".into(),
+                "migrate: expected fn(old: &T) -> &mut State".into(),
             ));
         }
         let mut sink = crate::exec::OutputSink::new(&self.messages);
@@ -1063,6 +1076,13 @@ impl RtRunner {
     /// Read-only view of the host-owned state (for tests and hosts).
     pub fn state_words(&self) -> &[u64] {
         &self.state
+    }
+
+    /// Restore a host-owned state snapshot after a rejected non-real-time
+    /// transaction. The schema must be the one this runner currently holds.
+    pub fn restore_state_words(&mut self, words: &[u64]) {
+        assert_eq!(words.len(), self.state.len(), "state schema changed");
+        self.state.copy_from_slice(words);
     }
 
     /// Process one sample (entry `fn(f64) -> f64`). Same contract.

@@ -242,6 +242,15 @@ fn host_call_migration_preserves_the_host_state() {
             "fn migrate(old: Before) -> State effects() {\nreturn State { count: old.count, total: old.total, extra: 7.0 };\n}\n\nfn label_value",
         );
     let v2 = compile_source(&migrated).unwrap_or_else(|e| panic!("{e:?}\n{migrated}"));
+    let mut bad_abi = v2.clone();
+    let migrate = bad_abi.func_id("migrate").unwrap();
+    bad_abi.functions[migrate as usize].locals[0] = ravum_lang_ir::ir::Ty::F32;
+    assert!(matches!(
+        engine.update(&bad_abi),
+        Err(Refusal::EntrySignature(_))
+    ));
+    assert!(!engine.migration_pending());
+
     let report = engine.update(&v2).unwrap();
     assert!(report.migration_pending);
     assert!(runner.poll_event().snapshot);

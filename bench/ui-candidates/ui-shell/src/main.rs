@@ -151,6 +151,7 @@ impl ShellMode {
         match self {
             Self::Rust(shell) => shell.event(event),
             Self::Jit(shell) => {
+                let before = shell.ui().focus().cloned();
                 let mut changed = false;
                 if let Event::Click { x, y } = event {
                     let path = shell.ui().hit(*x, *y);
@@ -164,6 +165,8 @@ impl ShellMode {
                 }
                 shell.ui_mut().dispatch(event);
                 let _ = shell.ui_mut().take_clicks();
+                changed |= shell.ui().focus().cloned() != before;
+                changed |= matches!(event, Event::Scroll { .. } | Event::FocusNext);
                 changed
             }
         }

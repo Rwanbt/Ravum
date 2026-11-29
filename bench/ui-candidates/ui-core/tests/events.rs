@@ -1,6 +1,6 @@
 use ravum_lang_ir::{UiError, UiEvent, UiQueue};
 use ui_core::events::{EventError, EventToDesc};
-use ui_core::{Desc, Dir, Len, Style};
+use ui_core::{Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT};
 
 fn begin(key: u64) -> UiEvent {
     UiEvent::Begin { key }
@@ -211,6 +211,25 @@ fn duplicate_sibling_keys_are_refused_at_every_depth() {
             end(1),
         ]),
         Err(EventError::DuplicateKey { parent: 2, key: 3 })
+    );
+}
+
+#[test]
+fn depth_and_extent_are_bounded_before_recursive_layout() {
+    let mut deep: Vec<UiEvent> = (0..=MAX_UI_DEPTH).map(|key| begin(key as u64)).collect();
+    deep.extend((0..=MAX_UI_DEPTH).rev().map(|key| end(key as u64)));
+    assert_eq!(
+        EventToDesc::from_events(deep),
+        Err(EventError::DepthLimit {
+            depth: MAX_UI_DEPTH + 1
+        })
+    );
+    assert_eq!(
+        EventToDesc::from_events([begin(1), len(1, 0, 2, MAX_UI_EXTENT * 2.0), end(1),]),
+        Err(EventError::InvalidNumericValue {
+            key: 1,
+            value_bits: (MAX_UI_EXTENT * 2.0).to_bits(),
+        })
     );
 }
 
