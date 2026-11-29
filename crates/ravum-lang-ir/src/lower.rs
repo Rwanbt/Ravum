@@ -777,6 +777,13 @@ struct LoopCtx {
     wb_base: usize,
 }
 
+/// Start of an aggregate part in the element's heap word vector.
+#[derive(Clone, Copy)]
+enum LeafBase {
+    Static(u64),
+    Dynamic(Local),
+}
+
 /// OWN-6.8 / P2: a `&mut` item of `for x in &mut v` lent as a private copy
 /// for one iteration: scalar slot or materialized aggregate, stored back
 /// into `v[i]` on **every** exit of the iteration (end of body, `continue`,
@@ -789,7 +796,7 @@ struct LoopWriteBack {
     agg: Option<Local>,
     /// Leaf index of the lent part inside the element's word vector `agg`
     /// (0 for a whole element; L-OWN-020-1: `&mut v[i].f`).
-    base: u32,
+    base: LeafBase,
     /// RFC-UI-LANG-1 P3: a `get_mut` view of map `h`: `(key, present)`; the
     /// copy at `addr` is stored back under `key` when the entry was present.
     map: Option<(Local, Local)>,
@@ -810,7 +817,7 @@ enum Place {
     /// T14: (part of) an aggregate element of a `Vec`. The vector holds one
     /// handle per element, to a word vector `o` with one word per scalar
     /// leaf; this place is the leaves `base..` of type `ty` in `o`.
-    VecAgg { o: Local, base: u32, ty: Type },
+    VecAgg { o: Local, base: LeafBase, ty: Type },
     /// Memory at `addr + off`, holding a value of type `ty`.
     Mem { addr: Local, off: u32, ty: Type },
 }
@@ -841,7 +848,7 @@ struct FnLower<'a> {
     /// `&mut v[i]` of an aggregate `Vec` element: a private copy is lent to
     /// the call and stored back after it (Core 1.0 cannot keep a borrow past
     /// a call). `wb_marks` opens one frame per user call being lowered.
-    writebacks: Vec<(Local, u32, Type, Local)>,
+    writebacks: Vec<(Local, LeafBase, Type, Local)>,
     wb_marks: Vec<usize>,
     loops: Vec<LoopCtx>,
     ret: Type,
@@ -1520,7 +1527,10 @@ impl<'a> FnLower<'a> {
     /// Whether `e` denotes (part of) an aggregate element of a `Vec`.
     fn vec_rooted(&self, e: &Expr) -> R<bool> {
         Ok(match &e.kind {
-            ExprKind::Index { base, .. } => self.vec_agg_elem(base)?.is_some(),
+            ExprKind::Index { base, .. } => {
+                self.vec_agg_elem(base)?.is_some()
+                    || (Layouts::is_agg(&self.type_of(e)?) && self.vec_rooted(base)?)
+            }
             ExprKind::Field { base, .. } | ExprKind::TupleIndex { base, .. } => {
                 Layouts::is_agg(&self.type_of(e)?) && self.vec_rooted(base)?
             }
@@ -1528,35 +1538,59 @@ impl<'a> FnLower<'a> {
         })
     }
 
-    fn vec_agg_place(&mut self, e: &Expr) -> R<(Local, u32, Type)> {
+    fn vec_agg_place(&mut self, e: &Expr) -> R<(Local, LeafBase, Type)> {
         match self.place(e)? {
             Place::VecAgg { o, base, ty } => Ok((o, base, ty)),
             _ => Err(LowerError::MissingFact("`Vec` element place".into())),
         }
     }
 
+    /// Resolve a leaf index at a static displacement from `base`.
+    fn leaf_index(&mut self, base: LeafBase, displacement: u64) -> Local {
+        match base {
+            LeafBase::Static(i) => self.u64_const(i + displacement),
+            LeafBase::Dynamic(i) if displacement == 0 => i,
+            LeafBase::Dynamic(i) => {
+                let offset = self.u64_const(displacement);
+                self.leaf_add(i, offset)
+            }
+        }
+    }
+
+    fn leaf_add(&mut self, lhs: Local, rhs: Local) -> Local {
+        let dst = self.new_local(Ty::U64);
+        self.emit(Inst::Bin {
+            dst,
+            op: BinOp::Add,
+            ty: Ty::U64,
+            lhs,
+            rhs,
+        });
+        dst
+    }
+
     /// The field at offset `foff` (type `fty`) of the element part `bt`
     /// starting at leaf `b` of `o`.
-    fn vec_sub(&mut self, o: Local, b: u32, bt: &Type, foff: u32, fty: Type) -> R<Place> {
-        let mut j = b;
+    fn vec_sub(&mut self, o: Local, b: LeafBase, bt: &Type, foff: u32, fty: Type) -> R<Place> {
+        let mut j = 0;
         for (off, t) in self.layouts.fields(bt)? {
             if off == foff && t == fty {
                 break;
             }
-            j += self.vec_leaves(&t)?.len() as u32;
+            j += self.vec_leaves(&t)?.len() as u64;
         }
         if Layouts::is_agg(&fty) {
-            return Ok(Place::VecAgg {
-                o,
-                base: j,
-                ty: fty,
-            });
+            let base = match b {
+                LeafBase::Static(i) => LeafBase::Static(i + j),
+                LeafBase::Dynamic(_) => LeafBase::Dynamic(self.leaf_index(b, j)),
+            };
+            return Ok(Place::VecAgg { o, base, ty: fty });
         }
         let ty = map_ty(&fty)?;
         if ty == Ty::Unit {
             return unsupported("a unit field of a `Vec` element");
         }
-        let i = self.u64_const(j as u64);
+        let i = self.leaf_index(b, j);
         Ok(Place::VecElem { h: o, i, ty })
     }
 
@@ -1600,10 +1634,10 @@ impl<'a> FnLower<'a> {
     }
 
     /// A copy, in a fresh slot, of the element part at leaf `base` of `o`.
-    fn vec_materialize(&mut self, o: Local, base: u32, ty: &Type) -> R<Local> {
+    fn vec_materialize(&mut self, o: Local, base: LeafBase, ty: &Type) -> R<Local> {
         let dst = self.alloc(ty)?;
         for (j, (off, lt)) in self.vec_leaves(ty)?.into_iter().enumerate() {
-            let i = self.u64_const(base as u64 + j as u64);
+            let i = self.leaf_index(base, j as u64);
             let tmp = self.new_local(lt);
             self.heap(Some(tmp), HeapOp::VecGet, Some(o), Some(i));
             self.emit(Inst::Store {
@@ -1617,9 +1651,9 @@ impl<'a> FnLower<'a> {
     }
 
     /// Store the aggregate at `src` into the element part at `base` of `o`.
-    fn vec_store(&mut self, o: Local, base: u32, ty: &Type, src: Local) -> R<()> {
+    fn vec_store(&mut self, o: Local, base: LeafBase, ty: &Type, src: Local) -> R<()> {
         for (j, (off, lt)) in self.vec_leaves(ty)?.into_iter().enumerate() {
-            let i = self.u64_const(base as u64 + j as u64);
+            let i = self.leaf_index(base, j as u64);
             let tmp = self.new_local(lt);
             self.emit(Inst::Load {
                 dst: tmp,
@@ -1718,7 +1752,11 @@ impl<'a> FnLower<'a> {
                 // the element count, with the language's own message.
                 let o = self.new_local(Ty::Obj);
                 self.heap(Some(o), HeapOp::VecGet, Some(h), Some(i));
-                Ok(Place::VecAgg { o, base: 0, ty })
+                Ok(Place::VecAgg {
+                    o,
+                    base: LeafBase::Static(0),
+                    ty,
+                })
             }
             ExprKind::Index { base, index } if self.is_vec(base)? => {
                 let elem = self.vec_elem(base)?;
@@ -1735,19 +1773,21 @@ impl<'a> FnLower<'a> {
                 Ok(Place::VecElem { h, i, ty: elem })
             }
             ExprKind::Index { base, index } if self.vec_rooted(base)? => {
-                // `v[i].z[j]`: an array of scalars inside a `Vec` element.
+                // `v[i].z[j]`: project a fixed array in the word vector.
                 let (o, b, bt) = self.vec_agg_place(base)?;
-                let Type::Array { elem, len } = &bt else {
+                let Type::Array { elem, len } = bt else {
                     return unsupported("indexing something other than a fixed array");
                 };
-                let (elem, len) = ((**elem).clone(), *len);
-                if Layouts::is_agg(&elem) {
-                    return unsupported("an array of aggregates inside a `Vec` element");
-                }
-                let ty = map_ty(&elem)?;
-                if !plain_scalar(ty) && ty != Ty::Obj {
-                    return unsupported("an array of this type inside a `Vec` element");
-                }
+                let scalar = if Layouts::is_agg(&elem) {
+                    None
+                } else {
+                    let ty = map_ty(&elem)?;
+                    if !plain_scalar(ty) && ty != Ty::Obj {
+                        return unsupported("an array of this type inside a `Vec` element");
+                    }
+                    Some(ty)
+                };
+                let stride = self.vec_leaves(&elem)?.len() as u64;
                 let it = self.ty_of(index)?;
                 let iv = self.expr(index)?;
                 let j = self.new_local(Ty::U64);
@@ -1776,16 +1816,41 @@ impl<'a> FnLower<'a> {
                 self.switch_to(oob);
                 self.set_term(Term::TrapBounds { len: n, index: j });
                 self.switch_to(inb);
-                let first = self.u64_const(b as u64);
-                let i = self.new_local(Ty::U64);
-                self.emit(Inst::Bin {
-                    dst: i,
-                    op: BinOp::Add,
-                    ty: Ty::U64,
-                    lhs: first,
-                    rhs: j,
-                });
-                Ok(Place::VecElem { h: o, i, ty })
+                // A slot in the array occupies `stride` consecutive leaves,
+                // independent of its byte size and padding in memory.
+                let base = if stride == 0 {
+                    b
+                } else {
+                    let delta = if stride == 1 {
+                        j
+                    } else {
+                        let dst = self.new_local(Ty::U64);
+                        let rhs = self.u64_const(stride);
+                        self.emit(Inst::Bin {
+                            dst,
+                            op: BinOp::Mul,
+                            ty: Ty::U64,
+                            lhs: j,
+                            rhs,
+                        });
+                        dst
+                    };
+                    LeafBase::Dynamic(match b {
+                        LeafBase::Static(0) => delta,
+                        _ => {
+                            let first = self.leaf_index(b, 0);
+                            self.leaf_add(first, delta)
+                        }
+                    })
+                };
+                match scalar {
+                    Some(ty) => Ok(Place::VecElem {
+                        h: o,
+                        i: self.leaf_index(base, 0),
+                        ty,
+                    }),
+                    None => Ok(Place::VecAgg { o, base, ty: *elem }),
+                }
             }
             ExprKind::Index { base, index } => {
                 let (addr, off, bt) = self.base_mem(base)?;
@@ -3251,7 +3316,7 @@ impl<'a> FnLower<'a> {
         let raw = self.new_local(elem);
         self.heap(Some(raw), HeapOp::VecGet, Some(h), Some(i));
         let var = if agg {
-            self.vec_materialize(raw, 0, &et)?
+            self.vec_materialize(raw, LeafBase::Static(0), &et)?
         } else {
             raw
         };
@@ -3496,7 +3561,7 @@ impl<'a> FnLower<'a> {
                         ty: v.clone(),
                         addr,
                         agg: None,
-                        base: 0,
+                        base: LeafBase::Static(0),
                         map: Some((key, present)),
                         commit: None,
                         stmt: true,
@@ -3600,7 +3665,7 @@ impl<'a> FnLower<'a> {
                         ty: v.clone(),
                         addr,
                         agg: None,
-                        base: 0,
+                        base: LeafBase::Static(0),
                         map: Some((key, present)),
                         commit: None,
                         stmt: true,
@@ -3714,7 +3779,7 @@ impl<'a> FnLower<'a> {
         let heap_v = matches!(map_ty(v)?, Ty::Obj) && !Layouts::is_agg(v);
         let payload = if Layouts::is_agg(v) {
             // `word` is the entry's word vector: a copy of the value.
-            self.vec_materialize(word, 0, v)?
+            self.vec_materialize(word, LeafBase::Static(0), v)?
         } else if view.is_some() && !heap_v {
             // A view of a scalar: the address of a copy.
             let slot = self.alloc(v)?;
@@ -3777,7 +3842,7 @@ impl<'a> FnLower<'a> {
                 ty: v.clone(),
                 addr: vals,
                 agg: None,
-                base: 0,
+                base: LeafBase::Static(0),
                 map: None,
                 commit: Some(vals),
                 stmt: false,
@@ -3831,7 +3896,7 @@ impl<'a> FnLower<'a> {
         let vvar = if v_heap {
             vword
         } else if v_agg {
-            let addr = self.vec_materialize(vword, 0, &v)?;
+            let addr = self.vec_materialize(vword, LeafBase::Static(0), &v)?;
             if mutable {
                 // The snapshot shares the entry's word vector with the map.
                 self.loop_wb.push(LoopWriteBack {
@@ -3840,7 +3905,7 @@ impl<'a> FnLower<'a> {
                     ty: v.clone(),
                     addr,
                     agg: Some(vword),
-                    base: 0,
+                    base: LeafBase::Static(0),
                     map: None,
                     commit: None,
                     stmt: false,
@@ -3862,7 +3927,7 @@ impl<'a> FnLower<'a> {
                     ty: v.clone(),
                     addr: slot,
                     agg: None,
-                    base: 0,
+                    base: LeafBase::Static(0),
                     map: None,
                     commit: None,
                     stmt: false,
@@ -3983,7 +4048,7 @@ impl<'a> FnLower<'a> {
         let var = if heap {
             raw
         } else if agg {
-            let addr = self.vec_materialize(raw, 0, &et)?;
+            let addr = self.vec_materialize(raw, LeafBase::Static(0), &et)?;
             if mutable {
                 self.loop_wb.push(LoopWriteBack {
                     h,
@@ -3991,7 +4056,7 @@ impl<'a> FnLower<'a> {
                     ty: et.clone(),
                     addr,
                     agg: Some(raw),
-                    base: 0,
+                    base: LeafBase::Static(0),
                     map: None,
                     commit: None,
                     stmt: false,
@@ -4013,7 +4078,7 @@ impl<'a> FnLower<'a> {
                     ty: et.clone(),
                     addr: slot,
                     agg: None,
-                    base: 0,
+                    base: LeafBase::Static(0),
                     map: None,
                     commit: None,
                     stmt: false,
@@ -4138,7 +4203,7 @@ impl<'a> FnLower<'a> {
             let w = self.new_local(Ty::Obj);
             self.heap(Some(w), HeapOp::VecGet, Some(vals), Some(i));
             let copy = if Layouts::is_agg(&v) {
-                let addr = self.vec_materialize(w, 0, &v)?;
+                let addr = self.vec_materialize(w, LeafBase::Static(0), &v)?;
                 self.deep_fix(addr, 0, &v)?;
                 self.agg_words(addr, &v)?
             } else {
@@ -4167,7 +4232,7 @@ impl<'a> FnLower<'a> {
         self.heap(Some(elem), HeapOp::VecGet, Some(h), Some(i));
         let copy = if Layouts::is_agg(&e) {
             // One word vector per element: materialize, deep-fix, rebuild.
-            let addr = self.vec_materialize(elem, 0, &e)?;
+            let addr = self.vec_materialize(elem, LeafBase::Static(0), &e)?;
             self.deep_fix(addr, 0, &e)?;
             let o = self.new_local(Ty::Obj);
             self.heap(Some(o), HeapOp::VecNew, None, None);
@@ -5022,7 +5087,7 @@ impl<'a> FnLower<'a> {
                     else_to: nb,
                 });
                 self.switch_to(sb);
-                let value = self.vec_materialize(o, 0, &ty)?;
+                let value = self.vec_materialize(o, LeafBase::Static(0), &ty)?;
                 let some = self.construct(&t, 1, vec![value])?;
                 self.copy(result, 0, some, 0, &t)?;
                 self.set_term(Term::Jump(join));
@@ -5367,7 +5432,7 @@ impl<'a> FnLower<'a> {
 
     /// Lend a private copy of a `Vec` aggregate element as `&mut`; it is
     /// stored back once the enclosing user call returns.
-    fn lend_mut(&mut self, o: Local, base: u32, ty: Type) -> R<Local> {
+    fn lend_mut(&mut self, o: Local, base: LeafBase, ty: Type) -> R<Local> {
         if self.wb_marks.is_empty() {
             return unsupported("`&mut` borrow of an aggregate `Vec` element outside a call");
         }
