@@ -7,6 +7,8 @@
 //! - [`App0`] : l'application de qualification 0 (PLAN §6) : compteur et
 //!   liste de tâches, pilotée par les clics que `ui-core` rapporte.
 
+pub mod jit;
+
 use ui_core::hot::{classify, Level};
 use ui_core::{verify, Desc, Dir, Len, Path, Rect, Style, Ui};
 

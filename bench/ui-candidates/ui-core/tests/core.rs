@@ -168,6 +168,51 @@ fn keyed_patch_keeps_identity_focus_and_scroll() {
 }
 
 #[test]
+fn overlapping_hits_follow_paint_order_not_key_order() {
+    let ui = Ui::new(
+        Desc::new(
+            1,
+            Style {
+                dir: Dir::Row,
+                ..st()
+            },
+        )
+        .with(vec![
+            Desc::new(9, fixed(100.0, 100.0)),
+            Desc::new(
+                1,
+                Style {
+                    offset: (-100.0, 0.0),
+                    ..fixed(100.0, 100.0)
+                },
+            ),
+        ]),
+        (100.0, 100.0),
+    )
+    .unwrap();
+    assert_eq!(ui.hit(10.0, 10.0), Some(vec![1, 1]));
+}
+
+#[test]
+fn nonfinite_scroll_and_overflowing_geometry_are_refused() {
+    let mut ui = Ui::new(app(40).view(), (400.0, 300.0)).unwrap();
+    let list = ui.rect(&[1, 20]).unwrap();
+    ui.dispatch(&Event::Scroll {
+        x: list.x + 5.0,
+        y: list.y + 5.0,
+        dy: f32::NAN,
+    });
+    assert_eq!(ui.state(&[1, 20]).unwrap().scroll, 0.0);
+
+    let mut huge = app(1).view();
+    huge.children[0].children[0].style.width = Len::Fill(f32::MAX);
+    assert!(matches!(
+        ui.patch(ui.generation(), huge),
+        Err(PatchError::InvalidSize { .. })
+    ));
+}
+
+#[test]
 fn broken_patches_are_refused_and_the_tree_is_kept() {
     let a = app(3);
     let mut ui = Ui::new(a.view(), (400.0, 300.0)).unwrap();

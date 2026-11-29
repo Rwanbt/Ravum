@@ -45,9 +45,8 @@ impl Processor for RtRunner {
                     *o = self.process_f64(x as f64) as f32;
                 }
             }
-            // A no-argument entry is an editor-side run, never audio work:
-            // silence.
-            EntryKind::Nullary(_) => output.fill(0.0),
+            // Editor-side entries are never audio work: silence.
+            EntryKind::Nullary(_) | EntryKind::HostCall => output.fill(0.0),
         }
     }
 }

@@ -7,6 +7,8 @@ description = "U2 : ui-core dans une vraie fenêtre, sur la pile modulaire reten
 
 [dependencies]
 ui-core = { path = "../ui-core" }
+ravum-lang-ir = { path = "../../../crates/ravum-lang-ir" }
+ravum-lang-jit = { path = "../../../crates/ravum-lang-jit" }
 winit = "=0.31.0-beta.4"
 wgpu = "=30.0.2"
 vello = "=0.12.0"

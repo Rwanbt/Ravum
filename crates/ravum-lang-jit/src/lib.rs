@@ -1613,11 +1613,12 @@ pub(crate) mod exec {
     //!
     //! SAFETY argument: `code` comes from `JITModule::get_finalized_function`
     //! for a function this crate declared with the signature
-    //! `(ctx: *mut Ctx) -> R` (entry functions take no IR parameter), and the
-    //! module has been finalized and is kept alive by `&Compiled` for the
-    //! duration of the call. `R` is chosen from the declared return type, so
-    //! the transmuted type matches the ABI signature exactly. `ctx` is a valid,
-    //! exclusive `&mut Ctx`; compiled code only reads/writes its fields at
+    //! `(*mut Ctx) -> R` or `(A, .., *mut Ctx) -> R`, and the module has been
+    //! finalized and is kept alive by its `Compiled` or hot-swap `Version` for
+    //! the duration of the call. Hot-swap entries check their exact IR
+    //! parameter and return types before calling. The transmuted type matches
+    //! that ABI signature exactly. `ctx` is a valid, exclusive `&mut Ctx`;
+    //! compiled code only reads/writes its fields at
     //! the offsets of the `#[repr(C)]` layout (0..48); `arm` sets
     //! `stack_floor` from the current stack position before every call.
     #![allow(unsafe_code)]
@@ -1659,6 +1660,19 @@ pub(crate) mod exec {
         let f: extern "C" fn(A, B, *mut Ctx) -> R = unsafe { std::mem::transmute(code) };
         arm(ctx);
         f(a, b, ctx as *mut Ctx)
+    }
+
+    /// Same argument, for the HostCall entry
+    /// `(state: usize, op: u64, key: u64, value: f32, *mut Ctx) -> R`:
+    /// `state` is the address of a live, exclusively borrowed, 8-byte aligned
+    /// buffer at least as large as `State` (`StateInfo::size`); compiled code
+    /// only accesses it at offsets inside that layout. The three scalar
+    /// arguments and `R` match the exact IR signature checked by
+    /// [`super::hot::EntryKind`] (private to the hot-swap engine).
+    pub fn call4<A, B, C, D, R>(code: *const u8, a: A, b: B, c: C, d: D, ctx: &mut Ctx) -> R {
+        let f: extern "C" fn(A, B, C, D, *mut Ctx) -> R = unsafe { std::mem::transmute(code) };
+        arm(ctx);
+        f(a, b, c, d, ctx as *mut Ctx)
     }
 
     /// Environment of one run (`Ctx::out`): its output buffer, its heap
@@ -1981,8 +1995,9 @@ pub(crate) mod exec {
     /// SAFETY argument: compiled code passes its own `ctx`, the exclusive
     /// `&mut Ctx` of the running call (see `call*`). `ctx.out` is 0 or the
     /// address of an `OutputSink` that lives on the caller's stack for the
-    /// whole call (`run_with_output`, `RtRunner::run_nullary_with_output`)
-    /// and that nothing else touches meanwhile; its `texts` slice is the
+    /// whole call (`run_with_output`, `RtRunner::run_nullary_with_output`,
+    /// `RtRunner::run_host_with_output`) and that nothing else touches
+    /// meanwhile; its `texts` slice is the
     /// message table borrowed for the same duration, and a text index is
     /// checked against its length (an out-of-range index prints nothing).
     pub extern "C" fn rv_print(ctx: *mut Ctx, kind: u32, stream: u32, bits: u64) {
@@ -2120,6 +2135,11 @@ pub(crate) fn call_nullary(
         Ty::Ptr => return RunOutcome::Fault("an entry cannot return an address".into()),
         Ty::Obj => return RunOutcome::Fault("an entry cannot return a heap object".into()),
     };
+    decode_outcome(ctx, val, messages)
+}
+
+/// Decode the stop code left by a compiled call that already returned `val`.
+pub(crate) fn decode_outcome(ctx: &Ctx, val: Val, messages: &[String]) -> RunOutcome {
     match ctx.code {
         0 => RunOutcome::Value(val),
         CODE_DEPTH => RunOutcome::Fault("call depth limit".into()),

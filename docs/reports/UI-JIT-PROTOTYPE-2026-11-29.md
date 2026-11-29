@@ -1,0 +1,92 @@
+# Prototype UI same-process JIT — 2026-11-29
+
+Statut : **TESTED sur Linux x86_64**, pas `PASS`, pas `PROVED`. La RFC
+`std::ui` reste **PROPOSED** ; ce rapport n'accepte aucun ADR ni aucune gate.
+
+## Objectif et périmètre
+
+Démontrer qu'une fenêtre `ui-shell` peut héberger le moteur JIT Cranelift dans
+le même processus, avec état hôte en mémoire, flux `std::ui` vers `ui-core` et
+remplacement à chaud par fonction. Aucun processus `rustc`, linker ou enfant
+n'est lancé à l'exécution. Le rendu reste winit/wgpu/Vello/Parley du banc.
+
+- Branche : `ui-jit-prototype`.
+- Base du lot : `f7ba07a` (lot `std::ui` corrigé), puis `c94135e`
+  (adaptateur `UiEvent -> Desc`) et `0a90a19` (entrée `HostCall`).
+- Outils : Rust/Cargo 1.95.0, Cranelift 0.116.1, Linux x86_64.
+- GPU : celui de la session graphique ; aucun chiffre de performance n'est
+  revendiqué.
+
+## Implémentation
+
+- `UiQueue` produit des `UiEvent` possédés ; `ui_core::events::EventToDesc`
+  les convertit transactionnellement en `Desc`, en revalidant racine, pile,
+  cible courante, clés de frères, registre v1 et valeurs numériques.
+- `EntryKind::HostCall` reconnaît exactement
+  `fn(state: &mut State, op: u64, key: u64, value: f32) -> ()`.
+  Cette entrée n'est **pas** temps réel : elle utilise le fuel par défaut et
+  autorise tas, E/S et UI.
+- `RtRunner::run_host_with_output` crée un `OutputSink` neuf par appel, sauve
+  l'état avant l'appel et le restaure pour tout outcome non-`Value`, y compris
+  un UI non équilibré. Un panic Rust nettoie `ctx.out` et restaure l'état avant
+  de remonter.
+- `HotEngine` étend à `HostCall` les buffers d'état, `init`, le contrôle de
+  schéma et la migration déjà utilisés par l'entrée DSP.
+- `ui-shell --jit` exécute une démo compteur : `update` modifie `State`, `view`
+  émet l'arbre, `run` les enchaîne. Un clic sur `+`/`-` est traduit en
+  opération Ravum ; focus et défilement restent dans `ui-core`.
+- `UI_SHELL_SOURCE` fournit la source initiale ; `UI_SHELL_SKIN` devient le
+  fichier source surveillé en mode JIT. Une compilation/publication refusée
+  conserve la version active. Une exécution refusée conserve l'état hôte et
+  l'arbre actif.
+
+## Preuves exécutées
+
+Commandes depuis la racine du worktree :
+
+- `cargo test -p ui-core --manifest-path bench/ui-candidates/Cargo.toml` :
+  **55 tests passés, 0 échec** (dont 9 tests de l'adaptateur).
+- `cargo test -p ui-shell --manifest-path bench/ui-candidates/Cargo.toml --lib` :
+  **16 tests passés, 0 échec**, dont compteur, hot swap d'une seule fonction,
+  source refusée sans changement d'état/arbre et vue équilibrée mais refusée
+  par l'adaptateur avec restauration de l'état et de la version active.
+- `cargo clippy -p ui-core -p ui-shell --manifest-path
+  bench/ui-candidates/Cargo.toml --all-targets -- -D warnings` : vert.
+- `rustfmt --edition 2021 --config skip_children=true --check` sur les quatre
+  fichiers modifiés : vert. Le formatage global du banc révèle des écarts
+  préexistants dans `headless` et `ui-core/hot` ; ils ne sont pas masqués par
+  ce lot.
+- `cargo build -p ui-shell --manifest-path bench/ui-candidates/Cargo.toml` :
+  vert. L'hôte n'a pas `fontconfig.pc` ; les en-têtes/librairies de
+  `libfontconfig-dev`, `libfreetype-dev`, `zlib1g-dev`, `libbz2-dev`,
+  `libpng-dev`, `libbrotli-dev` et `libexpat1-dev` ont été extraits dans
+  `/tmp` et utilisés via `PKG_CONFIG_PATH`/`LIBRARY_PATH`, sans installation
+  système ni modification du dépôt.
+- `UI_SHELL_EXIT_FRAMES=1 bench/ui-candidates/target/debug/ui-shell --jit` :
+  **exit 0**, une frame réelle créée et rendue.
+- Même commande sans `--jit` : **exit 0**, la coquille Rust existante reste
+  fonctionnelle.
+- Côté JIT : `cargo test -p ravum-lang-jit` et
+  `cargo clippy -p ravum-lang-jit --all-targets -- -D warnings` : verts ;
+  8 tests `HostCall` couvrent état/UI, rollback UI, trap après swap, recompile
+  d'un helper seulement, fuel, ABI, schéma et migration, y compris le refus
+  d'une signature de migration incorrecte avant l'appel natif.
+- Revue adverse indépendante : les transactions de vue/reload, l'ABI de
+  migration, la profondeur, l'ordre de peinture/hit-test, les débordements
+  numériques et le défilement non fini ont été corrigés puis retestés.
+
+## Limites et décisions humaines
+
+- Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni
+  un audit externe, ni une maturité production.
+- `HostCall` est une API d'intégration non temps réel. Aucune allocation,
+  compilation ou destruction n'est autorisée sur le thread audio ; `INV-05`
+  reste intact.
+- Les opérations utilisateur générales (`String`, `Vec`, `Map`) restent
+  soumises à la limite de tas IR existante. Les allocations intrinsèques de
+  `std::ui` sont bornées par le lot cœur.
+- `update` est une fonction Ravum, mais la démo ne transporte pas encore des
+  messages algébriques riches ni des commandes asynchrones.
+- Le fichier surveillé est relu par polling à 250 ms, comme l'habillage existant.
+- La source initiale est un texte intégré ; aucun plugin, token, Design
+  Contract, surface audio/vidéo ou adaptateur Web n'est ajouté.

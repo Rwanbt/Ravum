@@ -178,6 +178,16 @@ Garanties de Verify :
 Le jalon « desktop qualifié » peut être atteint avant le mobile, mais il ne
 vaut pas « abouti ».
 
+### 5.1 Prototype same-process JIT/UI (2026-11-29)
+
+Le banc `ui-shell --jit` exécute maintenant une source Ravum `update`/`view`
+dans Cranelift, dans le processus de la fenêtre, et convertit le flux
+`std::ui` en arbre `ui-core`. L'état hôte est transactionnel et une modification
+de fonction est recompilée sans reconstruire toute l'application. Preuves et
+limites : [`UI-JIT-PROTOTYPE-2026-11-29.md`](../reports/UI-JIT-PROTOTYPE-2026-11-29.md).
+Statut **TESTED Linux uniquement** ; ce prototype ne ferme pas U2, U3 ou une
+gate de qualification.
+
 ## 6. Applications de qualification
 
 Ce sont de vrais programmes Ravum, et non des maquettes ou des interfaces
