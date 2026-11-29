@@ -120,6 +120,7 @@ impl<'a> Emitter<'a> {
                     .collect();
                 Ok(format!("crate::rv_{name}({})", rendered?.join(", ")))
             }
+            FreeBuiltin::Ui(name) => Ok(format!("crate::rv_ui_{name}({rendered})")),
             FreeBuiltin::Exit => Ok(format!("crate::rv_exit({rendered})")),
             FreeBuiltin::Panic => {
                 self.expect_arity(path, args, 1)?;

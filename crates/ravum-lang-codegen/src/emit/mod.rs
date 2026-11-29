@@ -29,7 +29,7 @@
 //! is guaranteed to match the emitted modules, a path deduced from the AST wins
 //! when both exist and disagree; see [`Emitter::item_path`].
 
-use crate::prelude::PRELUDE;
+use crate::prelude::{PRELUDE, UI_PRELUDE, UI_RUNTIME};
 use crate::{CodegenError, GenOptions};
 use ravum_lang_sema::facts::{
     BindingId, CallTarget, CheckedProgram, ConstValue, MethodTarget, Resolution, UseKind,
@@ -649,6 +649,8 @@ impl<'a> Emitter<'a> {
         }
         buf.blank();
         buf.raw(PRELUDE);
+        buf.raw(UI_RUNTIME);
+        buf.raw(UI_PRELUDE);
         buf.raw(ravum_lang_sema::number_parse::RUST_SOURCE);
         buf.blank();
         if let Some(contract) = &self.options.reload {
@@ -675,6 +677,7 @@ impl<'a> Emitter<'a> {
         buf.line("fn main() -> std::process::ExitCode {");
         buf.indent += 1;
         buf.line("crate::rv_install_panic_hook();");
+        buf.line("crate::rv_ui_reset();");
         match self.index.user_main {
             Some(id) => {
                 let path = self.item_path(id)?;
@@ -683,10 +686,13 @@ impl<'a> Emitter<'a> {
                 match ret {
                     RetKind::Unit => {
                         buf.line(&format!("{}();", path));
+                        buf.line("crate::rv_ui_finish();");
                         buf.line("std::process::ExitCode::SUCCESS");
                     }
                     RetKind::Result => {
-                        buf.line(&format!("match {}() {{", path));
+                        buf.line(&format!("let rv_user_result = {}();", path));
+                        buf.line("crate::rv_ui_finish();");
+                        buf.line("match rv_user_result {");
                         buf.indent += 1;
                         buf.line("Ok(()) => std::process::ExitCode::SUCCESS,");
                         buf.line("Err(rv_error) => {");
@@ -706,6 +712,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             None => {
+                buf.line("crate::rv_ui_finish();");
                 buf.line("eprintln!(\"error: this Ravum program has no `main` function\");");
                 buf.line("std::process::ExitCode::from(1)");
             }

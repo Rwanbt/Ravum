@@ -20,6 +20,8 @@ pub(super) enum FreeBuiltin {
     /// `std::thread::<name>` / `std::sync::<name>`, emitted as
     /// `crate::rv_<module>_<name>(args)` (RFC-E11-CONCURRENCY §3).
     Conc(&'static str),
+    /// `std::ui::<name>`, emitted as `crate::rv_ui_<name>(args)`.
+    Ui(&'static str),
     Exit,
     Panic,
     Assert,
@@ -91,6 +93,15 @@ pub(super) fn builtin_free(path: &str) -> Option<FreeBuiltin> {
         "sync::receiver" => FreeBuiltin::Conc("sync_receiver"),
         "sync::send" => FreeBuiltin::Conc("sync_send"),
         "sync::recv" => FreeBuiltin::Conc("sync_recv"),
+        "ui::node" => FreeBuiltin::Ui("node"),
+        "ui::retire" => FreeBuiltin::Ui("retire"),
+        "ui::emit_begin" => FreeBuiltin::Ui("emit_begin"),
+        "ui::emit_dir" => FreeBuiltin::Ui("emit_dir"),
+        "ui::emit_len" => FreeBuiltin::Ui("emit_len"),
+        "ui::emit_style" => FreeBuiltin::Ui("emit_style"),
+        "ui::emit_text" => FreeBuiltin::Ui("emit_text"),
+        "ui::emit_end" => FreeBuiltin::Ui("emit_end"),
+        "ui::snapshot" => FreeBuiltin::Ui("snapshot"),
         "process::exit" | "exit" => FreeBuiltin::Exit,
         "panic::panic" | "panic" => FreeBuiltin::Panic,
         "panic::assert" | "assert" => FreeBuiltin::Assert,
