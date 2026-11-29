@@ -15,8 +15,11 @@
 //! - **Verify minimal** (U3) : débordement, sortie de conteneur,
 //!   chevauchement entre frères ; diagnostics triés, donc déterministes.
 //!
-//! Aucune dépendance. Rien ici n'est adopté par un crate Ravum.
+//! Aucune dépendance de rendu. Le seul lien hors banc est l'adaptateur
+//! [`events`] vers `ravum-lang-ir`, par chemin local. Rien ici n'est adopté
+//! par un crate Ravum.
 
+pub mod events;
 pub mod hot;
 pub mod motion;
 pub mod plugin;

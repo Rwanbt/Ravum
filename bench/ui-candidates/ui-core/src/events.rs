@@ -1,0 +1,249 @@
+//! Adaptateur du flux renderer-neutre `ravum_lang_ir::UiEvent` vers [`Desc`].
+//!
+//! Le runtime partagé valide déjà les handles, les registres et les valeurs.
+//! Cet adaptateur revalide défensivement le flux car [`UiEvent`] est public :
+//! une racine unique, une pile équilibrée, la cible courante, des clés de
+//! frères distinctes et les valeurs du registre v1 sont exigés. Les handles
+//! générationnels ne font pas partie de [`UiEvent`] ; leur péremption reste
+//! refusée par `UiQueue` avant l'adaptation.
+//!
+//! [`EventToDesc`] possède uniquement le candidat en construction. [`finish`]
+//! ne rend un [`Desc`] qu'une fois le flux complet et valide : l'appelant peut
+//! donc le passer à [`Ui::patch`] sans qu'un flux invalide ne modifie l'arbre
+//! actif. Un texte répété remplace le précédent, comme une dernière écriture
+//! sur la propriété courante.
+//!
+//! [`finish`]: EventToDesc::finish
+//! [`Ui::patch`]: crate::Ui::patch
+
+use std::collections::BTreeSet;
+
+use ravum_lang_ir::UiEvent;
+
+use crate::{Desc, Dir, Len, Style};
+
+/// Refus défensif de l'adaptation du flux UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventError {
+    /// Un flux vide ne décrit pas la racine exigée.
+    MissingRoot,
+    /// Une racine a déjà été fermée avant ce nouveau début.
+    MultipleRoots { key: u64 },
+    /// Une propriété ou un texte arrive sans nœud courant.
+    NoCurrentNode,
+    /// La cible de l'événement n'est pas le sommet de la pile.
+    NotCurrentNode { expected: u64, got: u64 },
+    /// Une fin arrive alors que la pile est vide.
+    UnexpectedEnd { key: u64 },
+    /// La même clé est déjà ouverte dans la chaîne d'imbrication.
+    NodeAlreadyOpen { key: u64 },
+    /// Tous les nœuds ouverts n'ont pas été fermés.
+    UnbalancedStack { key: u64 },
+    /// Deux enfants du même parent portent la même clé.
+    DuplicateKey { parent: u64, key: u64 },
+    /// Direction absente du registre v1 (`0 = Row`, `1 = Column`).
+    UnknownDirection { key: u64, value: u32 },
+    /// Propriété de longueur absente du registre v1 (`0 = width`, `1 = height`).
+    UnknownLengthProperty { key: u64, value: u32 },
+    /// Genre de longueur absent du registre v1 (`0 = Auto`, `1 = Fixed`,
+    /// `2 = Fill`).
+    UnknownLengthKind { key: u64, value: u32 },
+    /// Propriété de style absente du registre v1 (`0..=5`).
+    UnknownStyleProperty { key: u64, value: u32 },
+    /// Valeur non finie, négative ou booléenne non binaire.
+    InvalidNumericValue { key: u64, value_bits: u32 },
+}
+
+#[derive(Debug)]
+struct Frame {
+    desc: Desc,
+}
+
+/// Builder transactionnel qui consomme les [`UiEvent`] possédés et rend un
+/// candidat [`Desc`] à la fin d'un flux valide.
+#[derive(Debug, Default)]
+pub struct EventToDesc {
+    stack: Vec<Frame>,
+    open: BTreeSet<u64>,
+    root: Option<Desc>,
+}
+
+impl EventToDesc {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Consomme un événement. En cas d'erreur, cet événement ne modifie pas le
+    /// candidat ; aucun [`Desc`] partiel n'est exposé.
+    pub fn push(&mut self, event: UiEvent) -> Result<(), EventError> {
+        match event {
+            UiEvent::Begin { key } => self.begin(key),
+            UiEvent::Dir { key, dir } => {
+                let style = &mut self.current_mut(key)?.desc.style;
+                style.dir = match dir {
+                    0 => Dir::Row,
+                    1 => Dir::Column,
+                    value => return Err(EventError::UnknownDirection { key, value }),
+                };
+                Ok(())
+            }
+            UiEvent::Len {
+                key,
+                prop,
+                kind,
+                value_bits,
+            } => {
+                let style = &mut self.current_mut(key)?.desc.style;
+                let prop = match prop {
+                    0 => 0,
+                    1 => 1,
+                    value => return Err(EventError::UnknownLengthProperty { key, value }),
+                };
+                let kind = match kind {
+                    0 => 0,
+                    1 => 1,
+                    2 => 2,
+                    value => return Err(EventError::UnknownLengthKind { key, value }),
+                };
+                let value = f32::from_bits(value_bits);
+                if !value.is_finite() || value < 0.0 {
+                    return Err(EventError::InvalidNumericValue { key, value_bits });
+                }
+                let len = match kind {
+                    0 => Len::Auto,
+                    1 => Len::Fixed(value),
+                    2 => Len::Fill(value),
+                    _ => unreachable!("length kind was checked above"),
+                };
+                if prop == 0 {
+                    style.width = len;
+                } else {
+                    style.height = len;
+                }
+                Ok(())
+            }
+            UiEvent::Style {
+                key,
+                prop,
+                value_bits,
+            } => {
+                let value = f32::from_bits(value_bits);
+                let style = &mut self.current_mut(key)?.desc.style;
+                match prop {
+                    0 | 1 => {
+                        if !value.is_finite() || value < 0.0 {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                        if prop == 0 {
+                            style.padding = value;
+                        } else {
+                            style.gap = value;
+                        }
+                    }
+                    2 | 3 => {
+                        if !value.is_finite() {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                        if prop == 2 {
+                            style.offset.0 = value;
+                        } else {
+                            style.offset.1 = value;
+                        }
+                    }
+                    4 | 5 => {
+                        if value_bits != 0 && value_bits != 1.0f32.to_bits() {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                        let enabled = value_bits != 0;
+                        if prop == 4 {
+                            style.scroll = enabled;
+                        } else {
+                            style.focusable = enabled;
+                        }
+                    }
+                    value => return Err(EventError::UnknownStyleProperty { key, value }),
+                }
+                Ok(())
+            }
+            UiEvent::Text { key, text } => {
+                self.current_mut(key)?.desc.text = Some(text);
+                Ok(())
+            }
+            UiEvent::End { key } => self.end(key),
+        }
+    }
+
+    /// Adapte un flux possédé. La consommation s'arrête au premier refus et
+    /// aucun candidat partiel n'est rendu.
+    pub fn from_events(events: impl IntoIterator<Item = UiEvent>) -> Result<Desc, EventError> {
+        let mut builder = Self::new();
+        for event in events {
+            builder.push(event)?;
+        }
+        builder.finish()
+    }
+
+    /// Termine le candidat : exige une racine et une pile vide.
+    pub fn finish(self) -> Result<Desc, EventError> {
+        if let Some(frame) = self.stack.last() {
+            return Err(EventError::UnbalancedStack {
+                key: frame.desc.key,
+            });
+        }
+        self.root.ok_or(EventError::MissingRoot)
+    }
+
+    fn begin(&mut self, key: u64) -> Result<(), EventError> {
+        if self.stack.is_empty() {
+            if self.root.is_some() {
+                return Err(EventError::MultipleRoots { key });
+            }
+        } else {
+            let parent = self.stack.last().expect("non-empty stack");
+            if parent.desc.children.iter().any(|child| child.key == key) {
+                return Err(EventError::DuplicateKey {
+                    parent: parent.desc.key,
+                    key,
+                });
+            }
+        }
+        if !self.open.insert(key) {
+            return Err(EventError::NodeAlreadyOpen { key });
+        }
+        self.stack.push(Frame {
+            desc: Desc::new(key, Style::default()),
+        });
+        Ok(())
+    }
+
+    fn end(&mut self, key: u64) -> Result<(), EventError> {
+        let expected = self
+            .stack
+            .last()
+            .ok_or(EventError::UnexpectedEnd { key })?
+            .desc
+            .key;
+        if key != expected {
+            return Err(EventError::NotCurrentNode { expected, got: key });
+        }
+        let frame = self.stack.pop().expect("current frame exists");
+        self.open.remove(&key);
+        if let Some(parent) = self.stack.last_mut() {
+            parent.desc.children.push(frame.desc);
+        } else {
+            self.root = Some(frame.desc);
+        }
+        Ok(())
+    }
+
+    fn current_mut(&mut self, key: u64) -> Result<&mut Frame, EventError> {
+        let frame = self.stack.last_mut().ok_or(EventError::NoCurrentNode)?;
+        if frame.desc.key != key {
+            return Err(EventError::NotCurrentNode {
+                expected: frame.desc.key,
+                got: key,
+            });
+        }
+        Ok(frame)
+    }
+}
