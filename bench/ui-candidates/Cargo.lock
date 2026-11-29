@@ -6175,6 +6175,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-baseline"
+version = "0.0.0"
+dependencies = [
+ "ravum-lang-ir",
+ "ui-core",
+]
+
+[[package]]
 name = "ui-bench-headless"
 version = "0.0.0"
 dependencies = [
