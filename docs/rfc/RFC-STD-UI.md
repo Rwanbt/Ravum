@@ -1,0 +1,121 @@
+# RFC-STD-UI — Interface de vue typée pour `std::ui`
+
+Statut : **PROPOSED**. Aucune adoption, aucun ADR ratifié, aucune dépendance
+ajoutée. Décision du responsable requise avant intégration dans la spec.
+Références : [`PLAN.md`](../ui/PLAN.md) U2/U3,
+[`RFC-UI-LANG-1`](RFC-UI-LANG-1.md) (emprunts bornés, `Map`, texte),
+[`RFC-UI-LANG-2`](RFC-UI-LANG-2.md) (handles), `ui-core` et `ui-shell` dans
+`bench/ui-candidates` (hors du cœur du langage).
+
+## 1. Problème
+
+Une application UI a besoin de décrire une vue, recevoir des messages et
+mettre à jour un état. Aujourd’hui cette description vit dans le code Rust de
+l’hôte (`ui-core`), et un programme Ravum ne peut ni décrire la vue, ni
+recevoir les événements, sans sortir du langage. Le moteur de développement
+doit pouvoir charger une fonction `view` modifiée sans redémarrer le
+processus, tandis que la publication `rustc` doit produire le même arbre
+sans générer de code à l’exécution.
+
+## 2. Principe
+
+- Le cœur du langage ne dépend pas de l’UI. `std::ui` est un module std
+  optionnel, derrière `use std::ui`, comme `std::io`.
+- Une vue est une **valeur de données typée**, pas une closure : un arbre de
+  nœuds avec des identifiants stables et des messages par valeur.
+- `view` est déterministe : effet `alloc` autorisé pour construire l’arbre,
+  aucun `io`, horloge, aléa ni réseau. Le profil `pure` existant n’est pas
+  affaibli (UI-D18).
+- `update` est la seule fonction qui modifie le modèle. Les effets sont des
+  commandes valeur, rejouables, jamais exécutées par `view`.
+- Même contrat dans les deux voies : la sortie de `view` (arbre sérialisé,
+  identifiants inclus) doit être identique octet pour octet entre `rustc`,
+  l’interpréteur IR et le JIT.
+
+## 3. API proposée (surface Core 1.0)
+
+```rv
+// Identifiant stable, alloué par le runtime, jamais fabricable par l'user.
+opaque type NodeId;
+
+enum Align { Start, Center, End }
+enum Dir { Row, Column }
+
+struct Node {
+    id: NodeId,          // fourni par ui::node()
+    text: Option<String>,
+    dir: Dir,
+    align: Align,
+    children: Vec<Node>,
+}
+
+pub fn node(id: u64) -> NodeId effects();       // clé explicite stable
+pub fn text(id: u64, s: &str) -> Node effects(alloc);
+pub fn group(id: u64, dir: Dir, children: Vec<Node>) -> Node effects(alloc);
+
+// Intrinsèques de la vue : le JIT remplit directement la file ui-core.
+pub fnemit node_begin(id: NodeId) effects(ui);
+pub fnemit node_style(id: NodeId, prop: u32, value: f32) effects(ui);
+pub fnemit node_text(id: NodeId, s: &str) effects(ui);
+pub fnemit node_end(id: NodeId) effects(ui);
+```
+
+Le suffixe `fnemit` est une proposition de syntaxe à ratifier : il marque
+une intrinsèque qui émet un événement dans le runtime UI, sans être un appel
+de fonction ordinaire. Une syntaxe alternative (`ui::emit`) est ouverte.
+
+`NodeId` est un handle générationnel (RFC-UI-LANG-2) : une clé périmée est
+refusée, jamais réutilisée silencieusement. Les propriétés sont des `u32`
+issus d’un registre versionné, pas des chaînes : aucun style implicite,
+aucune dépendance à un moteur de rendu.
+
+## 4. Contrat d’exécution
+
+### Voie publication (`rustc`)
+
+Le code généré appelle un adaptateur `ui-core` en Rust. `ui::node_*` devient
+un appel à une file d’événements typée, consommée par `ui-core` pour
+construire un `Desc`. Aucun JIT, aucun code généré à l’exécution. La sortie
+est l’arbre sérialisé (identifiants, texte, propriétés, ordre des enfants).
+
+### Voie développement (IR + JIT)
+
+Chaque `fnemit` est une instruction IR additive, avec un opcode hôte dédié
+dans le JIT, qui dépose un événement dans la même file `ui-core`. Le moteur
+JIT et l’interpréteur doivent produire le même arbre sérialisé que la voie
+publication. Le remplacement d’une fonction `view` ne reconstruit que les
+nœuds dont l’identifiant a changé, via `ui-core::patch`. INV-05 : aucune de
+ces intrinsèques n’est utilisable depuis une entrée temps réel.
+
+### État et rechargement
+
+`Model` suit les règles du contrat de rechargement (`reload.md`) : champs
+scalaires et texte, pas de `Map`/`Arena` dans l’état échangé (HR-1.6). Un
+changement de schéma sans `migrate` est refusé ; l’ancienne version reste
+active (fail-closed).
+
+## 5. Prototype visé
+
+Un seul processus : `ui-shell` héberge le moteur JIT et `ui-core`. La
+fenêtre affiche un compteur ; modifier `view` ou `update` dans le fichier
+source recompile uniquement la fonction modifiée et applique le patch dans
+la même fenêtre, sans perte de focus ni de défilement. Ce prototype est une
+preuve d’architecture, pas un produit : il reste dans `bench/ui-candidates`.
+
+## 6. Ce que cette RFC ne fait pas
+
+- Aucun renderer n’est imposé (wgpu/Vello reste le choix du banc U1-B).
+- Aucun changement au profil `pure`, à `assert`, ni aux E/S hôte.
+- Aucun ADR, aucune ratification, aucun passage dans `spec/language/` avant
+  décision du responsable.
+- Ne traite ni U4 (plugins), U5 (jetons), U6 (responsive), U7 (motion), U8
+  (Verify complet), ni le mobile.
+
+## 7. Décisions demandées au responsable
+
+1. Accepter la syntaxe `fnemit` ou lui préférer `ui::emit`.
+2. Accepter `NodeId` comme handle générationnel opaque (RFC-UI-LANG-2) ou
+   comme simple `u64` validé par le runtime.
+3. Confirmer que `view` garde l’effet `alloc` sans devenir `pure`.
+4. Autoriser l’ajout des intrinsèques dans l’IR (nouvelle version) et le JIT
+   après acceptation de cette RFC.
