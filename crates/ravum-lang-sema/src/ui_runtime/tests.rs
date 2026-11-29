@@ -315,8 +315,12 @@ fn snapshot_limit_counts_debug_expansion_without_building_it() {
     assert_eq!(queue.snapshot(), Err(UiError::SnapshotLimit));
     queue.reset();
     assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
+    queue.reset();
 
-    queue.snapshot_count = RV_UI_MAX_SNAPSHOTS;
+    for _ in 0..RV_UI_MAX_SNAPSHOTS {
+        assert!(queue.snapshot().is_ok());
+    }
+    assert_eq!(queue.snapshot_count, RV_UI_MAX_SNAPSHOTS);
     assert_eq!(queue.snapshot(), Err(UiError::SnapshotLimit));
     queue.reset();
     assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
