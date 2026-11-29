@@ -75,6 +75,39 @@ Commandes depuis la racine du worktree :
   migration, la profondeur, l'ordre de peinture/hit-test, les débordements
   numériques et le défilement non fini ont été corrigés puis retestés.
 
+## Durcissement de l'état hôte (PR #257, `2532603`)
+
+Un audit adverse du prototype a trouvé cinq défauts ; ils sont corrigés et
+couverts par des tests adversariaux dans le même rapport, sur la branche
+`ui-host-state-safety` (PR #257) :
+
+- **Forme brute ambiguë.** `HostCall` et `init` acceptaient n'importe quel
+  `(Ptr, u64, u64, f32) -> ()` / `(Ptr) -> ()` : une entrée `&mut Big` recevait
+  un tampon dimensionné sur un `State` sans rapport et écrivait hors bornes.
+  L'IR 1.15 (`ravum-ir-1.15`) enregistre par fonction le paramètre dont le type
+  vérifié est le `State` racine (`state_param`), le résultat caché
+  (`state_result`) et la source de `migrate` (`migrate_param`) ; le JIT exige
+  ces marques.
+- **Handle pendant.** Un `State` contenant `String`/`Vec`/`Map` gardait un
+  handle du tas de l'appel, libéré au retour. `StateInfo::has_heap_handles`
+  (parcours des champs, variantes, arguments et agrégats) fait refuser une
+  telle entrée hôte au lieu de l'exécuter sur un handle mort.
+- **Migration publiée remplacée avant adoption.** `update` remplaçait la
+  version en attente et perdait ses tampons d'état ; la nouvelle version
+  gardait l'ancienne allocation. Elle reprend maintenant ces tampons.
+- **Mesure étatique.** Une closure `Measure` pouvait répondre fini au contrôle
+  puis `NaN` pendant la disposition, laissant un patch partiellement validé.
+  Chaque texte doit répondre deux fois de suite, identiquement et fini.
+- **Texte et enfants.** Un nœud portant les deux est refusé
+  (`EventError::TextWithChildren`) : la disposition d'un texte n'atteint pas
+  ses enfants.
+
+Preuves : `cargo test -p ravum-lang-ir -p ravum-lang-jit -p ravum-lang-cli
+-p ravum-lang-audio --tests` vert, `cargo clippy --workspace --all-targets --
+-D warnings` vert, recensement `lowered 125/162`, oracle du corpus abaissé
+vert, `ui-core` 55 et `ui-shell` 16 tests verts, `ui-shell --jit` une image
+réelle avec code de sortie 0.
+
 ## Limites et décisions humaines
 
 - Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni
@@ -90,3 +123,6 @@ Commandes depuis la racine du worktree :
 - Le fichier surveillé est relu par polling à 250 ms, comme l'habillage existant.
 - La source initiale est un texte intégré ; aucun plugin, token, Design
   Contract, surface audio/vidéo ou adaptateur Web n'est ajouté.
+- Un `State` durable gardant des handles de tas reste un sujet de conception
+  ouvert : aujourd'hui l'entrée hôte le refuse, et un futur `State` pourrait
+  garder le tas vivant par session. Décision du responsable.

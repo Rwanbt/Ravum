@@ -64,13 +64,16 @@ impl EntryKind {
         match (f.params, f.locals.first(), f.ret) {
             (1, Some(Ty::F32), Ty::F32) => Some(EntryKind::F32ToF32),
             (1, Some(Ty::F64), Ty::F64) => Some(EntryKind::F64ToF64),
-            (2, Some(Ty::Ptr), Ty::F32) if f.locals.get(1) == Some(&Ty::F32) => {
+            (2, Some(Ty::Ptr), Ty::F32)
+                if f.locals.get(1) == Some(&Ty::F32) && f.state_param == Some(0) =>
+            {
                 Some(EntryKind::DspF32)
             }
             (4, Some(Ty::Ptr), Ty::Unit)
                 if f.locals.get(1) == Some(&Ty::U64)
                     && f.locals.get(2) == Some(&Ty::U64)
-                    && f.locals.get(3) == Some(&Ty::F32) =>
+                    && f.locals.get(3) == Some(&Ty::F32)
+                    && f.state_param == Some(0) =>
             {
                 Some(EntryKind::HostCall)
             }
@@ -89,11 +92,17 @@ impl EntryKind {
 }
 
 fn require_state<'a>(ir: &'a Module, entry: &str) -> Result<&'a StateInfo, Refusal> {
-    ir.state.as_ref().ok_or_else(|| {
+    let state = ir.state.as_ref().ok_or_else(|| {
         Refusal::EntrySignature(format!(
             "{entry}: a host-owned entry declares `struct State`"
         ))
-    })
+    })?;
+    if state.has_heap_handles {
+        return Err(Refusal::EntrySignature(format!(
+            "{entry}: host-owned `State` contains a run-heap handle"
+        )));
+    }
+    Ok(state)
 }
 
 /// Why an update was refused. The running version is untouched.
@@ -378,7 +387,12 @@ impl HotEngine {
             return Ok(());
         };
         let f = &ir.functions[id as usize];
-        if f.params != 1 || f.locals[0] != Ty::Ptr || f.ret != Ty::Unit {
+        if f.params != 1
+            || f.locals[0] != Ty::Ptr
+            || f.ret != Ty::Unit
+            || !f.state_result
+            || f.state_param.is_some()
+        {
             return Err(Refusal::EntrySignature(
                 "init: expected fn() -> State".into(),
             ));
@@ -457,16 +471,16 @@ impl HotEngine {
                 "a state migration is in progress; retry after it is published".into(),
             ));
         }
-        let (version, report) = self.build(ir)?;
-        let fresh = Box::into_raw(version);
-        let stale = self.mailbox.pending.swap(fresh, SeqCst);
-        if !stale.is_null() {
-            // Never seen by the runner: forget it.
-            let g = raw::reclaim(stale);
-            if let Some(g) = g {
-                self.live.remove(&g);
+        let (mut version, report) = self.build(ir)?;
+        if let Some(old) = raw::take(&self.mailbox.pending) {
+            // A published migration the runner has not adopted yet: its state
+            // buffers belong to the next same-schema version too.
+            if let Some(bufs) = old.bufs {
+                version.bufs = Some(bufs);
             }
+            self.live.remove(&old.generation);
         }
+        self.mailbox.pending.store(Box::into_raw(version), SeqCst);
         self.collect();
         Ok(report)
     }
@@ -475,8 +489,19 @@ impl HotEngine {
     fn build(&mut self, ir: &Module) -> Result<(Box<Version>, UpdateReport), Refusal> {
         let started = Instant::now();
         ir.validate().map_err(Refusal::Invalid)?;
+        if let Some(state) = &ir.state {
+            if state.has_heap_handles {
+                return Err(Refusal::EntrySignature(format!(
+                    "{}: host-owned `State` contains a run-heap handle",
+                    self.entry
+                )));
+            }
+        }
         if self.kind.has_host_state() {
             let st = require_state(ir, &self.entry)?;
+            // Structural validation already bounds the alignment; this keeps
+            // the historical diagnostic text for a state wider than the host
+            // buffer's 8-byte alignment.
             if st.align > 8 || ir.migrate_from.as_ref().is_some_and(|s| s.align > 8) {
                 return Err(Refusal::Invalid(
                     "state alignment exceeds the host buffer's 8-byte alignment".into(),
@@ -625,6 +650,9 @@ impl HotEngine {
         if migrate_fn.params != 2
             || migrate_fn.ret != Ty::Unit
             || migrate_fn.locals.get(..2) != Some([Ty::Ptr, Ty::Ptr].as_slice())
+            || !migrate_fn.state_result
+            || !migrate_fn.migrate_param
+            || migrate_fn.state_param.is_some()
         {
             return Err(Refusal::EntrySignature(
                 "migrate: expected fn(old: &T) -> &mut State".into(),
@@ -676,6 +704,9 @@ impl HotEngine {
         if f.params != 2
             || f.ret != Ty::Unit
             || f.locals.get(..2) != Some([Ty::Ptr, Ty::Ptr].as_slice())
+            || !f.state_result
+            || !f.migrate_param
+            || f.state_param.is_some()
         {
             return Err(Refusal::EntrySignature(
                 "migrate: expected fn(old: &T) -> &mut State".into(),

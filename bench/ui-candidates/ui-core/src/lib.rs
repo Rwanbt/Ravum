@@ -39,6 +39,11 @@ pub const MAX_UI_DEPTH: usize = 256;
 /// finies en f32 au lieu de produire `inf`/`NaN`.
 pub const MAX_UI_EXTENT: f32 = 1_000_000.0;
 
+/// A measured text size: finite and inside the bounded extent.
+pub fn valid_size((w, h): (f32, f32)) -> bool {
+    w.is_finite() && h.is_finite() && (0.0..=MAX_UI_EXTENT).contains(&w) && (0.0..=MAX_UI_EXTENT).contains(&h)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Len {
     Fixed(f32),
@@ -320,15 +325,16 @@ impl Ui {
     pub fn set_measure(&mut self, m: Measure) -> bool {
         let mut texts = Vec::new();
         collect_texts(&self.root, &mut texts);
-        let ok = |s: &str| {
-            let (w, h) = m(s);
-            w.is_finite()
-                && h.is_finite()
-                && (0.0..=MAX_UI_EXTENT).contains(&w)
-                && (0.0..=MAX_UI_EXTENT).contains(&h)
-        };
-        if !texts.iter().all(|t| ok(t)) || !ok("") {
-            return false;
+        texts.push("");
+        // Fail-closed against a stateful closure: every text must measure the
+        // same, finite, bounded size twice in a row, so the layout pass that
+        // follows cannot see a different (NaN) geometry than this check.
+        for text in &texts {
+            let first = m(text);
+            let second = m(text);
+            if first != second || !valid_size(first) {
+                return false;
+            }
         }
         self.measure = m;
         self.relayout();
@@ -340,12 +346,10 @@ impl Ui {
         fn walk(ui: &Ui, d: &Desc, p: &mut Path) -> Result<(), PatchError> {
             p.push(d.key);
             if let Some(t) = &d.text {
-                let (w, h) = (ui.measure)(t);
-                if !(w.is_finite()
-                    && h.is_finite()
-                    && (0.0..=MAX_UI_EXTENT).contains(&w)
-                    && (0.0..=MAX_UI_EXTENT).contains(&h))
-                {
+                let first = (ui.measure)(t);
+                // A stateful measure must not answer differently to the
+                // layout pass than to this check.
+                if !valid_size(first) || (ui.measure)(t) != first {
                     return Err(PatchError::InvalidSize { path: p.clone() });
                 }
             }

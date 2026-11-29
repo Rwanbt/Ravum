@@ -370,3 +370,17 @@ fn stale_handles_are_rejected_by_the_queue_before_adaptation() {
         Err(EventError::MissingRoot)
     );
 }
+
+#[test]
+fn a_text_node_may_not_also_have_children() {
+    assert_eq!(
+        EventToDesc::from_events([
+            begin(1),
+            begin(2),
+            end(2),
+            text(1, "late"),
+            end(1),
+        ]),
+        Err(EventError::TextWithChildren { key: 1 })
+    );
+}

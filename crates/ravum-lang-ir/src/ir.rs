@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.14";
+pub const IR_VERSION: &str = "ravum-ir-1.15";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -568,6 +568,11 @@ pub struct StateInfo {
     pub digest: String,
     pub size: u32,
     pub align: u32,
+    /// IR v1.15: the state holds run-heap handles (`String`, `Vec`, `Map`,
+    /// ...). A host-owned raw buffer cannot keep them across calls; host
+    /// entries refuse such a state instead of executing on dangling handles.
+    #[serde(default)]
+    pub has_heap_handles: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -608,6 +613,18 @@ pub struct Function {
     pub blocks: Vec<Block>,
     #[serde(default)]
     pub stack: Vec<StackSlot>,
+    /// IR v1.15: parameter index whose erased `Ptr` is the root `State`.
+    /// Lowering sets it from the checked nominal type; host entries require
+    /// it, so an ordinary function with the same erased shape (`&mut Big`,
+    /// say) is never given a `State` buffer.
+    #[serde(default)]
+    pub state_param: Option<u32>,
+    /// IR v1.15: the hidden result pointer is the root `State`.
+    #[serde(default)]
+    pub state_result: bool,
+    /// IR v1.15: the first pointer parameter is the `migrate_from` schema.
+    #[serde(default)]
+    pub migrate_param: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -652,11 +669,27 @@ impl Module {
                 self.version
             ));
         }
+        for (what, state) in self
+            .state
+            .iter()
+            .map(|s| ("host state", s))
+            .chain(self.migrate_from.iter().map(|s| ("migration source", s)))
+        {
+            if state.size == 0 || state.align == 0 || !state.align.is_power_of_two() {
+                return Err(format!("invalid {what} layout"));
+            }
+        }
         for f in &self.functions {
             let nl = f.locals.len() as u32;
             let nb = f.blocks.len() as u32;
             if f.params > nl || nb == 0 {
                 return Err(format!("{}: bad params or no block", f.name));
+            }
+            if f.state_param.is_some_and(|index| index >= f.params) {
+                return Err(format!("{}: state parameter out of range", f.name));
+            }
+            if f.migrate_param && f.params == 0 {
+                return Err(format!("{}: migration parameter missing", f.name));
             }
             let l = |x: Local| {
                 if x < nl {

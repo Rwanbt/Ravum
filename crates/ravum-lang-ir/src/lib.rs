@@ -75,13 +75,68 @@ fn schema_info(
         name: name.to_string(),
         args: Vec::new(),
     };
+    let has_heap_handles = type_has_heap_handles(checked, &ty, &mut Vec::new());
     let layout = lower::Layouts::new(checked).layout(&ty)?;
     Ok(ir::StateInfo {
+        has_heap_handles,
         text: schema.text,
         digest: schema.digest,
         size: layout.size,
         align: layout.align,
     })
+}
+
+/// IR v1.15: does the value hold a run-heap handle, directly or through a
+/// user type, a generic argument, an aggregate or a variant? Such a handle is
+/// valid only for the run's heap, never for a host-owned raw buffer.
+fn type_has_heap_handles(
+    checked: &ravum_lang_sema::CheckedProgram,
+    ty: &ravum_lang_sema::Type,
+    seen: &mut Vec<ravum_lang_sema::syntax::NodeId>,
+) -> bool {
+    use ravum_lang_sema::Type;
+    match ty {
+        Type::String | Type::Vec(_) => true,
+        Type::Nominal { def, args, .. } => {
+            if args
+                .iter()
+                .any(|arg| type_has_heap_handles(checked, arg, seen))
+            {
+                return true;
+            }
+            if seen.contains(def) {
+                return false;
+            }
+            seen.push(*def);
+            if let Some(info) = checked.facts.structs.get(def) {
+                return info
+                    .fields
+                    .iter()
+                    .any(|field| type_has_heap_handles(checked, &field.ty, seen));
+            }
+            if let Some(info) = checked.facts.enums.get(def) {
+                return info.variants.iter().any(|variant| {
+                    variant
+                        .tuple_types
+                        .iter()
+                        .chain(variant.fields.iter().map(|field| &field.ty))
+                        .any(|ty| type_has_heap_handles(checked, ty, seen))
+                });
+            }
+            false
+        }
+        Type::Ref { inner, .. }
+        | Type::Slice(inner)
+        | Type::Option(inner)
+        | Type::Array { elem: inner, .. } => type_has_heap_handles(checked, inner, seen),
+        Type::Result(ok, err) => {
+            type_has_heap_handles(checked, ok, seen) || type_has_heap_handles(checked, err, seen)
+        }
+        Type::Tuple(items) => items
+            .iter()
+            .any(|item| type_has_heap_handles(checked, item, seen)),
+        _ => false,
+    }
 }
 
 /// Schema of `T` in `fn migrate(old: T) -> State` (HR-1.7), if declared.
