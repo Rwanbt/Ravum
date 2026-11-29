@@ -4881,6 +4881,8 @@ impl<'a> FnLower<'a> {
                 "String::push_str"
                     | "String::len"
                     | "str::len"
+                    | "String::trim"
+                    | "str::trim"
                     | "String::clone"
                     | "String::as_str"
                     | "str::as_str"
@@ -4926,6 +4928,11 @@ impl<'a> FnLower<'a> {
                 self.unit()
             }
             ("String::len" | "str::len", []) => len(self, HeapOp::StrLen),
+            ("String::trim" | "str::trim", []) => {
+                let dst = self.new_local(Ty::Obj);
+                self.heap(Some(dst), HeapOp::StrTrim, Some(h), None);
+                dst
+            }
             ("String::push", [a]) => {
                 let c = self.expr(a)?;
                 self.heap(None, HeapOp::StrPushChar, Some(h), Some(c));

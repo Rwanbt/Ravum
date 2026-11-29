@@ -418,6 +418,10 @@ impl Heap {
                 let c = scalar(a)?;
                 self.text(c.encode_utf8(&mut [0; 4]))?
             }
+            StrTrim => {
+                let trimmed = self.str(a)?.trim().to_string();
+                self.text(&trimmed)?
+            }
             StrJoin => {
                 let sep = self.str(b)?.to_string();
                 let mut out = String::new();
