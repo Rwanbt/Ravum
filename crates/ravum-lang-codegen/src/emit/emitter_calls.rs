@@ -71,11 +71,15 @@ impl<'a> Emitter<'a> {
         let rendered = self.call_args(args, indent)?;
         let first = args.first();
         match spec {
-            FreeBuiltin::Println => Ok(format!("crate::rv_println({})", self.str_arg(first, indent)?)),
+            FreeBuiltin::Println => Ok(format!(
+                "crate::rv_println({})",
+                self.str_arg(first, indent)?
+            )),
             FreeBuiltin::Print => Ok(format!("crate::rv_print({})", self.str_arg(first, indent)?)),
-            FreeBuiltin::Eprintln => {
-                Ok(format!("crate::rv_eprintln({})", self.str_arg(first, indent)?))
-            }
+            FreeBuiltin::Eprintln => Ok(format!(
+                "crate::rv_eprintln({})",
+                self.str_arg(first, indent)?
+            )),
             FreeBuiltin::ReadLine => {
                 self.expect_arity(path, args, 0)?;
                 Ok("crate::rv_read_line()".to_string())
@@ -84,7 +88,10 @@ impl<'a> Emitter<'a> {
                 self.expect_arity(path, args, 0)?;
                 Ok("crate::rv_args()".to_string())
             }
-            FreeBuiltin::EnvVar => Ok(format!("crate::rv_env_var({})", self.str_arg(first, indent)?)),
+            FreeBuiltin::EnvVar => Ok(format!(
+                "crate::rv_env_var({})",
+                self.str_arg(first, indent)?
+            )),
             FreeBuiltin::FsReadToString => Ok(format!(
                 "crate::rv_fs_read_to_string({})",
                 self.str_arg(first, indent)?
@@ -102,13 +109,15 @@ impl<'a> Emitter<'a> {
                 self.str_arg(first, indent)?
             )),
             FreeBuiltin::Net(name) => {
-                let rendered: Result<Vec<String>, CodegenError> =
-                    (0..args.len()).map(|i| self.nth_arg(args, i, indent)).collect();
+                let rendered: Result<Vec<String>, CodegenError> = (0..args.len())
+                    .map(|i| self.nth_arg(args, i, indent))
+                    .collect();
                 Ok(format!("crate::rv_net_{name}({})", rendered?.join(", ")))
             }
             FreeBuiltin::Conc(name) => {
-                let rendered: Result<Vec<String>, CodegenError> =
-                    (0..args.len()).map(|i| self.nth_arg(args, i, indent)).collect();
+                let rendered: Result<Vec<String>, CodegenError> = (0..args.len())
+                    .map(|i| self.nth_arg(args, i, indent))
+                    .collect();
                 Ok(format!("crate::rv_{name}({})", rendered?.join(", ")))
             }
             FreeBuiltin::Exit => Ok(format!("crate::rv_exit({rendered})")),
@@ -151,27 +160,25 @@ impl<'a> Emitter<'a> {
                 ))
             }
             FreeBuiltin::Drop => Ok(format!("drop({rendered})")),
-            FreeBuiltin::StringFrom => Ok(format!(
-                "String::from({})",
-                self.str_arg(first, indent)?
-            )),
+            FreeBuiltin::StringFrom => {
+                Ok(format!("String::from({})", self.str_arg(first, indent)?))
+            }
             FreeBuiltin::ErrorNew => Ok(format!(
                 "crate::Error::new({})",
                 self.str_arg(first, indent)?
             )),
             FreeBuiltin::RustPath(name) => Ok(format!("{name}({rendered})")),
             FreeBuiltin::ParseI64 => Ok(format!(
-                "({}).trim().parse::<i64>().map_err(|rv_error| crate::Error::new(&rv_error.to_string()))",
+                "crate::rv_parse_i64({}).map_err(crate::Error::new)",
                 self.str_borrow(first, indent)?
             )),
             FreeBuiltin::ParseF64 => Ok(format!(
-                "({}).trim().parse::<f64>().map_err(|rv_error| crate::Error::new(&rv_error.to_string()))",
+                "crate::rv_parse_f64({}).map_err(crate::Error::new)",
                 self.str_borrow(first, indent)?
             )),
-            FreeBuiltin::MathUnary(method) => Ok(format!(
-                "({}).{method}()",
-                self.nth_arg(args, 0, indent)?
-            )),
+            FreeBuiltin::MathUnary(method) => {
+                Ok(format!("({}).{method}()", self.nth_arg(args, 0, indent)?))
+            }
             FreeBuiltin::MathBinary(method) => {
                 let a = self.nth_arg(args, 0, indent)?;
                 let b = self.nth_arg(args, 1, indent)?;

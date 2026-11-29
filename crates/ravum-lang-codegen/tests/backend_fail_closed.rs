@@ -489,8 +489,8 @@ fn text_parsing_is_lowered_for_borrowed_and_literal_text() {
          let f = string::parse_f64(\"1.5\"); }\n",
         &GenOptions::default(),
     );
-    assert!(code.contains("parse::<i64>()"), "{code}");
-    assert!(code.contains("parse::<f64>()"), "{code}");
+    assert_eq!(code.matches("crate::rv_parse_i64(").count(), 2, "{code}");
+    assert_eq!(code.matches("crate::rv_parse_f64(").count(), 1, "{code}");
 }
 
 #[test]

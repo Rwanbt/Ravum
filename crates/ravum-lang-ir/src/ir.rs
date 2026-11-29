@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.11";
+pub const IR_VERSION: &str = "ravum-ir-1.12";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -368,6 +368,16 @@ pub enum Inst {
         from: Local,
         to: Local,
     },
+    /// IR v1.12 (STD-7): parse heap string `h` as `I64` or `F64`. On
+    /// success `value` holds the scalar and `message` is zero. On a parse
+    /// error `value` is zero and `message` holds the heap error text.
+    StrParse {
+        ty: Ty,
+        h: Local,
+        ok: Local,
+        value: Local,
+        message: Local,
+    },
     /// IR v1.3: `h[i] = x` (traps `index out of bounds`).
     VecSet {
         h: Local,
@@ -482,6 +492,7 @@ impl Inst {
             | Inst::HeapText { .. }
             | Inst::HeapOfValue { .. }
             | Inst::StrReplace { .. }
+            | Inst::StrParse { .. }
             | Inst::VecSet { .. }
             | Inst::VecPop { .. }
             | Inst::MapGet { .. }
@@ -703,6 +714,25 @@ impl Module {
                                         f.name
                                     ));
                                 }
+                            }
+                        }
+                        Inst::StrParse {
+                            ty,
+                            h,
+                            ok,
+                            value,
+                            message,
+                        } => {
+                            for x in [*h, *ok, *value, *message] {
+                                l(x)?;
+                            }
+                            if !matches!(ty, Ty::I64 | Ty::F64)
+                                || f.locals[*h as usize] != Ty::Obj
+                                || f.locals[*ok as usize] != Ty::Bool
+                                || f.locals[*value as usize] != *ty
+                                || f.locals[*message as usize] != Ty::Obj
+                            {
+                                return Err(format!("{}: mistyped string parse", f.name));
                             }
                         }
                         Inst::VecSet { h, i, x } => {

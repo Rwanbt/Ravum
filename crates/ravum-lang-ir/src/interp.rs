@@ -446,6 +446,19 @@ impl<'m> Machine<'m> {
                     .map_err(heap_stop)?;
                 slots[*dst as usize] = Val::Int(Ty::Obj, out as i128);
             }
+            Inst::StrParse {
+                ty,
+                h,
+                ok,
+                value,
+                message,
+            } => {
+                let h = to_word(slots[*h as usize]).map_err(heap_stop)?;
+                let (bits, msg) = self.heap.str_parse(h, *ty).map_err(heap_stop)?;
+                slots[*ok as usize] = Val::Bool(msg == 0);
+                slots[*value as usize] = from_word(*ty, bits).map_err(heap_stop)?;
+                slots[*message as usize] = Val::Int(Ty::Obj, msg as i128);
+            }
             Inst::VecSet { h, i, x } => {
                 self.heap
                     .vec_set(
@@ -602,6 +615,7 @@ impl<'m> Machine<'m> {
                     | Inst::HeapText { .. }
                     | Inst::HeapOfValue { .. }
                     | Inst::StrReplace { .. }
+                    | Inst::StrParse { .. }
                     | Inst::VecSet { .. }
                     | Inst::VecPop { .. }
                     | Inst::MapGet { .. }

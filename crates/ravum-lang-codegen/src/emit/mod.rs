@@ -649,6 +649,7 @@ impl<'a> Emitter<'a> {
         }
         buf.blank();
         buf.raw(PRELUDE);
+        buf.raw(ravum_lang_sema::number_parse::RUST_SOURCE);
         buf.blank();
         if let Some(contract) = &self.options.reload {
             buf.raw(crate::prelude::RELOAD_PRELUDE);

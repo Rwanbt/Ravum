@@ -187,6 +187,24 @@ impl Heap {
         }
     }
 
+    /// Return the scalar's raw bits and a message handle (zero on success).
+    /// Invalid handles and heap exhaustion are runtime faults, not parse errors.
+    pub fn str_parse(&mut self, h: u64, ty: crate::ir::Ty) -> Result<(u64, u64), HeapStop> {
+        use crate::ir::Ty;
+        use ravum_lang_sema::number_parse::{rv_parse_f64, rv_parse_i64};
+
+        let text = self.str(h)?;
+        let parsed = match ty {
+            Ty::I64 => rv_parse_i64(text).map(|n| n as u64),
+            Ty::F64 => rv_parse_f64(text).map(f64::to_bits),
+            _ => return Err(HeapStop::Fault("invalid string parse type")),
+        };
+        match parsed {
+            Ok(value) => Ok((value, 0)),
+            Err(message) => Ok((0, self.text(message)?)),
+        }
+    }
+
     fn str_mut(&mut self, h: u64) -> Result<&mut String, HeapStop> {
         match self.get_mut(h)? {
             Object::Str(s) => Ok(s),
