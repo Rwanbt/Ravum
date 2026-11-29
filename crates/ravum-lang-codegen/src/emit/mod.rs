@@ -29,7 +29,7 @@
 //! is guaranteed to match the emitted modules, a path deduced from the AST wins
 //! when both exist and disagree; see [`Emitter::item_path`].
 
-use crate::prelude::{PRELUDE, UI_PRELUDE, UI_RUNTIME};
+use crate::prelude::PRELUDE;
 use crate::{CodegenError, GenOptions};
 use ravum_lang_sema::facts::{
     BindingId, CallTarget, CheckedProgram, ConstValue, MethodTarget, Resolution, UseKind,
@@ -649,8 +649,6 @@ impl<'a> Emitter<'a> {
         }
         buf.blank();
         buf.raw(PRELUDE);
-        buf.raw(UI_RUNTIME);
-        buf.raw(UI_PRELUDE);
         buf.raw(ravum_lang_sema::number_parse::RUST_SOURCE);
         buf.blank();
         if let Some(contract) = &self.options.reload {

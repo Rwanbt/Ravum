@@ -853,8 +853,6 @@ fn prelude_compiles_alone_with_rustc() {
         return;
     }
     let mut program = String::from(PRELUDE);
-    program.push_str(crate::prelude::UI_RUNTIME);
-    program.push_str(crate::prelude::UI_PRELUDE);
     program.push_str("\nfn main() {\n    crate::rv_install_panic_hook();\n}\n");
     let binary = compile(&program, "prelude");
     let (stdout, stderr, code) = run(&binary);

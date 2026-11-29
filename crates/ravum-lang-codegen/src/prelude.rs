@@ -17,7 +17,8 @@
 //! checker decides effects and the CLI compiles with `-C overflow-checks=on`.
 
 /// Runtime prelude source, inserted verbatim after the crate-level attributes.
-pub const PRELUDE: &str = r##"// ---------------------------------------------------------------------------
+pub const PRELUDE: &str = concat!(
+    r##"// ---------------------------------------------------------------------------
 // Ravum Core 1.0 runtime prelude (generated; do not edit by hand).
 //
 // Safe Rust only: no `unsafe`, no raw pointers, no `transmute`. Generated
@@ -2382,88 +2383,16 @@ where
         );
     }
 }
-"##;
+"##,
+    include_str!("../../ravum-lang-sema/src/ui_runtime_impl.rs"),
+    include_str!("ui_prelude.rs"),
+);
 
 /// Shared bounded UI queue, embedded from the canonical sema implementation.
 pub const UI_RUNTIME: &str = ravum_lang_sema::ui_runtime::RUST_SOURCE;
 
 /// Publication wrappers and the opaque Ravum-facing node handle.
-pub const UI_PRELUDE: &str = r##"// --- std::ui runtime wrappers (UI-D22..UI-D25) ---
-
-thread_local! {
-    static RV_UI_QUEUE: std::cell::RefCell<UiQueue> = std::cell::RefCell::new(UiQueue::new());
-}
-
-/// Opaque generational node handle. Ravum cannot read or manufacture its field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct NodeId(u64);
-
-fn rv_ui_error(error: UiError) -> ! {
-    panic!("{}", error)
-}
-
-pub fn rv_ui_reset() {
-    RV_UI_QUEUE.with(|queue| queue.borrow_mut().reset());
-}
-
-pub fn rv_ui_finish() {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().finish())
-        .unwrap_or_else(|error| rv_ui_error(error));
-}
-
-pub fn rv_ui_node(key: u64) -> NodeId {
-    NodeId(RV_UI_QUEUE.with(|queue| queue.borrow_mut().node(key)).unwrap_or_else(|error| rv_ui_error(error)))
-}
-
-pub fn rv_ui_retire(id: NodeId) -> bool {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().retire(id.0))
-        .unwrap_or_else(|error| rv_ui_error(error))
-}
-
-pub fn rv_ui_emit_begin(id: NodeId) {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().begin(id.0))
-        .unwrap_or_else(|error| rv_ui_error(error));
-}
-
-pub fn rv_ui_emit_dir(id: NodeId, dir: u32) {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().dir(id.0, dir))
-        .unwrap_or_else(|error| rv_ui_error(error));
-}
-
-pub fn rv_ui_emit_len(id: NodeId, prop: u32, kind: u32, value: f32) {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().len(id.0, prop, kind, value))
-        .unwrap_or_else(|error| rv_ui_error(error));
-}
-
-pub fn rv_ui_emit_style(id: NodeId, prop: u32, value: f32) {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().style(id.0, prop, value))
-        .unwrap_or_else(|error| rv_ui_error(error));
-}
-
-pub fn rv_ui_emit_text(id: NodeId, text: &str) {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().text(id.0, text))
-        .unwrap_or_else(|error| rv_ui_error(error));
-}
-
-pub fn rv_ui_emit_end(id: NodeId) {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().end(id.0))
-        .unwrap_or_else(|error| rv_ui_error(error));
-}
-
-pub fn rv_ui_snapshot() -> String {
-    RV_UI_QUEUE
-        .with(|queue| queue.borrow_mut().snapshot())
-        .unwrap_or_else(|error| rv_ui_error(error))
-}
-"##;
+pub const UI_PRELUDE: &str = include_str!("ui_prelude.rs");
 
 /// Reload runtime (RFC-E11-HOT-RELOAD), appended after [`PRELUDE`] only when a
 /// program is built with `GenOptions::reload`. Safe Rust only, like the
@@ -2877,6 +2806,8 @@ mod tests {
         assert!(PRELUDE.contains("pub fn rv_assert_eq<"));
         assert!(PRELUDE.contains("pub fn rv_test("));
         assert!(PRELUDE.contains("pub fn rv_test_result("));
+        assert!(PRELUDE.contains(super::UI_RUNTIME));
+        assert!(PRELUDE.ends_with(super::UI_PRELUDE));
         // The reload runtime is safe Rust too, and holds the protocol entry.
         assert!(!super::RELOAD_PRELUDE.contains("unsafe"));
         assert!(!super::RELOAD_PRELUDE.contains("*mut "));
