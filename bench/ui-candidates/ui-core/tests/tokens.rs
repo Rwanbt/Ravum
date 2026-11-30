@@ -162,3 +162,60 @@ fn dtcg_round_trip_and_refusals() {
     let deep = format!("{}{}", "{\"base\":".repeat(20), "}".repeat(20));
     assert!(import(&deep).is_err());
 }
+
+#[test]
+fn chart_colours_are_audited_with_the_same_determinism() {
+    let t = charter();
+    let brand = ui_core::tokens::rgba_word([0x20, 0x60, 0xe0, 0xff]);
+    let dark_brand = ui_core::tokens::rgba_word([0x80, 0xa0, 0xff, 0xff]);
+    // Every theme's colours are admitted.
+    for color in [brand, dark_brand] {
+        let clean = Desc::new(
+            0,
+            Style {
+                look: Look {
+                    background: Some(color),
+                    ..Look::default()
+                },
+                ..Style::default()
+            },
+        );
+        assert!(audit(&clean, &t).is_empty(), "a charter colour passes");
+    }
+    let off = Desc::new(
+        0,
+        Style {
+            look: Look {
+                background: Some(0xff00_00ff),
+                border: Some((brand, 2.0)),
+                radius: 3.5,
+                ..Look::default()
+            },
+            ..Style::default()
+        },
+    );
+    let found = audit(&off, &t);
+    let properties: Vec<&str> = found.iter().map(|d| d.property).collect();
+    assert_eq!(properties, vec!["background", "border_width", "radius"]);
+    assert_eq!(found, audit(&off, &t), "deterministic");
+}
+
+#[test]
+fn a_charter_without_colours_accepts_unpainted_nodes_only() {
+    let t = Tokens {
+        base: BTreeMap::from([("space.m".to_string(), Value::Dimension(8.0))]),
+        themes: BTreeMap::new(),
+    };
+    assert!(audit(&Desc::new(0, Style::default()), &t).is_empty());
+    let painted = Desc::new(
+        0,
+        Style {
+            look: Look {
+                text_color: Some(0x0000_00ff),
+                ..Look::default()
+            },
+            ..Style::default()
+        },
+    );
+    assert_eq!(audit(&painted, &t).len(), 1);
+}

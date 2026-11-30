@@ -231,10 +231,17 @@ pub fn run_with(
             .cloned();
         if let Some(root) = root {
             for d in audit(&root, t) {
+                // A colour is a raw `0xRRGGBBAA` word, a dimension a f32 in
+                // bits: show each as the value the view actually carries.
+                let shown = if d.property.ends_with("_color") || d.property == "background" {
+                    format!("#{:08x}", d.value_bits)
+                } else {
+                    format!("{}", f32::from_bits(d.value_bits))
+                };
                 f.push(Finding {
                     rule: "design.off-charter",
                     path: d.path,
-                    message: format!("{} = {}", d.property, f32::from_bits(d.value_bits)),
+                    message: format!("{} = {}", d.property, shown),
                 });
             }
         }

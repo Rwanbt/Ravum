@@ -100,6 +100,22 @@ impl Tokens {
     }
 
     /// Les dimensions permises par la charte (tous thèmes confondus).
+    /// Couleurs admises par la charte, toutes thèmes confondus, au format
+    /// brut `0xRRGGBBAA` du registre v2.
+    pub fn allowed_colors(&self) -> BTreeSet<u32> {
+        let mut out = BTreeSet::new();
+        let mut themes: Vec<Option<&str>> = vec![None];
+        themes.extend(self.themes.keys().map(|t| Some(t.as_str())));
+        for t in themes {
+            for n in self.base.keys() {
+                if let Ok(Resolved::Color(c)) = self.resolve(n, t) {
+                    out.insert(rgba_word(c));
+                }
+            }
+        }
+        out
+    }
+
     pub fn allowed_dimensions(&self) -> BTreeSet<u32> {
         let mut out = BTreeSet::new();
         let mut themes: Vec<Option<&str>> = vec![None];
@@ -162,38 +178,74 @@ pub struct Deviation {
 /// fixes, doivent être des valeurs de la charte.
 pub fn audit(root: &Desc, tokens: &Tokens) -> Vec<Deviation> {
     let allowed = tokens.allowed_dimensions();
+    let allowed_colors = tokens.allowed_colors();
     let mut out = Vec::new();
-    fn walk(d: &Desc, p: &mut Path, allowed: &BTreeSet<u32>, out: &mut Vec<Deviation>) {
+    fn walk(
+        d: &Desc,
+        p: &mut Path,
+        allowed: &BTreeSet<u32>,
+        colors: &BTreeSet<u32>,
+        out: &mut Vec<Deviation>,
+    ) {
         p.push(d.key);
         let s = &d.style;
-        let mut check = |property: &'static str, v: f32| {
-            if v != 0.0 && !allowed.contains(&v.to_bits()) {
+        // Registre v2 : une couleur peinte doit venir de la charte. Les
+        // couleurs sont des `u32` bruts, la valeur est donc portée telle
+        // quelle dans `value_bits` ; les dimensions restent des `f32` en bits
+        // et zéro n'est jamais une entorse.
+        let mut check = |property: &'static str, raw: u32, is_color: bool| {
+            let ok = if is_color {
+                colors.contains(&raw)
+            } else {
+                raw == 0 || allowed.contains(&raw)
+            };
+            if !ok {
                 out.push(Deviation {
                     path: p.clone(),
                     property,
-                    value_bits: v.to_bits(),
+                    value_bits: raw,
                 });
             }
         };
-        check("padding", s.padding);
-        check("gap", s.gap);
+        check("padding", s.padding.to_bits(), false);
+        check("gap", s.gap.to_bits(), false);
+        check(
+            "border_width",
+            s.look.border.map_or(0.0, |(_, w)| w).to_bits(),
+            false,
+        );
+        check("radius", s.look.radius.to_bits(), false);
         if let Len::Fixed(w) = s.width {
-            check("width", w);
+            check("width", w.to_bits(), false);
         }
         if let Len::Fixed(h) = s.height {
-            check("height", h);
+            check("height", h.to_bits(), false);
+        }
+        if let Some(background) = s.look.background {
+            check("background", background, true);
+        }
+        if let Some(text_color) = s.look.text_color {
+            check("text_color", text_color, true);
+        }
+        if let Some((color, _)) = s.look.border {
+            check("border_color", color, true);
         }
         for c in &d.children {
-            walk(c, p, allowed, out);
+            walk(c, p, allowed, colors, out);
         }
         p.pop();
     }
-    walk(root, &mut Vec::new(), &allowed, &mut out);
+    walk(root, &mut Vec::new(), &allowed, &allowed_colors, &mut out);
     out.sort();
     out
 }
 
 // ---------- DTCG (Design Tokens Community Group), JSON minimal ----------
+
+/// `[r, g, b, a]` vers le mot `0xRRGGBBAA` du registre v2.
+pub fn rgba_word(c: [u8; 4]) -> u32 {
+    (u32::from(c[0]) << 24) | (u32::from(c[1]) << 16) | (u32::from(c[2]) << 8) | u32::from(c[3])
+}
 
 fn hex(c: [u8; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}{:02x}", c[0], c[1], c[2], c[3])
