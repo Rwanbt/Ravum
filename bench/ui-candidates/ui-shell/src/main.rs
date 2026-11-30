@@ -34,6 +34,8 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 const FONT_SIZE: f32 = 13.0;
+/// Opération Ravum produite par un clic (`update(state, op, key, value)`).
+const POINTER_CLICK: u64 = 1;
 
 struct Warm {
     cx: RenderContext,
@@ -147,30 +149,61 @@ impl ShellMode {
         }
     }
 
+    /// Intention de pointeur : ce que la fenêtre **veut signaler** à
+    /// l'application. Elle traverse d'abord le layout en cours (`hit`), qui est
+    /// piloté par l'arbre actif : aucune intention vers un nœud inexistant,
+    /// masqué ou hors découpe n'est produite.
     fn event(&mut self, event: &Event) -> bool {
         match self {
             Self::Rust(shell) => shell.event(event),
             Self::Jit(shell) => {
                 let before = shell.ui().focus().cloned();
                 let mut changed = false;
-                if let Event::Click { x, y } = event {
-                    let path = shell.ui().hit(*x, *y);
-                    if let Some(path) = path {
-                        match shell.click(&path) {
-                            Ok(true) => changed = true,
-                            Ok(false) => {}
-                            Err(error) => eprintln!("JIT refusé : {error}"),
-                        }
+                shell.ui_mut().dispatch(event);
+                // Chaque clic consommé produit une intention de pointeur : la
+                // cible doit exister et être peinte dans le layout courant,
+                // sinon aucune opération Ravum n'est produite.
+                let clicks = shell.ui_mut().take_clicks();
+                let intents: Vec<PointerIntent> = clicks
+                    .iter()
+                    .filter_map(|target| pointer_intent(shell.ui(), target, POINTER_CLICK))
+                    .collect();
+                for intent in intents {
+                    match shell.click(&intent.target) {
+                        Ok(true) => changed = true,
+                        Ok(false) => {}
+                        Err(error) => eprintln!("JIT refusé : {error}"),
                     }
                 }
-                shell.ui_mut().dispatch(event);
-                let _ = shell.ui_mut().take_clicks();
                 changed |= shell.ui().focus().cloned() != before;
                 changed |= matches!(event, Event::Scroll { .. } | Event::FocusNext);
                 changed
             }
         }
     }
+}
+
+/// Un clic sur `target` ne devient une intention que si la cible existe et est
+/// peinte : un nœud masqué (`style.prop` 15) n'en produit jamais.
+fn pointer_intent(ui: &ui_core::Ui, target: &[u64], op: u64) -> Option<PointerIntent> {
+    if target.is_empty() || !ui.painted(target) {
+        return None;
+    }
+    let key = *target.last()?;
+    Some(PointerIntent {
+        target: target.to_vec(),
+        key,
+        op,
+    })
+}
+
+/// Intention de pointeur validée par le layout : la cible existe et est
+/// peinte, elle est décrite par son chemin et sa clé de nœud.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PointerIntent {
+    pub target: Vec<u64>,
+    pub key: u64,
+    pub op: u64,
 }
 
 struct App {
