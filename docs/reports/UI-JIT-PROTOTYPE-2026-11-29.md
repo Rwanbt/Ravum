@@ -261,6 +261,28 @@ navigation clavier (`FocusNext`) traverse encore l'arbre complet : la règle de
 focus pour les nœuds masqués fera partie d'un lot d'accessibilité, avec les
 rôles et les états (plan §4).
 
+## Intention de pointeur (branche `ui-pointer-intent`)
+
+Le prototype traduisait un clic **avant** `dispatch`, avec deux chemins
+parallèles (un `hit` direct vers Ravum, puis `dispatch`). Un seul chemin
+remplace les deux :
+
+- `dispatch` consomme le clic (focus, `take_clicks`) ; chaque cible consommée
+  passe par `pointer_intent`, qui n'accepte qu'un nœud **existant et peint**
+  (`Ui::painted`, donc hors nœud masqué — `style.prop` 15).
+- L'intention (`PointerIntent { target, key, op }`) est la seule entrée de
+  `JitShell::click` : aucune opération Ravum ne peut viser un nœud que le
+  layout ne connaît pas.
+- Le mode Rust (habillage) est inchangé.
+
+Preuves : `ui-core` 61 tests et `ui-shell` 22 tests verts ; Clippy et rustfmt
+du banc sans avertissement ; `ui-shell --jit` et `ui-shell` : exit 0.
+
+Limites : l'intention ne couvre que le clic ; le survol, l'appui long et le
+glisser-déposer rejoindront le même point d'entrée quand leur sémantique sera
+décidée. Un clic sur un nœud masqué tombe sur son ancêtre peint : c'est le
+comportement du hit-testing, pas une intention vers le nœud masqué.
+
 ## Limites et décisions humaines
 
 - Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni
