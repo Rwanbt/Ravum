@@ -57,6 +57,8 @@ pub enum EventError {
     /// Un nœud porte à la fois un texte et des enfants : le layout d'un texte
     /// n'agrège pas ses enfants.
     TextWithChildren { key: u64 },
+    /// Registre v2 : forme de pointeur hors de `0..=15`.
+    UnknownCursor { key: u64, value: u32 },
 }
 
 #[derive(Debug)]
@@ -167,7 +169,63 @@ impl EventToDesc {
                             style.focusable = enabled;
                         }
                     }
+                    9 | 10 | 12 | 13 => {
+                        // Registre v2 : border_width, radius, shadow_width,
+                        // shadow_blur — finis et positifs.
+                        if !value.is_finite() || !(0.0..=MAX_UI_EXTENT).contains(&value) {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                    }
+                    11 | 21 => {
+                        // Registre v2 : opacity, cursor_tint dans [0, 1].
+                        if !(0.0..=1.0).contains(&value) {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                    }
+                    15 | 19 | 20 => {
+                        // Registre v2 : visible, ellipsis, text_wrap — booléens
+                        // bit-exacts, comme `scroll`/`focusable`.
+                        if value_bits != 0 && value_bits != 1.0f32.to_bits() {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                    }
+                    14 | 16 | 17 | 18 => {
+                        // Registre v2 : z_index, alignements, text_align — finis.
+                        if !value.is_finite() || value.abs() > MAX_UI_EXTENT {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                    }
                     value => return Err(EventError::UnknownStyleProperty { key, value }),
+                }
+                Ok(())
+            }
+            UiEvent::StyleU32 { key, prop, value } => {
+                // Registre v2 : une couleur RGBA et rien d'autre.
+                if !(6..=8).contains(&prop) {
+                    return Err(EventError::UnknownStyleProperty { key, value: prop });
+                }
+                let _ = value;
+                Ok(())
+            }
+            UiEvent::Style3 { key, prop, bits } => {
+                let values = bits.map(f32::from_bits);
+                if !(22..=24).contains(&prop) {
+                    return Err(EventError::UnknownStyleProperty { key, value: prop });
+                }
+                if values
+                    .iter()
+                    .any(|v| !v.is_finite() || v.abs() > MAX_UI_EXTENT)
+                {
+                    return Err(EventError::InvalidNumericValue {
+                        key,
+                        value_bits: bits[0],
+                    });
+                }
+                Ok(())
+            }
+            UiEvent::Cursor { key, kind } => {
+                if kind > 15 {
+                    return Err(EventError::UnknownCursor { key, value: kind });
                 }
                 Ok(())
             }

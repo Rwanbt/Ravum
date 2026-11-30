@@ -34,7 +34,7 @@ fn main() -> () effects(io, ui, alloc) {
 
 const EXPECTED: &str = concat!(
     "true\n",
-    "ui-events-v1\n",
+    "ui-events-v2\n",
     "begin 1\n",
     "dir 1 1\n",
     "len 1 0 1 43700000\n",
@@ -157,5 +157,91 @@ fn view() -> () effects(ui, alloc) {
             assert!(detail.contains("INV-05"), "{detail}");
         }
         _ => panic!("UI commands must be refused in a real-time module"),
+    }
+}
+
+const REGISTRY_V2: &str = r#"use std::io;
+use std::ui;
+fn main() -> () effects(io, ui, alloc) {
+    let root = ui::node(1);
+    ui::emit_begin(root);
+    ui::emit_style(root, 9, 2.0);
+    ui::emit_style(root, 10, 6.0);
+    ui::emit_style(root, 11, 0.5);
+    ui::emit_style_u32(root, 6, 4278190335);
+    ui::emit_style_u32(root, 7, 0);
+    ui::emit_style_u32(root, 8, 4294967295);
+    ui::emit_style3(root, 22, 1.5, 0.5, 0.0);
+    ui::emit_style3(root, 23, 45.0, 0.0, 0.0);
+    ui::emit_cursor(root, 4);
+    ui::emit_end(root);
+    io::print(&ui::snapshot());
+}
+"#;
+
+#[test]
+fn registry_v2_agrees_across_engines() {
+    let ir = compile_source(REGISTRY_V2).unwrap();
+    let ir = ravum_lang_ir::Module::from_json(&ir.to_json()).unwrap();
+    let (interpreted, iout) = run_with_output(&ir, "main", DEFAULT_STEPS);
+    let (native, nout) = compile(&ir).unwrap().run_with_output("main", DEFAULT_FUEL);
+    assert_eq!(native.render(), interpreted.render());
+    assert_eq!(iout, nout);
+    assert_eq!(
+        nout.stdout,
+        concat!(
+            "ui-events-v2\n",
+            "begin 1\n",
+            "style 1 9 40000000\n",
+            "style 1 10 40c00000\n",
+            "style 1 11 3f000000\n",
+            "style_u32 1 6 ff0000ff\n",
+            "style_u32 1 7 00000000\n",
+            "style_u32 1 8 ffffffff\n",
+            "style3 1 22 3fc00000 3f000000 00000000\n",
+            "style3 1 23 42340000 00000000 00000000\n",
+            "cursor 1 4\n",
+            "end 1\n",
+        )
+    );
+}
+
+#[test]
+fn registry_v2_refusals_are_the_same_panic_on_both_engines() {
+    for (src, message) in [
+        (
+            "use std::ui; fn main() -> () effects(ui, alloc) { let id = ui::node(1); ui::emit_begin(id); ui::emit_style(id, 9, -1.0); }",
+            "ui: invalid UI numeric value",
+        ),
+        (
+            "use std::ui; fn main() -> () effects(ui, alloc) { let id = ui::node(1); ui::emit_begin(id); ui::emit_style(id, 11, 1.5); }",
+            "ui: invalid UI numeric value",
+        ),
+        (
+            "use std::ui; fn main() -> () effects(ui, alloc) { let id = ui::node(1); ui::emit_begin(id); ui::emit_style(id, 25, 1.0); }",
+            "ui: invalid UI style property",
+        ),
+        (
+            "use std::ui; fn main() -> () effects(ui, alloc) { let id = ui::node(1); ui::emit_begin(id); ui::emit_style_u32(id, 0, 1); }",
+            "ui: invalid UI style property",
+        ),
+        (
+            "use std::ui; fn main() -> () effects(ui, alloc) { let id = ui::node(1); ui::emit_begin(id); ui::emit_cursor(id, 16); }",
+            "ui: invalid UI unsigned argument",
+        ),
+        (
+            "use std::ui; fn main() -> () effects(ui, alloc) { let id = ui::node(1); ui::emit_begin(id); ui::emit_style3(id, 24, 2000000.0, 0.0, 0.0); }",
+            "ui: invalid UI numeric value",
+        ),
+    ] {
+        let ir = compile_source(src).unwrap();
+        let (interpreted, _) = run_with_output(&ir, "main", DEFAULT_STEPS);
+        let (native, _) = compile(&ir).unwrap().run_with_output("main", DEFAULT_FUEL);
+        assert_eq!(native.render(), interpreted.render(), "{src}");
+        assert!(
+            interpreted.render().contains(message),
+            "{} did not report {message}",
+            interpreted.render()
+        );
     }
 }

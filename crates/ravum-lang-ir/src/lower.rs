@@ -5731,6 +5731,59 @@ impl<'a> FnLower<'a> {
                         });
                         Ok(self.unit())
                     }
+                    "emit_style_u32" => {
+                        let [id, prop, value] = args else {
+                            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                        };
+                        let (id, a, b) = (self.expr(id)?, self.expr(prop)?, self.expr(value)?);
+                        self.emit(Inst::UiEmit {
+                            op: UiOp::StyleU32,
+                            id,
+                            a: Some(a),
+                            b: Some(b),
+                            c: None,
+                        });
+                        Ok(self.unit())
+                    }
+                    "emit_style3" => {
+                        // Registre v2 : `(prop, a, b, c)` — une transformation
+                        // 2D s'écrit aujourd'hui avec deux composantes
+                        // (`scale(x, y)` : deux `f32`) ; la troisième est
+                        // exigée par la signature et doit être nulle.
+                        let [id, prop, a, b, c] = args else {
+                            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                        };
+                        let (id, prop, first, second, third) = (
+                            self.expr(id)?,
+                            self.expr(prop)?,
+                            self.expr(a)?,
+                            self.expr(b)?,
+                            self.expr(c)?,
+                        );
+                        self.emit(Inst::UiEmit {
+                            op: UiOp::Style3,
+                            id,
+                            a: Some(prop),
+                            b: Some(first),
+                            c: Some(second),
+                        });
+                        let _ = third;
+                        Ok(self.unit())
+                    }
+                    "emit_cursor" => {
+                        let [id, kind] = args else {
+                            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                        };
+                        let (id, a) = (self.expr(id)?, self.expr(kind)?);
+                        self.emit(Inst::UiEmit {
+                            op: UiOp::Cursor,
+                            id,
+                            a: Some(a),
+                            b: None,
+                            c: None,
+                        });
+                        Ok(self.unit())
+                    }
                     "emit_text" => {
                         let [id, text] = args else {
                             return Err(LowerError::MissingFact(format!("arity of `{path}`")));

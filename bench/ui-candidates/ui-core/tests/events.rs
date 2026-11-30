@@ -378,3 +378,62 @@ fn a_text_node_may_not_also_have_children() {
         Err(EventError::TextWithChildren { key: 1 })
     );
 }
+
+#[test]
+fn registry_v2_events_are_validated_defensively() {
+    // The v2 properties the adapter accepts today, and nothing further.
+    for prop in [9u32, 10, 11, 12, 13] {
+        assert!(
+            EventToDesc::from_events([begin(1), style(1, prop, 1.0), end(1)]).is_ok(),
+            "style prop {prop}"
+        );
+    }
+    assert!(EventToDesc::from_events([begin(1), style(1, 10, -1.0), end(1)]).is_err());
+    assert!(EventToDesc::from_events([begin(1), style(1, 11, 1.5), end(1)]).is_err());
+    assert!(EventToDesc::from_events([begin(1), style(1, 25, 1.0), end(1)]).is_err());
+    // A colour is only valid on a colour property.
+    assert!(EventToDesc::from_events([
+        begin(1),
+        UiEvent::StyleU32 {
+            key: 1,
+            prop: 9,
+            value: 1
+        },
+        end(1)
+    ])
+    .is_err());
+    assert!(EventToDesc::from_events([
+        begin(1),
+        UiEvent::StyleU32 {
+            key: 1,
+            prop: 6,
+            value: 0xff00_00ff
+        },
+        end(1)
+    ])
+    .is_ok());
+    // Transformations: bounded, finite, registered.
+    assert!(EventToDesc::from_events([
+        begin(1),
+        UiEvent::Style3 {
+            key: 1,
+            prop: 22,
+            bits: [1.0f32.to_bits(), 1.0f32.to_bits(), 0]
+        },
+        end(1)
+    ])
+    .is_ok());
+    assert!(EventToDesc::from_events([
+        begin(1),
+        UiEvent::Style3 {
+            key: 1,
+            prop: 22,
+            bits: [f32::NAN.to_bits(), 1.0f32.to_bits(), 0]
+        },
+        end(1)
+    ])
+    .is_err());
+    // Cursors: a closed set.
+    assert!(EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind: 2 }, end(1)]).is_ok());
+    assert!(EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind: 16 }, end(1)]).is_err());
+}

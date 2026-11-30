@@ -4,6 +4,9 @@
 pub const RV_UI_ARENA_ID: u64 = 1;
 pub const RV_UI_SLOT_MAX: u32 = (1 << 20) - 1;
 pub const RV_UI_GENERATION_MAX: u32 = (1 << 24) - 1;
+/// En-tête exact de `ui::snapshot` (STD-22.4). Le protocole est versionné :
+/// un consommateur v1 refuse un flux v2 et inversement, sans deviner.
+pub const RV_UI_PROTOCOL: &str = "ui-events-v2";
 pub const RV_UI_MAX_EVENTS: usize = 1_000_000;
 pub const RV_UI_MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// Debug escaping can expand text sixfold; cap the canonical snapshot well
@@ -19,6 +22,71 @@ pub const RV_UI_SNAPSHOT_HEAP_OVERHEAD: usize = 96;
 /// A transaction is a view/update boundary, not a bulk serialization stream.
 /// The count bound also stops tiny snapshots from creating unbounded objects.
 pub const RV_UI_MAX_SNAPSHOTS: usize = 1024;
+/// Registre v2 : translation maximale d'une transformation 2D, en pixels.
+pub const RV_UI_MAX_TRANSLATION: f32 = 1_000_000.0;
+/// Registre v2 : dernière forme de pointeur admise (`ui::emit_cursor`).
+pub const RV_UI_CURSOR_MAX: u32 = 15;
+/// Registre v2 : indice d'empilement maximal.
+pub const RV_UI_MAX_Z_INDEX: u32 = 1 << 20;
+/// Couleur RGBA prête à peindre : `0xRRGGBBAA`.
+pub const RV_UI_COLOR_TRANSPARENT: u32 = 0x0000_0000;
+
+/// Registre v2 : type du troisième argument d'une propriété de style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleType {
+    /// `f32` (géométrie, booléen déguisé, quantité).
+    F32,
+    /// `u32` : couleur RGBA brute.
+    U32,
+    /// Trois `f32` : transformation 2D (échelle, rotation, translation).
+    F32x3,
+}
+
+/// Registre v2 de `style.prop` (STD-22.3). Toute valeur absente est refusée :
+/// un consommateur v2 ne devine jamais une propriété inconnue.
+fn style_type(prop: u32) -> Option<StyleType> {
+    Some(match prop {
+        // v1, inchangé : padding, gap, offset_x, offset_y, scroll, focusable.
+        0..=5 => StyleType::F32,
+        // v2 : couleurs RGBA.
+        6..=8 => StyleType::U32, // border_color, background, text_color
+        // v2 : quantités, booléens déguisés et alignements.
+        9..=21 => StyleType::F32,
+        // border_width 9, radius 10, opacity 11, shadow_width 12,
+        // shadow_blur 13, z_index 14, visible 15, align_main 16,
+        // align_cross 17, text_align 18, ellipsis 19, text_wrap 20,
+        // cursor_tint 21.
+        // v2 : transformations 2D, trois `f32` chacune.
+        22..=24 => StyleType::F32x3, // scale(a, b), rotate(deg), translate(a, b)
+        _ => return None,
+    })
+}
+
+/// Registre v2 : validité de la valeur `f32` d'une propriété (STD-22.3).
+fn style_number_valid(prop: u32, value: f32) -> bool {
+    match prop {
+        // v1 : padding, gap (finis, >= 0) ; offsets (finis) ; scroll, focusable
+        // (booléens bit-exacts).
+        0 | 1 => value.is_finite() && value >= 0.0,
+        2 | 3 => value.is_finite(),
+        4 | 5 => {
+            let bits = value.to_bits();
+            bits == 0 || bits == 1.0f32.to_bits()
+        }
+        // v2 : border_width 9, radius 10, shadow_width 12, shadow_blur 13.
+        9 | 10 | 12 | 13 => value.is_finite() && value >= 0.0,
+        // v2 : opacity 11, cursor_tint 21 : dans [0, 1].
+        11 | 21 => value.is_finite() && (0.0..=1.0).contains(&value),
+        // v2 : z_index 14, align_main 16, align_cross 17, text_align 18.
+        14 | 16 | 17 | 18 => value.is_finite(),
+        // v2 : visible 15, ellipsis 19, text_wrap 20.
+        15 | 19 | 20 => {
+            let bits = value.to_bits();
+            bits == 0 || bits == 1.0f32.to_bits()
+        }
+        _ => false,
+    }
+}
 
 const RV_UI_ARENA_SHIFT: u32 = 44;
 const RV_UI_SLOT_SHIFT: u32 = 24;
@@ -46,6 +114,10 @@ pub enum UiError {
     InvalidStyleProperty,
     InvalidNumericValue,
     SnapshotLimit,
+    /// Registre v2 : une propriété v2 dont le type est `u32` (couleurs).
+    InvalidColorValue,
+    /// Registre v2 : le troisième argument d'une propriété de type `u32`.
+    InvalidUnsignedArgument,
 }
 
 impl UiError {
@@ -68,6 +140,8 @@ impl UiError {
             Self::InvalidStyleProperty => 15,
             Self::InvalidNumericValue => 16,
             Self::SnapshotLimit => 17,
+            Self::InvalidColorValue => 18,
+            Self::InvalidUnsignedArgument => 19,
         }
     }
 
@@ -90,6 +164,8 @@ impl UiError {
             Self::InvalidStyleProperty => "ui: invalid UI style property",
             Self::InvalidNumericValue => "ui: invalid UI numeric value",
             Self::SnapshotLimit => "ui: snapshot limit exceeded",
+            Self::InvalidColorValue => "ui: invalid UI color value",
+            Self::InvalidUnsignedArgument => "ui: invalid UI unsigned argument",
         }
     }
 
@@ -112,6 +188,8 @@ impl UiError {
             15 => "ui: invalid UI style property",
             16 => "ui: invalid UI numeric value",
             17 => "ui: snapshot limit exceeded",
+            18 => "ui: invalid UI color value",
+            19 => "ui: invalid UI unsigned argument",
             _ => return None,
         })
     }
@@ -143,6 +221,12 @@ pub enum UiEvent {
         value_bits: u32,
     },
     Text { key: u64, text: String },
+    /// Registre v2 : propriété de style de type `u32` (couleur RGBA).
+    StyleU32 { key: u64, prop: u32, value: u32 },
+    /// Registre v2 : propriété de style à trois arguments (transformation).
+    Style3 { key: u64, prop: u32, bits: [u32; 3] },
+    /// Registre v2 : forme du pointeur sur ce nœud.
+    Cursor { key: u64, kind: u32 },
     End { key: u64 },
 }
 
@@ -367,18 +451,14 @@ impl UiQueue {
         Ok(())
     }
 
+    /// Registre v2 : `f32` pour les propriétés de géométrie et de visuel,
+    /// `u32` pour les couleurs (`arg` porte alors les octets RGBA).
     pub fn style(&mut self, handle: u64, prop: u32, value: f32) -> Result<(), UiError> {
         let key = self.current_key(handle)?;
-        let valid = match prop {
-            0 | 1 => value.is_finite() && value >= 0.0,
-            2 | 3 => value.is_finite(),
-            4 | 5 => {
-                let bits = value.to_bits();
-                bits == 0 || bits == 1.0f32.to_bits()
-            }
-            _ => return Err(UiError::InvalidStyleProperty),
-        };
-        if !valid {
+        if style_type(prop) != Some(StyleType::F32) {
+            return Err(UiError::InvalidStyleProperty);
+        }
+        if !style_number_valid(prop, value) {
             return Err(UiError::InvalidNumericValue);
         }
         self.ensure_event_capacity()?;
@@ -387,6 +467,56 @@ impl UiQueue {
             prop,
             value_bits: value.to_bits(),
         });
+        Ok(())
+    }
+
+    /// Registre v2 : `ui::emit_style_u32(id, prop, value)` pour les couleurs.
+    pub fn style_u32(&mut self, handle: u64, prop: u32, value: u32) -> Result<(), UiError> {
+        let key = self.current_key(handle)?;
+        if style_type(prop) != Some(StyleType::U32) {
+            return Err(UiError::InvalidStyleProperty);
+        }
+        self.ensure_event_capacity()?;
+        self.events.push(UiEvent::StyleU32 { key, prop, value });
+        Ok(())
+    }
+
+    /// Registre v2 : `ui::emit_style3(id, prop, a, b, c)` pour les propriétés
+    /// à trois arguments signés (transformation 2D).
+    pub fn style3(
+        &mut self,
+        handle: u64,
+        prop: u32,
+        a: f32,
+        b: f32,
+        c: f32,
+    ) -> Result<(), UiError> {
+        let key = self.current_key(handle)?;
+        let Some(StyleType::F32x3) = style_type(prop) else {
+            return Err(UiError::InvalidStyleProperty);
+        };
+        for value in [a, b, c] {
+            if !value.is_finite() || value.abs() > RV_UI_MAX_TRANSLATION {
+                return Err(UiError::InvalidNumericValue);
+            }
+        }
+        self.ensure_event_capacity()?;
+        self.events.push(UiEvent::Style3 {
+            key,
+            prop,
+            bits: [a.to_bits(), b.to_bits(), c.to_bits()],
+        });
+        Ok(())
+    }
+
+    /// Registre v2 : `ui::emit_cursor(id, kind)` (forme du pointeur).
+    pub fn cursor(&mut self, handle: u64, kind: u32) -> Result<(), UiError> {
+        let key = self.current_key(handle)?;
+        if kind > RV_UI_CURSOR_MAX {
+            return Err(UiError::InvalidUnsignedArgument);
+        }
+        self.ensure_event_capacity()?;
+        self.events.push(UiEvent::Cursor { key, kind });
         Ok(())
     }
 
@@ -455,7 +585,7 @@ impl UiQueue {
     }
 
     fn snapshot_len(&self, limit: usize) -> Result<usize, UiError> {
-        let mut total = "ui-events-v1\n".len();
+        let mut total = RV_UI_PROTOCOL.len() + 1;
         for event in &self.events {
             match event {
                 UiEvent::Begin { key } => {
@@ -472,6 +602,15 @@ impl UiQueue {
                 }
                 UiEvent::Text { key, text } => {
                     total = Self::snapshot_add(total, "text ".len() + Self::decimal_len(*key) + 1 + Self::decimal_len(text.len() as u64) + 1 + Self::debug_text_len(text) + 1, limit)?;
+                }
+                UiEvent::StyleU32 { key, prop, .. } => {
+                    total = Self::snapshot_add(total, "style_u32 ".len() + Self::decimal_len(*key) + 1 + Self::decimal_len(u64::from(*prop)) + 1 + 8 + 1, limit)?;
+                }
+                UiEvent::Style3 { key, prop, .. } => {
+                    total = Self::snapshot_add(total, "style3 ".len() + Self::decimal_len(*key) + 1 + Self::decimal_len(u64::from(*prop)) + 1 + 8 + 1 + 8 + 1 + 8 + 1, limit)?;
+                }
+                UiEvent::Cursor { key, kind } => {
+                    total = Self::snapshot_add(total, "cursor ".len() + Self::decimal_len(*key) + 1 + Self::decimal_len(u64::from(*kind)) + 1, limit)?;
                 }
                 UiEvent::End { key } => {
                     total = Self::snapshot_add(total, "end ".len() + Self::decimal_len(*key) + 1, limit)?;
@@ -503,7 +642,8 @@ impl UiQueue {
         let mut out = String::new();
         out.try_reserve_exact(len)
             .map_err(|_| UiError::SnapshotLimit)?;
-        out.push_str("ui-events-v1\n");
+        out.push_str(RV_UI_PROTOCOL);
+        out.push('\n');
         for event in &self.events {
             match event {
                 UiEvent::Begin { key } => {
@@ -553,6 +693,33 @@ impl UiQueue {
                         }
                     }
                     out.push('"');
+                    out.push('\n');
+                }
+                UiEvent::StyleU32 { key, prop, value } => {
+                    out.push_str("style_u32 ");
+                    out.push_str(&key.to_string());
+                    out.push(' ');
+                    out.push_str(&prop.to_string());
+                    out.push(' ');
+                    out.push_str(&format!("{value:08x}"));
+                    out.push('\n');
+                }
+                UiEvent::Style3 { key, prop, bits } => {
+                    out.push_str("style3 ");
+                    out.push_str(&key.to_string());
+                    out.push(' ');
+                    out.push_str(&prop.to_string());
+                    for word in bits {
+                        out.push(' ');
+                        out.push_str(&format!("{word:08x}"));
+                    }
+                    out.push('\n');
+                }
+                UiEvent::Cursor { key, kind } => {
+                    out.push_str("cursor ");
+                    out.push_str(&key.to_string());
+                    out.push(' ');
+                    out.push_str(&kind.to_string());
                     out.push('\n');
                 }
                 UiEvent::End { key } => {
