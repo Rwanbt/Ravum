@@ -904,8 +904,11 @@ fn generated_test_runner_reports_results() {
     assert!(stdout.contains("test passes ... ok"), "stdout: {stdout}");
     assert!(stdout.contains("test fails ... FAILED"), "stdout: {stdout}");
     assert!(stdout.contains("1 passed; 1 failed"), "stdout: {stdout}");
+    // STD-8.1: `assertion failed: <file>:<line>:<col>` (the old text was
+    // `assertion failed at <file>:<line>`; the spec, the publication and the
+    // IR now share one text, see UI-D29).
     assert!(
-        stdout.contains("assertion failed at main.rv:1"),
+        stdout.contains("assertion failed: main.rv:1:"),
         "stdout: {stdout}"
     );
     assert_eq!(code, 1, "stderr: {stderr}");

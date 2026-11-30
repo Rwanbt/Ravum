@@ -67,7 +67,7 @@ impl<'a> Emitter<'a> {
                 expr.id
             ))
         })?;
-        let (file, line) = self.location(expr.span);
+        let (file, line, col) = self.location(expr.span);
         let rendered = self.call_args(args, indent)?;
         let first = args.first();
         match spec {
@@ -129,10 +129,11 @@ impl<'a> Emitter<'a> {
             FreeBuiltin::Assert => {
                 self.expect_arity(path, args, 1)?;
                 Ok(format!(
-                    "crate::rv_assert({}, {}, {})",
+                    "crate::rv_assert({}, {}, {}, {})",
                     self.expr(&args[0], indent)?,
                     string_literal(&file),
-                    line
+                    line,
+                    col
                 ))
             }
             FreeBuiltin::AssertEq => {
@@ -153,11 +154,12 @@ impl<'a> Emitter<'a> {
                     "crate::rv_assert_eq"
                 };
                 Ok(format!(
-                    "{helper}(&({}), &({}), {}, {})",
+                    "{helper}(&({}), &({}), {}, {}, {})",
                     self.expr(&args[0], indent)?,
                     self.expr(&args[1], indent)?,
                     string_literal(&file),
-                    line
+                    line,
+                    col
                 ))
             }
             FreeBuiltin::Drop => Ok(format!("drop({rendered})")),

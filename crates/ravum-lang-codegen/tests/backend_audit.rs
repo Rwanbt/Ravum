@@ -2338,7 +2338,7 @@ fn audit_panic_payloads_and_exit_codes() {
     let cases = [
         (
             PanicKind::Assert,
-            "panic: assertion failed at main.rv:1\n",
+            "panic: assertion failed: main.rv:1:1\n",
             "assert",
         ),
         (PanicKind::Panic, "panic: boom\n", "panic"),
@@ -2459,7 +2459,7 @@ fn audit_test_runner_format_summary_and_exit_codes() {
         "ran ok_one\n",
         "test ok_one ... ok\n",
         "test assert_fails ... FAILED\n",
-        "    panicked: assertion failed at main.rv:1\n",
+        "    panicked: assertion failed: main.rv:1:1\n",
         "test result_fails ... FAILED\n",
         "    error: nope\n",
         "\n",

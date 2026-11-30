@@ -2348,38 +2348,50 @@ pub fn rv_panic(message: &str) -> ! {
     panic!("{}", message)
 }
 
-pub fn rv_assert(condition: bool, file: &str, line: u32) {
+// STD-8.1/STD-8.3: the panic text carries Ravum coordinates
+// `file:line:column`. The column is passed by the emitter (the call's start);
+// these helpers no longer derive coordinates from Rust's own locations.
+pub fn rv_assert(condition: bool, file: &str, line: u32, column: u32) {
     if !condition {
-        panic!("assertion failed at {}:{}", file, line);
+        panic!("assertion failed: {}:{}:{}", file, line, column);
     }
 }
 
-pub fn rv_assert_msg(condition: bool, message: &str, file: &str, line: u32) {
+pub fn rv_assert_msg(condition: bool, message: &str, file: &str, line: u32, column: u32) {
     if !condition {
-        panic!("assertion failed at {}:{}: {}", file, line, message);
+        panic!(
+            "assertion failed: {}:{}:{}: {}",
+            file, line, column, message
+        );
     }
 }
 
-pub fn rv_assert_eq<T: std::fmt::Debug + PartialEq>(left: &T, right: &T, file: &str, line: u32) {
+pub fn rv_assert_eq<T: std::fmt::Debug + PartialEq>(
+    left: &T,
+    right: &T,
+    file: &str,
+    line: u32,
+    column: u32,
+) {
     if left != right {
         panic!(
-            "assertion failed: left == right at {}:{}\n  left: {:?}\n right: {:?}",
-            file, line, left, right
+            "assertion failed: {}:{}:{}: left = {:?}, right = {:?}",
+            file, line, column, left, right
         );
     }
 }
 
 /// `assert_eq` for Ravum text comparisons between two different Rust types
 /// (`String` versus `&str`): Rust's `PartialEq` cross-implementations apply.
-pub fn rv_assert_eq_cross<A, B>(left: &A, right: &B, file: &str, line: u32)
+pub fn rv_assert_eq_cross<A, B>(left: &A, right: &B, file: &str, line: u32, column: u32)
 where
     A: std::fmt::Debug + PartialEq<B> + ?Sized,
     B: std::fmt::Debug + ?Sized,
 {
     if left != right {
         panic!(
-            "assertion failed: left == right at {}:{}\n  left: {:?}\n right: {:?}",
-            file, line, left, right
+            "assertion failed: {}:{}:{}: left = {:?}, right = {:?}",
+            file, line, column, left, right
         );
     }
 }
