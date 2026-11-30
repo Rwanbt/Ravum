@@ -62,3 +62,35 @@ total d’une édition inclut cette phase, et les 121,3 ms affichées sont le
 temps de la passe d’analyse, pas celui du JIT. Ces chiffres sont une
 observation locale sur un SHA, un hôte et un jeu d’entrée donnés — aucune
 maturité, certification ou borne temps réel n’est établie.
+
+## Suivi du 2026-11-30
+
+Reprise de l’objectif 2 de la mission (édition d’une ligne, état conservé) et
+de l’état réel du dépôt à cette date :
+
+- **Ce qui est déjà qualifié, et où.** La réutilisation par fonction est
+  vérifiée par des tests, pas seulement observée : `hot_reload.rs` et
+  `dsp_hot.rs` figent « seules les fonctions modifiées sont recompilées », et
+  la conservation d’état entre versions est couverte par
+  `hot_call.rs` (entrée hôte `init`/`run`, pas de re-`init` au changement de
+  version) et par les tests de migration (`migrate`). Cette mesure reste un
+  **instantané** de coût, pas une borne.
+- **Ce qui n’existe pas encore.** Une entrée hôte qui garde un `String` entre
+  deux éditions : l’IR v1.15 refuse un `State` porteur de handles (le tas est
+  créé par appel). Le texte durable dans l’état est donc **de la conception**,
+  pas du réglage : c’est l’option A2 (stockage explicite) retenue en UI-D28,
+  dont l’API doit encore être décidée.
+- **Pourquoi aucun nouveau chiffre n’est publié ici.** La copie de mesure vit
+  sur la branche `ravum-app-ledger` et suppose des adaptations locales
+  (`text.lines()` → `text.split("\n")`, somme parallèle → séquentielle)
+  décrites plus haut. Elles sont hors `dev` et n’ont pas été refaites sur
+  l’état actuel de `dev` : la suite de ce lot dépend de la décision A2.
+- **Ce qui a été fait à sa place, et pourquoi.** Le coût de l’étage
+  d’affichage — l’autre chemin « édition → image » de la mission — a été
+  mesuré sur des vues `std::ui` synthétiques et publié avec sa dispersion
+  ([`UI-BASELINE-2026-11-29.md`](UI-BASELINE-2026-11-29.md)). C’est un chiffre
+  reproductible et versionné, pas une estimation de `ledger`.
+
+Décision attendue : API de stockage durable de l’état (UI-D28), sans laquelle
+un `ledger` sur le moteur JIT ne peut pas garder un libellé saisi d’une
+édition à l’autre.
