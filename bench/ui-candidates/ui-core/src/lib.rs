@@ -39,6 +39,11 @@ pub const MAX_UI_DEPTH: usize = 256;
 /// finies en f32 au lieu de produire `inf`/`NaN`.
 pub const MAX_UI_EXTENT: f32 = 1_000_000.0;
 
+/// Largeur du marqueur de troncature (`style.prop` 19), en pixels logiques :
+/// le texte n'est jamais coupé au milieu de l'ellipse.
+pub const ELLIPSIS_WIDTH: f32 = 12.0;
+pub const ELLIPSIS_INDICATOR: char = '…';
+
 /// A measured text size: finite and inside the bounded extent.
 pub fn valid_size((w, h): (f32, f32)) -> bool {
     w.is_finite()
@@ -94,6 +99,29 @@ pub struct Look {
     pub radius: f32,
     /// `style.prop` 11 : opacité de la boîte et de son texte, `1.0` par défaut.
     pub opacity: f32,
+    /// `style.prop` 12 et 13 : ombre portée (décalage, flou), jamais peinte
+    /// tant que les deux valent zéro.
+    pub shadow: Option<(f32, f32)>,
+    /// `style.prop` 16 : alignement des enfants sur l'axe principal.
+    pub align_main: Align,
+    /// `style.prop` 17 : alignement des enfants sur l'axe croisé.
+    pub align_cross: Align,
+    /// `style.prop` 18 : alignement du texte dans sa boîte.
+    pub text_align: Align,
+    /// `style.prop` 19 : un texte qui déborde est tronqué par `…`.
+    pub ellipsis: bool,
+    /// `style.prop` 20 : un texte qui déborde est replié par mots.
+    pub wrap: bool,
+}
+
+/// Alignement commun aux trois propriétés du registre v2 : `0` début,
+/// `1` centre, `2` fin (bits exacts, comme les booléens du registre).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
 }
 
 impl Default for Look {
@@ -104,6 +132,12 @@ impl Default for Look {
             border: None,
             radius: 0.0,
             opacity: 1.0,
+            shadow: None,
+            align_main: Align::Start,
+            align_cross: Align::Start,
+            text_align: Align::Start,
+            ellipsis: false,
+            wrap: false,
         }
     }
 }
@@ -327,6 +361,58 @@ fn collect_texts_of(d: &Desc) -> Vec<String> {
             out.push(text);
         }
     }
+    out
+}
+
+/// Texte peint d'un nœud : replié par mots dans une largeur fixe, ou tronqué
+/// avec `…`. Aucune coupe au milieu d'un caractère : la boucle avance par
+/// `char`, donc l'ellipse n'est jamais déformée.
+fn fit_text(text: &str, d: &Desc, measure: &Measure) -> String {
+    let Len::Fixed(width) = d.style.width else {
+        return text.to_string();
+    };
+    if width <= 0.0 || measure(text).0 <= width {
+        return text.to_string();
+    }
+    if d.style.look.wrap {
+        return wrap_words(text, width, measure);
+    }
+    if d.style.look.ellipsis {
+        let budget = (width - ELLIPSIS_WIDTH).max(0.0);
+        let mut out = String::new();
+        for ch in text.chars() {
+            out.push(ch);
+            if measure(&out).0 > budget {
+                out.pop();
+                break;
+            }
+        }
+        out.push(ELLIPSIS_INDICATOR);
+        return out;
+    }
+    text.to_string()
+}
+
+/// Repli par mots : un mot plus large que la ligne à lui seul y reste, il
+/// n'est jamais coupé.
+fn wrap_words(text: &str, width: f32, measure: &Measure) -> String {
+    let mut out = String::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if !line.is_empty() && measure(&candidate).0 > width {
+            out.push_str(&line);
+            out.push('\n');
+            line = word.to_string();
+        } else {
+            line = candidate;
+        }
+    }
+    out.push_str(&line);
     out
 }
 
@@ -651,7 +737,21 @@ impl Ui {
     fn intrinsic_counted(&self, d: &Desc) -> ((f32, f32), usize) {
         if let Some(t) = &d.text {
             let (size, cached) = self.sized_text(t);
-            return (size, usize::from(!cached));
+            // Registre v2 : `text_wrap` replie dans une largeur fixe,
+            // `ellipsis` réserve la place du marqueur. Les deux restent
+            // calculés sur la mesure en cache : aucune mesure de rendu.
+            let (w, h) = match d.style.width {
+                Len::Fixed(width) if width > 0.0 && width < size.0 => {
+                    if d.style.look.wrap {
+                        (width, size.1 * (size.0 / width).ceil().max(1.0))
+                    } else {
+                        (width, size.1)
+                    }
+                }
+                _ if d.style.look.ellipsis => (size.0 + ELLIPSIS_WIDTH, size.1),
+                _ => size,
+            };
+            return ((w, h), usize::from(!cached));
         }
         let s = &d.style;
         let mut measured = 0;
@@ -742,7 +842,23 @@ impl Ui {
         }
         let rest = (main_avail - fixed - gaps).max(0.0);
         let scroll = self.states.get(path.as_slice()).map_or(0.0, |st| st.scroll);
-        let mut cursor = if row { inner.x } else { inner.y - scroll };
+        // Registre v2 : l'alignement principal centre ou termine le bloc
+        // d'enfants dans la place restante. Un conteneur défilant garde le
+        // début (sinon le défilement commencerait au milieu du contenu).
+        let lead = if s.scroll {
+            0.0
+        } else {
+            match s.look.align_main {
+                Align::Start => 0.0,
+                Align::Center => rest / 2.0,
+                Align::End => rest,
+            }
+        };
+        let mut cursor = if row {
+            inner.x + lead
+        } else {
+            inner.y + lead - scroll
+        };
         for (c, (m, main, cr)) in d.children.iter().zip(sizes) {
             let m = m.unwrap_or_else(|| match main {
                 Len::Fill(wt) if weights > 0.0 => rest * wt / weights,
@@ -755,16 +871,24 @@ impl Ui {
                 .map_or((0.0, 0.0), |st| st.motion);
             path.pop();
             let (ox, oy) = (c.style.offset.0 + mx, c.style.offset.1 + my);
+            // Alignement croisé : la boîte de l'enfant est placée dans la
+            // bande croisée de la ligne (ou de la colonne).
+            let (band, cross_size) = if row { (inner.h, cr) } else { (inner.w, cr) };
+            let cross_lead = match s.look.align_cross {
+                Align::Start => 0.0,
+                Align::Center => (band - cross_size) / 2.0,
+                Align::End => band - cross_size,
+            };
             let cr_rect = if row {
                 Rect {
                     x: cursor + ox,
-                    y: inner.y + oy,
+                    y: inner.y + cross_lead + oy,
                     w: m,
                     h: cr,
                 }
             } else {
                 Rect {
-                    x: inner.x + ox,
+                    x: inner.x + cross_lead + ox,
                     y: cursor + oy,
                     w: cr,
                     h: m,
@@ -857,6 +981,13 @@ impl Ui {
                 self.focus = Some(fs[i].clone());
             }
         }
+    }
+
+    /// Texte effectivement peint dans la boîte de `d` : replié par mots en
+    /// largeur fixe, ou tronqué par `…` (registre v2).
+    pub fn painted_text(&self, d: &Desc) -> Option<String> {
+        let text = d.text.as_deref()?;
+        Some(fit_text(text, d, &self.measure))
     }
 
     fn scroll_max(&self, p: &Path, d: &Desc) -> f32 {

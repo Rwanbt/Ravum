@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use ravum_lang_ir::UiEvent;
 
-use crate::{Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT};
+use crate::{Align, Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT};
 
 /// Refus défensif de l'adaptation du flux UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,29 +191,66 @@ impl EventToDesc {
                         }
                         style.look.opacity = value;
                     }
-                    12 | 13 | 21 => {
-                        // Registre v2 : shadow_width, shadow_blur (finis et
-                        // positifs) et cursor_tint — validés, pas encore peints.
-                        let ok = if prop == 21 {
-                            (0.0..=1.0).contains(&value)
+                    12 | 13 => {
+                        // Registre v2 : ombre (décalage, flou), finie et
+                        // positive ; une ombre nulle retire l'ombre.
+                        if !value.is_finite() || !(0.0..=MAX_UI_EXTENT).contains(&value) {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                        let (dx, blur) = style.look.shadow.unwrap_or((0.0, 0.0));
+                        let shadow = if prop == 12 {
+                            (value, blur)
                         } else {
-                            value.is_finite() && (0.0..=MAX_UI_EXTENT).contains(&value)
+                            (dx, value)
                         };
-                        if !ok {
+                        style.look.shadow = (shadow.0 > 0.0 || shadow.1 > 0.0).then_some(shadow);
+                    }
+                    21 => {
+                        // Registre v2 : cursor_tint — validé, pas encore peint.
+                        if !(0.0..=1.0).contains(&value) {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
                         }
                     }
-                    15 | 19 | 20 => {
-                        // Registre v2 : visible, ellipsis, text_wrap — booléens
-                        // bit-exacts, comme `scroll`/`focusable`.
+                    15 => {
+                        // Registre v2 : visible — booléen validé seulement :
+                        // masquer un nœud change le layout et le hit-testing,
+                        // ce qui n'est pas encore décidé.
                         if value_bits != 0 && value_bits != 1.0f32.to_bits() {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
                         }
                     }
-                    14 | 16 | 17 | 18 => {
-                        // Registre v2 : z_index, alignements, text_align — finis.
+                    19 | 20 => {
+                        // Registre v2 : ellipsis, text_wrap — booléens
+                        // bit-exacts, appliqués au texte peint.
+                        if value_bits != 0 && value_bits != 1.0f32.to_bits() {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                        let enabled = value_bits != 0;
+                        if prop == 19 {
+                            style.look.ellipsis = enabled;
+                        } else {
+                            style.look.wrap = enabled;
+                        }
+                    }
+                    14 => {
+                        // Registre v2 : z_index, fini (ordre de peinture non
+                        // encore décidé).
                         if !value.is_finite() || value.abs() > MAX_UI_EXTENT {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                    }
+                    16..=18 => {
+                        // Registre v2 : alignement début/centre/fin, exact.
+                        let align = match value_bits {
+                            b if b == 0.0f32.to_bits() => Align::Start,
+                            b if b == 1.0f32.to_bits() => Align::Center,
+                            b if b == 2.0f32.to_bits() => Align::End,
+                            _ => return Err(EventError::InvalidNumericValue { key, value_bits }),
+                        };
+                        match prop {
+                            16 => style.look.align_main = align,
+                            17 => style.look.align_cross = align,
+                            _ => style.look.text_align = align,
                         }
                     }
                     value => return Err(EventError::UnknownStyleProperty { key, value }),

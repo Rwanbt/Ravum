@@ -550,3 +550,115 @@ fn patch_validated_skips_measurement_but_still_refuses_a_stale_base() {
         Err(PatchError::Stale { .. })
     ));
 }
+
+#[test]
+fn alignment_moves_children_inside_the_free_space() {
+    use ui_core::Align;
+    let mk = |align_main: Align, align_cross: Align| {
+        let child = Desc::new(
+            2,
+            Style {
+                width: Len::Fixed(20.0),
+                height: Len::Fixed(10.0),
+                ..Style::default()
+            },
+        );
+        let target = Desc::new(
+            1,
+            Style {
+                dir: Dir::Row,
+                width: Len::Fixed(200.0),
+                height: Len::Fixed(200.0),
+                look: Look {
+                    align_main,
+                    align_cross,
+                    ..Look::default()
+                },
+                ..Style::default()
+            },
+        )
+        .with(vec![child]);
+        let root = Desc::new(0, Style::default()).with(vec![target]);
+        let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+        ui.rect(&[0, 1, 2]).unwrap()
+    };
+    let start = mk(Align::Start, Align::Start);
+    let center = mk(Align::Center, Align::Center);
+    let end = mk(Align::End, Align::End);
+    assert_eq!((start.x, start.y), (0.0, 0.0));
+    assert_eq!((center.x, center.y), (90.0, 95.0));
+    assert_eq!((end.x, end.y), (180.0, 190.0));
+}
+
+#[test]
+fn a_scrolling_container_keeps_its_content_at_the_start() {
+    use ui_core::Align;
+    let tall = Desc::new(
+        2,
+        Style {
+            width: Len::Fixed(20.0),
+            height: Len::Fixed(400.0),
+            ..Style::default()
+        },
+    );
+    let target = Desc::new(
+        1,
+        Style {
+            height: Len::Fixed(100.0),
+            scroll: true,
+            look: Look {
+                align_main: Align::End,
+                ..Look::default()
+            },
+            ..Style::default()
+        },
+    )
+    .with(vec![tall]);
+    let root = Desc::new(0, Style::default()).with(vec![target]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    assert_eq!(
+        ui.rect(&[0, 1, 2]).unwrap().y,
+        0.0,
+        "content starts at the top"
+    );
+}
+
+#[test]
+fn ellipsis_and_wrap_change_the_painted_text_not_the_box() {
+    let mut text = Desc::new(
+        2,
+        Style {
+            width: Len::Fixed(40.0),
+            height: Len::Fixed(16.0),
+            look: Look {
+                ellipsis: true,
+                ..Look::default()
+            },
+            ..Style::default()
+        },
+    );
+    text.text = Some("un texte bien trop long".to_string());
+    let root = Desc::new(0, Style::default())
+        .with(vec![Desc::new(1, Style::default()).with(vec![text.clone()])]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    let painted = ui.painted_text(&text).unwrap();
+    assert!(painted.ends_with('\u{2026}'), "{painted}");
+    assert!(!painted.contains("long"), "{painted}");
+    assert_eq!(
+        ui.rect(&[0, 1, 2]).unwrap().w,
+        40.0,
+        "shaping never moves the box"
+    );
+
+    let mut wrapped = text.clone();
+    wrapped.style.look.ellipsis = false;
+    wrapped.style.look.wrap = true;
+    let painted = ui.painted_text(&wrapped).unwrap();
+    assert!(painted.contains('\n'), "{painted}");
+    assert!(painted.contains("long"), "{painted}");
+    let root = Desc::new(0, Style::default()).with(vec![
+        Desc::new(1, Style::default()).with(vec![wrapped.clone()])
+    ]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    assert_eq!(ui.rect(&[0, 1, 2]).unwrap().w, 40.0);
+}

@@ -10,7 +10,9 @@
 pub mod jit;
 
 use ui_core::hot::{classify, Level};
-use ui_core::{verify, Desc, Dir, Len, Path, Rect, Style, Ui};
+use ui_core::{verify, Align, Desc, Dir, Len, Path, Rect, Style, Ui};
+#[cfg(test)]
+use ui_core::Look;
 
 /// Un ordre de dessin, en pixels logiques.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +23,14 @@ pub enum Op {
         rect: Rect,
         level: usize,
         background: Option<u32>,
+        opacity: f32,
+        radius: f32,
+    },
+    /// Ombre portée (`style.prop` 12 et 13), peinte **sous** la boîte.
+    Shadow {
+        rect: Rect,
+        dx: f32,
+        blur: f32,
         opacity: f32,
         radius: f32,
     },
@@ -85,13 +95,22 @@ fn walk(ui: &Ui, d: &Desc, p: &mut Path, clip: Rect, level: usize, out: &mut Vec
     if let Some(r) = ui.rect(p) {
         if let Some(vis) = intersect(r, clip) {
             match &d.text {
-                Some(t) => out.push(Op::Text {
-                    at: (r.x, r.y),
-                    clip: vis,
-                    text: t.clone(),
-                    color: d.style.look.text_color,
-                    opacity: d.style.look.opacity,
-                }),
+                Some(t) => {
+                    let shaped = ui.painted_text(d).unwrap_or_else(|| t.clone());
+                    let (tw, _) = (ui.measure())(t);
+                    let slide = match d.style.look.text_align {
+                        Align::Start => 0.0,
+                        Align::Center => ((r.w - tw) / 2.0).max(0.0),
+                        Align::End => (r.w - tw).max(0.0),
+                    };
+                    out.push(Op::Text {
+                        at: (r.x + slide, r.y),
+                        clip: vis,
+                        text: shaped,
+                        color: d.style.look.text_color,
+                        opacity: d.style.look.opacity,
+                    })
+                }
                 None => out.push(Op::Fill {
                     rect: vis,
                     level,
@@ -99,6 +118,15 @@ fn walk(ui: &Ui, d: &Desc, p: &mut Path, clip: Rect, level: usize, out: &mut Vec
                     opacity: d.style.look.opacity,
                     radius: d.style.look.radius(&r),
                 }),
+            }
+            if let Some((dx, blur)) = d.style.look.shadow {
+                out.push(Op::Shadow {
+                    rect: vis,
+                    dx,
+                    blur,
+                    opacity: d.style.look.opacity,
+                    radius: d.style.look.radius(&r),
+                });
             }
             if let Some((color, width)) = d.style.look.border {
                 if width > 0.0 {
@@ -909,6 +937,7 @@ mod appearance_tests {
                 border: Some((0x00ff_00ff, 2.0)),
                 radius: 6.0,
                 opacity: 0.5,
+                ..Look::default()
             },
             ..Style::default()
         };
@@ -922,7 +951,14 @@ mod appearance_tests {
         );
         assert_eq!(
             ops.iter()
-                .filter(|o| matches!(o, Op::Border { color: 0x00ff_00ff, width: 2.0, .. }))
+                .filter(|o| matches!(
+                    o,
+                    Op::Border {
+                        color: 0x00ff_00ff,
+                        width: 2.0,
+                        ..
+                    }
+                ))
                 .count(),
             1
         );
@@ -955,5 +991,71 @@ mod appearance_tests {
             h: 10.0,
         };
         assert_eq!(look.radius(&rect), 5.0);
+    }
+}
+
+#[cfg(test)]
+mod text_and_shadow_tests {
+    use super::*;
+
+    fn ui_with(text: &str, style: Style) -> (Ui, Desc) {
+        let mut leaf = Desc::new(1, style);
+        leaf.text = Some(text.to_string());
+        let root = Desc::new(0, Style::default()).with(vec![leaf.clone()]);
+        (Ui::new(root, (200.0, 100.0)).unwrap(), leaf)
+    }
+
+    #[test]
+    fn a_shadow_is_painted_under_its_box_only_when_declared() {
+        let ui = ui_with(
+            "x",
+            Style {
+                width: Len::Fixed(40.0),
+                height: Len::Fixed(20.0),
+                look: Look {
+                    shadow: Some((2.0, 1.0)),
+                    ..Look::default()
+                },
+                ..Style::default()
+            },
+        );
+        let ops = paint(&ui.0);
+        let shadow = ops.iter().position(|o| matches!(o, Op::Shadow { .. }));
+        let fill = ops.iter().position(|o| matches!(o, Op::Fill { .. }));
+        assert!(shadow.is_some() && fill.is_some());
+        assert!(shadow < fill, "the shadow is painted under the box");
+        let plain = ui_with("x", Style::default());
+        assert!(!paint(&plain.0)
+            .iter()
+            .any(|o| matches!(o, Op::Shadow { .. })));
+    }
+
+    #[test]
+    fn centred_text_is_slid_inside_its_box_and_ellipsis_is_painted() {
+        let (ui, leaf) = ui_with(
+            "un texte beaucoup trop long pour cette boite",
+            Style {
+                width: Len::Fixed(80.0),
+                height: Len::Fixed(20.0),
+                look: Look {
+                    text_align: ui_core::Align::Center,
+                    ellipsis: true,
+                    ..Look::default()
+                },
+                ..Style::default()
+            },
+        );
+        let ops = paint(&ui);
+        let text = ops
+            .iter()
+            .find_map(|o| match o {
+                Op::Text { at, text, .. } => Some((*at, text.clone())),
+                _ => None,
+            })
+            .expect("a text op");
+        assert!(text.1.ends_with('…'), "{}", text.1);
+        let rect = ui.rect(&[0, 1]).unwrap();
+        assert!(text.0 .0 > rect.x, "centred text starts after the box edge");
+        let _ = leaf;
     }
 }

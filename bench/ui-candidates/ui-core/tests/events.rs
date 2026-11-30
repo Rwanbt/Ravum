@@ -437,8 +437,12 @@ fn registry_v2_events_are_validated_defensively() {
     ])
     .is_err());
     // Cursors: a closed set.
-    assert!(EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind: 2 }, end(1)]).is_ok());
-    assert!(EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind: 16 }, end(1)]).is_err());
+    assert!(
+        EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind: 2 }, end(1)]).is_ok()
+    );
+    assert!(
+        EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind: 16 }, end(1)]).is_err()
+    );
 }
 
 #[test]
@@ -488,8 +492,16 @@ fn appearance_never_changes_geometry() {
         end(1),
     ])
     .unwrap();
-    let mut a = Ui::new(Desc::new(0, Style::default()).with(vec![plain]), (200.0, 200.0)).unwrap();
-    let mut b = Ui::new(Desc::new(0, Style::default()).with(vec![dressed]), (200.0, 200.0)).unwrap();
+    let mut a = Ui::new(
+        Desc::new(0, Style::default()).with(vec![plain]),
+        (200.0, 200.0),
+    )
+    .unwrap();
+    let mut b = Ui::new(
+        Desc::new(0, Style::default()).with(vec![dressed]),
+        (200.0, 200.0),
+    )
+    .unwrap();
     assert_eq!(a.rect(&[1]), b.rect(&[1]));
     a.dispatch(&ui_core::Event::Click { x: 10.0, y: 10.0 });
     b.dispatch(&ui_core::Event::Click { x: 10.0, y: 10.0 });
@@ -506,4 +518,35 @@ fn appearance_never_changes_geometry() {
         h: 16.0,
     };
     assert_eq!(look.radius(&rect), 8.0);
+}
+
+#[test]
+fn registry_v2_shadows_alignment_and_text_options_reach_the_tree() {
+    let desc = EventToDesc::from_events([
+        begin(1),
+        style(1, 12, 3.0),
+        style(1, 13, 2.0),
+        style(1, 16, 1.0),
+        style(1, 17, 2.0),
+        style(1, 18, 1.0),
+        style(1, 19, 1.0),
+        style(1, 20, 0.0),
+        end(1),
+    ])
+    .unwrap();
+    let look = &desc.style.look;
+    assert_eq!(look.shadow, Some((3.0, 2.0)));
+    assert_eq!(look.align_main, ui_core::Align::Center);
+    assert_eq!(look.align_cross, ui_core::Align::End);
+    assert_eq!(look.text_align, ui_core::Align::Center);
+    assert!(look.ellipsis && !look.wrap);
+    // A zero shadow removes it instead of painting an invisible box.
+    let none = EventToDesc::from_events([begin(1), style(1, 12, 0.0), end(1)]).unwrap();
+    assert_eq!(none.style.look.shadow, None);
+    // Alignments are exact: anything but 0, 1 or 2 is refused.
+    for bad in [3.0f32, -1.0, 0.5] {
+        assert!(EventToDesc::from_events([begin(1), style(1, 16, bad), end(1)]).is_err());
+    }
+    // The text options are bit-exact booleans.
+    assert!(EventToDesc::from_events([begin(1), style(1, 19, 0.5), end(1)]).is_err());
 }
