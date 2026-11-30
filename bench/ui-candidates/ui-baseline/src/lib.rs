@@ -18,6 +18,16 @@ pub use ravum_lang_ir::UiEvent;
 /// Nombre de nœuds d'une vue de la baseline (nœuds feuilles, texte compris).
 pub const NODES: u64 = 120;
 
+/// Quelle vue la mesure installe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    /// Vue v1 : aucune propriété d'apparence.
+    Plain,
+    /// Vue v2 : fond, couleur de texte, bordure, arrondi, opacité (registre
+    /// v2 décidé en UI-D26, peint depuis #265).
+    Dressed,
+}
+
 /// Où la mesure commence : les événements sont déjà produits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
@@ -33,6 +43,13 @@ pub enum Channel {
 /// direction, les longueurs et le rembourrage. Aucun identifiant ne réutilise
 /// une clé encore ouverte, et l'empilement est équilibré.
 pub fn events(nodes: u64, tag: u64) -> Vec<UiEvent> {
+    events_with(nodes, tag, Profile::Plain)
+}
+
+/// Même flux, habillé selon `profile`. Chaque feuille v2 reçoit un fond, une
+/// couleur de texte, une bordure et un arrondi : cinq événements de plus, ce
+/// qui mesure le coût du registre v2 dans l'étage d'affichage.
+pub fn events_with(nodes: u64, tag: u64, profile: Profile) -> Vec<UiEvent> {
     let mut out = Vec::with_capacity((nodes as usize) * 7 + 6);
     out.push(UiEvent::Begin { key: 1 });
     out.push(UiEvent::Dir { key: 1, dir: 1 });
@@ -73,9 +90,36 @@ pub fn events(nodes: u64, tag: u64) -> Vec<UiEvent> {
             prop: 0,
             value_bits: 4.0f32.to_bits(),
         });
+        if profile == Profile::Dressed {
+            out.push(UiEvent::StyleU32 {
+                key,
+                prop: 7,
+                value: 0x1a1b_26ff,
+            });
+            out.push(UiEvent::StyleU32 {
+                key,
+                prop: 8,
+                value: 0xd0d0_dcff,
+            });
+            out.push(UiEvent::StyleU32 {
+                key,
+                prop: 6,
+                value: 0x3a3a_4aff,
+            });
+            out.push(UiEvent::Style {
+                key,
+                prop: 9,
+                value_bits: 1.0f32.to_bits(),
+            });
+            out.push(UiEvent::Style {
+                key,
+                prop: 10,
+                value_bits: 4.0f32.to_bits(),
+            });
+        }
         out.push(UiEvent::Text {
             key,
-            text: format!("n{index}-{tag}"),
+            text: format!("{index}-{tag}"),
         });
         out.push(UiEvent::End { key });
     }
