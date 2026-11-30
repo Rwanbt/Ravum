@@ -717,6 +717,14 @@ impl<'m> Machine<'m> {
                 Term::Return(Some(x)) => return Ok(slots[*x as usize]),
                 Term::Return(None) => return Ok(Val::Unit),
                 Term::Trap(m) => return Err(self.trap(m)),
+                Term::TrapLocated {
+                    kind,
+                    file,
+                    line,
+                    col,
+                } => {
+                    return Err(self.trap(&Term::located_message(*kind, file, *line, *col)));
+                }
                 Term::TrapBounds { len, index } => {
                     let w = |l: &Local| to_word(slots[*l as usize]).map_err(heap_stop);
                     return Err(heap_stop(crate::heap::HeapStop::IndexOutOfBounds {

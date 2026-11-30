@@ -513,6 +513,19 @@ pub(crate) fn compile_funcs(
                         let code = g.msg(m);
                         g.set_code_and_return(code);
                     }
+                    Term::TrapLocated {
+                        kind,
+                        file,
+                        line,
+                        col,
+                    } => {
+                        // UI-D29: the message comes from the IR data, not
+                        // from this backend's locations, so every engine
+                        // prints the same text.
+                        let m = Term::located_message(*kind, file, *line, *col);
+                        let code = g.msg(&m);
+                        g.set_code_and_return(code);
+                    }
                     Term::TrapBounds { len, index } => {
                         let (l, i) = (g.get(*len), g.get(*index));
                         g.b.ins().store(MemFlags::trusted(), l, g.ctxp, 32);

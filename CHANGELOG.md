@@ -8,6 +8,14 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- IR v1.17 lowers `assert(cond)` to a **located trap**
+  (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
+  call, so the publication, the interpreter and the JIT print the identical
+  STD-8.1 text `panic: assertion failed: file:line:col` — never the backend's
+  own locations. The publication's `assert`/`assert_eq` prelude now prints the
+  spec text too (`left = …, right = …` for `assert_eq`), which also corrects a
+  long-standing spec/implementation divergence the tests had frozen.
+  Recensement: 126/162.
 - IR v1.16 implements the `std::ui` **registry v2** (UI-D26): `style.prop` 9..=24
   (border, radius, opacity, shadow, stacking, visibility, alignment, text
   options, cursor tint) on `ui::emit_style`, `ui::emit_style_u32` for RGBA

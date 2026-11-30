@@ -1001,14 +1001,19 @@ impl<'a> Emitter<'a> {
         if span.is_dummy() {
             return;
         }
-        let (file, line) = self.location(span);
+        let (file, line, _) = self.location(span);
         buf.line(&format!("// rv: {file}:{line}"));
     }
 
-    fn location(&self, span: Span) -> (String, u32) {
+    /// `(file, line, column)` of a span, 1-based (STD-8.1 wants Ravum
+    /// coordinates; the column is the byte column of the call's start).
+    fn location(&self, span: Span) -> (String, u32, u32) {
         match self.checked.files.get(span.file as usize) {
-            Some(file) => (file.path.clone(), file.line_of(span.start)),
-            None => ("<unknown>".to_string(), 0),
+            Some(file) => {
+                let (line, col) = file.line_col_of(span.start);
+                (file.path.clone(), line, col)
+            }
+            None => ("<unknown>".to_string(), 0, 0),
         }
     }
 }

@@ -358,6 +358,19 @@ impl FileInfo {
             Err(i) => i.saturating_sub(1) as u32 + 1,
         }
     }
+
+    /// 1-based line and 1-based **byte** column of `offset` (STD-8.1 asks for
+    /// existing coordinates only; the publication path uses the line alone
+    /// until its panic text is aligned, see UI-D29).
+    pub fn line_col_of(&self, offset: u32) -> (u32, u32) {
+        let line = self.line_of(offset);
+        let start = self
+            .line_starts
+            .get(line as usize - 1)
+            .copied()
+            .unwrap_or(0);
+        (line, offset.saturating_sub(start) + 1)
+    }
 }
 
 /// How one expression uses its value (RFC-OWN-FACTS-1).
