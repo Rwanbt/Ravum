@@ -513,6 +513,15 @@ impl<'m> Machine<'m> {
                         let text = self.heap.str(word(a)?).map_err(heap_stop)?.to_string();
                         self.out.ui.text(id, &text)
                     }
+                    UiOp::StyleU32 => self.out.ui.style_u32(id, word(a)? as u32, word(b)? as u32),
+                    UiOp::Style3 => self.out.ui.style3(
+                        id,
+                        word(a)? as u32,
+                        f32::from_bits(word(b)? as u32),
+                        f32::from_bits(word(c)? as u32),
+                        0.0,
+                    ),
+                    UiOp::Cursor => self.out.ui.cursor(id, word(a)? as u32),
                 };
                 result.map_err(ui_stop)?;
             }

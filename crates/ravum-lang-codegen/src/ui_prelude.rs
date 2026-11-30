@@ -55,6 +55,23 @@ pub fn rv_ui_emit_style(id: NodeId, prop: u32, value: f32) {
         .with(|queue| queue.borrow_mut().style(id.0, prop, value))
         .unwrap_or_else(|error| rv_ui_error(error));
 }
+pub fn rv_ui_emit_style_u32(id: NodeId, prop: u32, value: u32) {
+    RV_UI_QUEUE
+        .with(|queue| queue.borrow_mut().style_u32(id.0, prop, value))
+        .unwrap_or_else(|error| rv_ui_error(error));
+}
+
+pub fn rv_ui_emit_style3(id: NodeId, prop: u32, a: f32, b: f32, c: f32) {
+    RV_UI_QUEUE
+        .with(|queue| queue.borrow_mut().style3(id.0, prop, a, b, c))
+        .unwrap_or_else(|error| rv_ui_error(error));
+}
+
+pub fn rv_ui_emit_cursor(id: NodeId, kind: u32) {
+    RV_UI_QUEUE
+        .with(|queue| queue.borrow_mut().cursor(id.0, kind))
+        .unwrap_or_else(|error| rv_ui_error(error));
+}
 
 pub fn rv_ui_emit_text(id: NodeId, text: &str) {
     RV_UI_QUEUE

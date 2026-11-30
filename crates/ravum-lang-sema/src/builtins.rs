@@ -912,6 +912,27 @@ pub static BUILTIN_FNS: &[BuiltinFnSig] = &[
         effects: UI_ALLOC,
     },
     BuiltinFnSig {
+        path: "std::ui::emit_style_u32",
+        generics: &[],
+        params: &["NodeId", "u32", "u32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_style3",
+        generics: &[],
+        params: &["NodeId", "u32", "f32", "f32", "f32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_cursor",
+        generics: &[],
+        params: &["NodeId", "u32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
         path: "std::ui::emit_text",
         generics: &[],
         params: &["NodeId", "&str"],

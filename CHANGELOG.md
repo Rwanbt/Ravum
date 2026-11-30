@@ -8,6 +8,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- IR v1.16 implements the `std::ui` **registry v2** (UI-D26): `style.prop` 9..=24
+  (border, radius, opacity, shadow, stacking, visibility, alignment, text
+  options, cursor tint) on `ui::emit_style`, `ui::emit_style_u32` for RGBA
+  colours (props 6..=8), `ui::emit_style3` for 2D transforms (22..=24) and
+  `ui::emit_cursor`. The snapshot header becomes `ui-events-v2`; publication,
+  interpreter and JIT share the same validation and produce byte-identical
+  streams, with malformed IR and out-of-registry properties refused.
 - IR v1.15 makes host-owned state safe to erase: each function records which
   `Ptr` parameter (if any) is the checked `State`, which pointer is the
   `migrate` source, whether the hidden result is a `State`, and

@@ -910,6 +910,19 @@ impl Gen<'_, '_> {
                     }
                     UiOp::Style => (exec::OP_UI_STYLE, word(self, a), word(self, b)),
                     UiOp::Text => (exec::OP_UI_TEXT, word(self, a), z),
+                    UiOp::StyleU32 => (exec::OP_UI_STYLE_U32, word(self, a), word(self, b)),
+                    UiOp::Style3 => {
+                        let prop = self.get(a.unwrap());
+                        let prop = self.emit_word(Ty::U32, prop);
+                        let first = self.get(b.unwrap());
+                        let first = self.emit_word(Ty::F32, first);
+                        let second = self.get(c.unwrap());
+                        let second = self.emit_word(Ty::F32, second);
+                        let shifted = self.b.ins().ishl_imm(second, 32);
+                        let packed = self.b.ins().bor(first, shifted);
+                        (exec::OP_UI_STYLE3, prop, packed)
+                    }
+                    UiOp::Cursor => (exec::OP_UI_CURSOR, word(self, a), z),
                 };
                 self.host_heap(heap, code as i64, id, b, Some(c));
             }
@@ -1726,6 +1739,11 @@ pub(crate) mod exec {
     pub const OP_UI_TEXT: u32 = 80;
     pub const OP_UI_END: u32 = 81;
     pub const OP_UI_SNAPSHOT: u32 = 82;
+    /// IR v1.16 (registre v2) : `ui::emit_style_u32`, `ui::emit_style3`,
+    /// `ui::emit_cursor`. `STYLE3` passe deux `f32` empaquetés dans `b`.
+    pub const OP_UI_STYLE_U32: u32 = 83;
+    pub const OP_UI_STYLE3: u32 = 84;
+    pub const OP_UI_CURSOR: u32 = 85;
 
     fn scalar_text(kind: u64, bits: u64, high: u64) -> String {
         match kind {
@@ -1916,6 +1934,30 @@ pub(crate) mod exec {
                 .out
                 .ui
                 .style(a, b as u32, f32::from_bits(c as u32))
+                .map(|_| 0)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_STYLE_U32 => sink
+                .out
+                .ui
+                .style_u32(a, b as u32, c as u32)
+                .map(|_| 0)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_STYLE3 => sink
+                .out
+                .ui
+                .style3(
+                    a,
+                    b as u32,
+                    f32::from_bits(c as u32),
+                    f32::from_bits((c >> 32) as u32),
+                    0.0,
+                )
+                .map(|_| 0)
+                .map_err(ravum_lang_ir::heap::HeapStop::Ui),
+            OP_UI_CURSOR => sink
+                .out
+                .ui
+                .cursor(a, b as u32)
                 .map(|_| 0)
                 .map_err(ravum_lang_ir::heap::HeapStop::Ui),
             OP_UI_TEXT => match sink.heap.str(b) {

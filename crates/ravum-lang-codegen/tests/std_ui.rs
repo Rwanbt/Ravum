@@ -148,7 +148,7 @@ fn main() effects(ui, alloc, io) {
     assert_eq!(
         run.stdout,
         concat!(
-            "ui-events-v1\n",
+            "ui-events-v2\n",
             "begin 7\n",
             "dir 7 0\n",
             "len 7 1 2 3fc00000\n",
@@ -282,4 +282,64 @@ fn main() {}
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn registry_v2_wrappers_publish_the_same_snapshot() {
+    let source = r#"use std::io;
+use std::ui;
+fn main() -> () effects(io, ui, alloc) {
+    let root = ui::node(1);
+    ui::emit_begin(root);
+    ui::emit_style_u32(root, 6, 4278190335);
+    ui::emit_style3(root, 24, 10.0, -2.5, 0.0);
+    ui::emit_cursor(root, 2);
+    ui::emit_end(root);
+    io::print(&ui::snapshot());
+}
+"#;
+    let rust = compile_source(source, &GenOptions::default());
+    for fragment in [
+        "crate::rv_ui_emit_style_u32(root, 6u32, 4278190335u32)",
+        "crate::rv_ui_emit_style3(root, 24u32, 10.0f32, -2.5f32, 0.0f32)",
+        "crate::rv_ui_emit_cursor(root, 2u32)",
+    ] {
+        assert!(rust.contains(fragment), "missing {fragment:?}");
+    }
+    let run = rustc_run(&rust, "registry-v2");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        concat!(
+            "ui-events-v2\n",
+            "begin 1\n",
+            "style_u32 1 6 ff0000ff\n",
+            "style3 1 24 41200000 c0200000 00000000\n",
+            "cursor 1 2\n",
+            "end 1\n",
+        )
+    );
+}
+
+#[test]
+fn registry_v2_refusals_keep_the_fixed_panic_text() {
+    for (src, message) in [
+        (
+            "use std::ui; fn main() -> () effects(ui, alloc) { let id = ui::node(1); ui::emit_begin(id); ui::emit_style_u32(id, 9, 1); }",
+            "ui: invalid UI style property",
+        ),
+        (
+            "use std::ui; fn main() -> () effects(ui, alloc) { let id = ui::node(1); ui::emit_begin(id); ui::emit_cursor(id, 99); }",
+            "ui: invalid UI unsigned argument",
+        ),
+    ] {
+        let rust = compile_source(src, &GenOptions::default());
+        let run = rustc_run(&rust, "registry-v2-refusal");
+        assert_ne!(run.code, 0, "the program must panic for {src}");
+        assert!(
+            run.stderr.contains(message),
+            "{} did not report {message}",
+            run.stderr
+        );
+    }
 }

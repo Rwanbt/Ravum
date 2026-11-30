@@ -1,6 +1,6 @@
 use super::*;
 
-fn error_cases() -> [(UiError, u32, &'static str); 17] {
+fn error_cases() -> [(UiError, u32, &'static str); 19] {
     [
         (UiError::InvalidHandle, 1, "ui: invalid node handle"),
         (UiError::StaleHandle, 2, "ui: stale node handle"),
@@ -47,6 +47,12 @@ fn error_cases() -> [(UiError, u32, &'static str); 17] {
             "ui: invalid UI numeric value",
         ),
         (UiError::SnapshotLimit, 17, "ui: snapshot limit exceeded"),
+        (UiError::InvalidColorValue, 18, "ui: invalid UI color value"),
+        (
+            UiError::InvalidUnsignedArgument,
+            19,
+            "ui: invalid UI unsigned argument",
+        ),
     ]
 }
 
@@ -59,7 +65,7 @@ fn errors_have_fixed_codes_and_messages() {
         assert_eq!(UiError::from_code(code), Some(message));
     }
     assert_eq!(UiError::from_code(0), None);
-    assert_eq!(UiError::from_code(18), None);
+    assert_eq!(UiError::from_code(20), None);
     assert_eq!(UiError::from_code(u32::MAX), None);
 }
 
@@ -156,7 +162,7 @@ fn stack_validation_is_fail_closed() {
     let other = queue.node(3).unwrap();
 
     assert_eq!(queue.finish(), Ok(()));
-    assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
+    assert_eq!(queue.snapshot().unwrap(), "ui-events-v2\n");
     assert_eq!(queue.dir(root, 0), Err(UiError::NoCurrentNode));
     assert_eq!(queue.begin(root), Ok(()));
     assert_eq!(queue.begin(root), Err(UiError::NodeAlreadyOpen));
@@ -191,7 +197,7 @@ fn snapshot_is_canonical_and_uses_float_bits_and_utf8_byte_lengths() {
     assert_eq!(
         queue.snapshot().unwrap(),
         concat!(
-            "ui-events-v1\n",
+            "ui-events-v2\n",
             "begin 7\n",
             "dir 7 0\n",
             "len 7 1 2 3fc00000\n",
@@ -296,7 +302,7 @@ fn snapshot_limit_counts_debug_expansion_without_building_it() {
     queue.begin(node).unwrap();
     queue.text(node, "'\u{1}é😀").unwrap();
     queue.end(node).unwrap();
-    let expected = "ui-events-v1\nbegin 1\ntext 1 8 \"'\\u{1}é😀\"\nend 1\n";
+    let expected = "ui-events-v2\nbegin 1\ntext 1 8 \"'\\u{1}é😀\"\nend 1\n";
     let charge = expected.len() + RV_UI_SNAPSHOT_HEAP_OVERHEAD;
     assert_eq!(queue.snapshot_with_limit(expected.len()).unwrap(), expected);
     assert_eq!(queue.snapshot_bytes, charge);
@@ -314,7 +320,7 @@ fn snapshot_limit_counts_debug_expansion_without_building_it() {
     queue.snapshot_bytes = RV_UI_MAX_TOTAL_SNAPSHOT_BYTES - charge + 1;
     assert_eq!(queue.snapshot(), Err(UiError::SnapshotLimit));
     queue.reset();
-    assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
+    assert_eq!(queue.snapshot().unwrap(), "ui-events-v2\n");
     queue.reset();
 
     for _ in 0..RV_UI_MAX_SNAPSHOTS {
@@ -323,7 +329,7 @@ fn snapshot_limit_counts_debug_expansion_without_building_it() {
     assert_eq!(queue.snapshot_count, RV_UI_MAX_SNAPSHOTS);
     assert_eq!(queue.snapshot(), Err(UiError::SnapshotLimit));
     queue.reset();
-    assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
+    assert_eq!(queue.snapshot().unwrap(), "ui-events-v2\n");
 }
 
 #[test]
@@ -353,5 +359,79 @@ fn clear_and_reset_keep_vector_capacity() {
     queue.begin(node).unwrap();
     queue.reset();
     assert_eq!(queue.finish(), Ok(()));
-    assert_eq!(queue.snapshot().unwrap(), "ui-events-v1\n");
+    assert_eq!(queue.snapshot().unwrap(), "ui-events-v2\n");
+}
+
+#[test]
+fn registry_v2_properties_are_typed_and_bounded() {
+    let mut queue = UiQueue::new();
+    let h = queue.node(7).unwrap();
+    queue.begin(h).unwrap();
+    // f32 properties keep their v1 meaning and bounds.
+    assert_eq!(queue.style(h, 9, 2.0), Ok(()));
+    assert_eq!(queue.style(h, 10, 6.0), Ok(()));
+    assert_eq!(queue.style(h, 0, -1.0), Err(UiError::InvalidNumericValue));
+    assert_eq!(
+        queue.style(h, 10, f32::INFINITY),
+        Err(UiError::InvalidNumericValue)
+    );
+    // Opacity and tint are in [0, 1]; the rest is refused.
+    assert_eq!(queue.style(h, 11, 1.5), Err(UiError::InvalidNumericValue));
+    assert_eq!(queue.style(h, 11, 0.5), Ok(()));
+    assert_eq!(queue.style(h, 21, 0.25), Ok(()));
+    // Booleans stay bit-exact (`text_wrap` is the v2 boolean).
+    assert_eq!(queue.style(h, 20, 2.0), Err(UiError::InvalidNumericValue));
+    assert_eq!(queue.style(h, 20, 1.0), Ok(()));
+    // Beyond the registry: constant failure, never a silent drop.
+    assert_eq!(queue.style(h, 25, 1.0), Err(UiError::InvalidStyleProperty));
+    assert_eq!(
+        queue.style_u32(h, 0, 0xff00_00ff),
+        Err(UiError::InvalidStyleProperty)
+    );
+    assert_eq!(
+        queue.style3(h, 9, 1.0, 1.0, 1.0),
+        Err(UiError::InvalidStyleProperty)
+    );
+    // Colours are u32 for the colour properties only.
+    assert_eq!(queue.style_u32(h, 6, 0x1122_33ff), Ok(()));
+    assert_eq!(queue.style_u32(h, 7, 0x0000_0000), Ok(()));
+    assert_eq!(queue.style_u32(h, 8, 0xffff_ffff), Ok(()));
+    // Transformations are three finite, bounded f32.
+    assert_eq!(queue.style3(h, 22, 2.0, 2.0, 0.0), Ok(()));
+    assert_eq!(queue.style3(h, 23, 45.0, 0.0, 0.0), Ok(()));
+    assert_eq!(
+        queue.style3(h, 23, f32::NAN, 0.0, 0.0),
+        Err(UiError::InvalidNumericValue)
+    );
+    assert_eq!(
+        queue.style3(h, 23, 2.0e6, 0.0, 0.0),
+        Err(UiError::InvalidNumericValue)
+    );
+    // Cursors are a small closed set.
+    assert_eq!(queue.cursor(h, 2), Ok(()));
+    assert_eq!(queue.cursor(h, 16), Err(UiError::InvalidUnsignedArgument));
+    // A style on a node that is not current is still refused.
+    let other = queue.node(8).unwrap();
+    assert_eq!(queue.style(other, 9, 1.0), Err(UiError::NotCurrentNode));
+    queue.end(h).unwrap();
+}
+
+#[test]
+fn registry_v2_snapshot_is_canonical() {
+    let mut queue = UiQueue::new();
+    let h = queue.node(3).unwrap();
+    queue.begin(h).unwrap();
+    queue.style_u32(h, 6, 0x1122_33ff).unwrap();
+    queue.style3(h, 24, 1.5, -2.0, 0.0).unwrap();
+    queue.cursor(h, 4).unwrap();
+    queue.end(h).unwrap();
+    assert_eq!(
+        queue.snapshot().unwrap(),
+        "ui-events-v2\n\
+         begin 3\n\
+         style_u32 3 6 112233ff\n\
+         style3 3 24 3fc00000 c0000000 00000000\n\
+         cursor 3 4\n\
+         end 3\n"
+    );
 }

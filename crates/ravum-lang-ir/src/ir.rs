@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.15";
+pub const IR_VERSION: &str = "ravum-ir-1.16";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -321,6 +321,12 @@ pub enum UiOp {
     Style,
     Text,
     End,
+    /// IR v1.16: `ui::emit_style_u32(id, prop: u32, value: u32)`.
+    StyleU32,
+    /// IR v1.16: `ui::emit_style3(id, prop: u32, a, b, c: f32)`.
+    Style3,
+    /// IR v1.16: `ui::emit_cursor(id, kind: u32)`.
+    Cursor,
 }
 
 /// Output stream of a [`Inst::Print`] (IR v1.2, `io::print`/`println`/`eprintln`).
@@ -857,6 +863,13 @@ impl Module {
                                     typed(a, Ty::U32) && typed(b, Ty::F32) && c.is_none()
                                 }
                                 UiOp::Text => typed(a, Ty::Obj) && b.is_none() && c.is_none(),
+                                UiOp::StyleU32 => {
+                                    typed(a, Ty::U32) && typed(b, Ty::U32) && c.is_none()
+                                }
+                                UiOp::Style3 => {
+                                    typed(a, Ty::U32) && typed(b, Ty::F32) && typed(c, Ty::F32)
+                                }
+                                UiOp::Cursor => typed(a, Ty::U32) && b.is_none() && c.is_none(),
                             };
                             if !valid {
                                 return Err(format!("{}: mistyped UI emitter {op:?}", f.name));
