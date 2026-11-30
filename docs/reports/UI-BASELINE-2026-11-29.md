@@ -45,6 +45,33 @@ remesure par texte.
 - `quantiles_are_order_independent_and_empty_series_are_zero` : les quantiles ne
   dépendent pas de l'ordre des échantillons ; une série vide vaut zéro.
 
+## Remesure après le registre v2 (2026-11-30)
+
+Le registre v2 (#264) et sa peinture (#265, #266) ajoutent des événements par
+nœud. Le banc mesure désormais deux profils sur le même flux : `v1` (aucune
+apparence) et `v2` (fond, couleur de texte, bordure, arrondi, opacité par
+feuille, soit cinq événements de plus par nœud).
+
+Deux exécutions, même machine, même commande :
+
+| exécution | chemin | p50 | p95 | p99 |
+|---|---|---|---|---|
+| 1 | v1/validée | 167,7 µs | 174,6 µs | 185,3 µs |
+| 1 | v2/validée | 174,5 µs | 195,9 µs | 203,5 µs |
+| 2 | v1/validée | 169,5 µs | 202,1 µs | 289,5 µs |
+| 2 | v2/validée | 172,0 µs | 192,1 µs | 198,9 µs |
+
+Lecture honnête : l'écart médian v1 → v2 est de 3 à 7 µs (≈ 2 à 4 %), du même
+ordre que la dispersion entre deux exécutions (jusqu'à 100 µs en p99). Cette
+remesure **ne démontre pas** un coût nul du registre v2 ; elle montre que le
+chiffre de référence (p95 ≤ 250 µs pour 120 nœuds, si vous le fixez) reste
+dans la même enveloppe avec l'apparence. Une campagne sur machine dédiée,
+plusieurs milliers d'échantillons, serait nécessaire pour trancher un écart de
+cet ordre.
+
+Chemin `patch` (ancien) : 210,7/238,0/251,5 µs (v1) et 211,1/232,1/262,7 µs
+(v2) — inchangé, comme prévu : il mesurait déjà tout.
+
 ## Ce que cette mesure ne dit pas
 
 - Elle ne mesure **pas** la production des événements par le JIT, ni la
@@ -53,6 +80,8 @@ remesure par texte.
 - Elle ne couvre pas Windows/macOS, ni un GPU, ni un affichage réel.
 - Elle ne mesure pas encore le coût de l'allocation du `Desc` par rendu : le lot
   suivant (réutilisation par slot) s'évaluera contre ce tableau.
+- La remesure v2 (ci-dessus) reste locale, avec la dispersion inter-exécutions :
+  elle ne tranche pas un écart de quelques pour cent.
 
 ## Décision humaine attendue
 

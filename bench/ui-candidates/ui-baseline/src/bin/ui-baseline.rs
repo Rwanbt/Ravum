@@ -6,18 +6,18 @@
 //! un test dédié qui, lui, échoue s'ils régressent.
 
 use std::time::Instant;
-use ui_baseline::{events, summarize, Channel};
+use ui_baseline::{events_with, summarize, Channel, Profile};
 use ui_core::{Desc, Ui};
 
 const RUNS: usize = 400;
 const WARMUP: usize = 40;
 const VIEWPORT: (f32, f32) = (1280.0, 720.0);
 
-fn time_channel(channel: Channel, nodes: u64) -> Vec<u64> {
+fn time_channel(channel: Channel, profile: Profile, nodes: u64) -> Vec<u64> {
     let mut ui = Ui::new(Desc::text(0, "Ravum"), VIEWPORT).unwrap();
     let mut samples = Vec::with_capacity(RUNS);
     for run in 0..(WARMUP + RUNS) {
-        let stream = events(nodes, run as u64);
+        let stream = events_with(nodes, run as u64, profile);
         let start = Instant::now();
         let outcome = match channel {
             Channel::Patch => {
@@ -51,22 +51,26 @@ fn main() {
     );
     println!("{}", ui_baseline::same_machine_note());
     println!(
-        "{:<10} {:>8} {:>12} {:>12} {:>12}",
+        "{:<14} {:>8} {:>12} {:>12} {:>12}",
         "chemin", "nœuds", "p50 (µs)", "p95 (µs)", "p99 (µs)"
     );
-    for channel in [Channel::Patch, Channel::Validated] {
-        let summary = summarize(time_channel(channel, ui_baseline::NODES));
-        let name = match channel {
-            Channel::Patch => "patch",
-            Channel::Validated => "validée",
-        };
-        println!(
-            "{:<10} {:>8} {:>12.1} {:>12.1} {:>12.1}",
-            name,
-            ui_baseline::NODES,
-            summary.p50 as f64 / 1000.0,
-            summary.p95 as f64 / 1000.0,
-            summary.p99 as f64 / 1000.0
-        );
+    for profile in [Profile::Plain, Profile::Dressed] {
+        for channel in [Channel::Patch, Channel::Validated] {
+            let summary = summarize(time_channel(channel, profile, ui_baseline::NODES));
+            let name = match (profile, channel) {
+                (Profile::Plain, Channel::Patch) => "v1/patch",
+                (Profile::Plain, Channel::Validated) => "v1/validée",
+                (Profile::Dressed, Channel::Patch) => "v2/patch",
+                (Profile::Dressed, Channel::Validated) => "v2/validée",
+            };
+            println!(
+                "{:<14} {:>8} {:>12.1} {:>12.1} {:>12.1}",
+                name,
+                ui_baseline::NODES,
+                summary.p50 as f64 / 1000.0,
+                summary.p95 as f64 / 1000.0,
+                summary.p99 as f64 / 1000.0
+            );
+        }
     }
 }
