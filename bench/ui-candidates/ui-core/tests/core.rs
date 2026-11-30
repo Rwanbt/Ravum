@@ -662,3 +662,109 @@ fn ellipsis_and_wrap_change_the_painted_text_not_the_box() {
     let ui = Ui::new(root, (200.0, 200.0)).unwrap();
     assert_eq!(ui.rect(&[0, 1, 2]).unwrap().w, 40.0);
 }
+
+#[test]
+fn a_hidden_node_keeps_its_place_but_paints_and_reacts_to_nothing() {
+    let boxed = |key: u64, visible: bool| {
+        Desc::new(
+            key,
+            Style {
+                width: Len::Fixed(50.0),
+                height: Len::Fixed(20.0),
+                look: Look {
+                    visible,
+                    ..Look::default()
+                },
+                ..Style::default()
+            },
+        )
+    };
+    let row = Desc::new(
+        1,
+        Style {
+            dir: Dir::Row,
+            width: Len::Fixed(200.0),
+            height: Len::Fixed(40.0),
+            ..Style::default()
+        },
+    )
+    .with(vec![boxed(2, false), boxed(3, true)]);
+    let root = Desc::new(0, Style::default()).with(vec![row]);
+    let mut ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    // The hidden node keeps its slot: the visible sibling does not move.
+    let hidden = ui.rect(&[0, 1, 2]).unwrap();
+    let visible = ui.rect(&[0, 1, 3]).unwrap();
+    assert_eq!((hidden.x, hidden.w), (0.0, 50.0));
+    assert_eq!(visible.x, 50.0);
+    // It never receives a click, even at its own centre.
+    // The click lands on the nearest painted ancestor (the row), never on the
+    // hidden box.
+    assert_eq!(ui.hit(25.0, 10.0), Some(vec![0, 1]));
+    assert_eq!(ui.hit(75.0, 10.0), Some(vec![0, 1, 3]));
+    assert!(!ui.painted(&[0, 1, 2]));
+    assert!(ui.painted(&[0, 1, 3]));
+    // Focus never lands on it either.
+    ui.dispatch(&ui_core::Event::FocusNext);
+    assert!(ui.focus().is_none(), "a hidden node is not focusable");
+}
+
+#[test]
+fn hiding_a_node_hides_its_whole_subtree() {
+    let child = Desc::new(
+        3,
+        Style {
+            width: Len::Fixed(10.0),
+            height: Len::Fixed(10.0),
+            ..Style::default()
+        },
+    );
+    let group = Desc::new(
+        2,
+        Style {
+            width: Len::Fixed(40.0),
+            height: Len::Fixed(40.0),
+            look: Look {
+                visible: false,
+                ..Look::default()
+            },
+            ..Style::default()
+        },
+    )
+    .with(vec![child]);
+    let root = Desc::new(0, Style::default()).with(vec![group]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    assert_eq!(
+        ui.hit(5.0, 5.0),
+        Some(vec![0]),
+        "a click under a hidden group lands on the painted root"
+    );
+    assert!(!ui.painted(&[0, 2, 3]));
+}
+
+#[test]
+fn verify_does_not_judge_content_that_is_not_painted() {
+    // Same shape as `verify_flags_overflow_out_of_container_and_overlap`: a
+    // 16px box holding "abc" overflows; hidden, the same box is not judged.
+    let tree = |visible: bool| {
+        let leaf = Desc::new(
+            2,
+            Style {
+                width: Len::Fixed(16.0),
+                height: Len::Fixed(20.0),
+                look: Look {
+                    visible,
+                    ..Look::default()
+                },
+                ..Style::default()
+            },
+        );
+        Desc::new(1, Style::default()).with(vec![leaf.with(vec![Desc::text(1, "abc")])])
+    };
+    let hidden = Ui::new(tree(false), (100.0, 20.0)).unwrap();
+    assert!(hidden.verify().is_empty(), "{:?}", hidden.verify());
+    let shown = Ui::new(tree(true), (100.0, 20.0)).unwrap();
+    assert!(
+        !shown.verify().is_empty(),
+        "the same box, painted, overflows"
+    );
+}

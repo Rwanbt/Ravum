@@ -112,6 +112,10 @@ pub struct Look {
     pub ellipsis: bool,
     /// `style.prop` 20 : un texte qui déborde est replié par mots.
     pub wrap: bool,
+    /// `style.prop` 15 : un nœud invisible ne peint rien et ne reçoit aucun
+    /// événement, mais **reste** dans le layout (téléportation interdite : il
+    /// garde sa place, donc aucun frère ne se déplace).
+    pub visible: bool,
 }
 
 /// Alignement commun aux trois propriétés du registre v2 : `0` début,
@@ -138,6 +142,7 @@ impl Default for Look {
             text_align: Align::Start,
             ellipsis: false,
             wrap: false,
+            visible: true,
         }
     }
 }
@@ -925,9 +930,24 @@ impl Ui {
     }
 
     /// Un point dans un enfant d'un conteneur défilant n'est atteignable que
-    /// s'il est aussi dans chaque ancêtre (découpage).
+    /// s'il est aussi dans chaque ancêtre (découpage) et si ni lui ni aucun
+    /// ancêtre n'est marqué invisible (`style.prop` 15).
     fn visible(&self, p: &Path, x: f32, y: f32) -> bool {
         (1..p.len()).all(|n| self.rects.get(&p[..n]).is_some_and(|r| r.contains(x, y)))
+            && self.painted(p)
+    }
+
+    /// Ni ce nœud ni un de ses ancêtres n'est invisible.
+    pub fn painted(&self, p: &[u64]) -> bool {
+        for n in 1..=p.len() {
+            let Some(d) = self.find(&p[..n]) else {
+                return false;
+            };
+            if !d.style.look.visible {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn dispatch(&mut self, e: &Event) {
@@ -1011,6 +1031,11 @@ impl Ui {
     // ---------- Verify minimal ----------
 
     /// Diagnostics triés : la même entrée donne toujours la même sortie.
+    /// Diagnostics de disposition. Un sous-arbre masqué (`style.prop` 15)
+    /// n'est pas analysé comme du contenu : il ne peint rien, donc un texte
+    /// débordant ou un enfant hors conteneur sous un nœud invisible n'est pas
+    /// une faute d'affichage. Il **reste** dans le layout, d'où son absence de
+    /// cette analyse et du score (le nœud est compté dans `rects()`).
     pub fn verify(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         self.verify_node(&self.root, &mut Vec::new(), &mut out);
@@ -1020,6 +1045,10 @@ impl Ui {
 
     fn verify_node(&self, d: &Desc, path: &mut Path, out: &mut Vec<Diagnostic>) {
         path.push(d.key);
+        if !d.style.look.visible {
+            path.pop();
+            return;
+        }
         let r = self.rects[path.as_slice()];
         if d.text.is_some() {
             let (iw, _) = self.intrinsic(d);
