@@ -242,14 +242,29 @@ impl App {
                     opacity,
                     radius,
                 } => {
-                    let color = background.map_or_else(
-                        || shade(*level),
-                        |background| rgba(background, *opacity),
-                    );
+                    let color = background
+                        .map_or_else(|| shade(*level), |background| rgba(background, *opacity));
                     sc.fill(
                         Fill::NonZero,
                         Affine::IDENTITY,
                         color,
+                        None,
+                        &RoundedRect::from_rect(px(rect), *radius as f64 * s),
+                    )
+                }
+                Op::Shadow {
+                    rect,
+                    dx,
+                    blur,
+                    opacity,
+                    radius,
+                } => {
+                    // Ombre noire translucide, décalée. Le flou n'est pas
+                    // encore calculé : Vello peint ici un rectangle net.
+                    sc.fill(
+                        Fill::NonZero,
+                        Affine::translate((*dx as f64 * s, *blur as f64 * s)),
+                        rgba(0x0000_0060, *opacity),
                         None,
                         &RoundedRect::from_rect(px(rect), *radius as f64 * s),
                     )

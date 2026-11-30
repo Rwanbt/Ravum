@@ -172,6 +172,41 @@ texte (`text_align`, `ellipsis`, `text_wrap`), transformations 2D
 encore peints** ; les jetons et thèmes restent en U5 ; la mesure de la
 baseline UI-D9 doit être refaite après ce lot (elle ne couvre pas la peinture).
 
+## Ombres, alignements et texte (branche `ui-core-text-shadows`)
+
+Nouvelle étape du rendu v2, choisie pour ne **rien déplacer hors de la boîte**
+du nœud :
+
+- `Look` gagne `shadow` (props 12/13), `align_main` (16), `align_cross` (17),
+  `text_align` (18), `ellipsis` (19) et `wrap` (20). Les alignements sont
+  exacts (0/1/2), les booléens bit-exacts, une ombre nulle retire l'ombre.
+- Le layout applique les alignements : le bloc d'enfants est centré ou aligné
+  en fin sur l'axe principal, chaque enfant sur l'axe croisé. Un conteneur
+  **défilant garde l'alignement de début**, sinon le défilement commencerait au
+  milieu du contenu.
+- `Ui::painted_text` replie par mots une largeur fixe (`text_wrap`) ou tronque
+  avec `…` en avançant par `char` (jamais au milieu d'un caractère) ; le
+  marqueur réserve `ELLIPSIS_WIDTH` dans la mesure, donc il n'est pas coupé. La
+  largeur `Auto` d'un texte replié est calculée sur la mesure en cache : le
+  rendu ne mesure toujours rien.
+- `paint` émet `Op::Shadow` sous la boîte et glisse le texte selon
+  `text_align` ; Vello peint l'ombre comme une boîte translucide décalée (le
+  flou n'est pas encore calculé).
+
+Preuves : `ui-core` 57 tests (`alignment_moves_children_inside_the_free_space`,
+`a_scrolling_container_keeps_its_content_at_the_start`,
+`ellipsis_and_wrap_change_the_painted_text_not_the_box`,
+`registry_v2_shadows_alignment_and_text_options_reach_the_tree`), `ui-shell`
+21 tests (`a_shadow_is_painted_under_its_box_only_when_declared`,
+`centred_text_is_slid_inside_its_box_and_ellipsis_is_painted`) ; Clippy du banc
+sans avertissement ; `UI_SHELL_EXIT_FRAMES=1 ui-shell --jit` : exit 0.
+
+Limites : `z_index` (14), `visible` (15), `cursor_tint` (21), les
+transformations 2D (22..=24) et la forme du curseur sont **validés mais non
+appliqués** ; les transformations et `z_index` changeraient le placement ou
+l'ordre de peinture, donc le hit-testing : ils attendent une décision
+`UI-Dxx`. Le flou d'ombre est approché par un décalage net.
+
 ## Limites et décisions humaines
 
 - Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni
