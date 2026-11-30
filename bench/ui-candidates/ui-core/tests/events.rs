@@ -550,3 +550,15 @@ fn registry_v2_shadows_alignment_and_text_options_reach_the_tree() {
     // The text options are bit-exact booleans.
     assert!(EventToDesc::from_events([begin(1), style(1, 19, 0.5), end(1)]).is_err());
 }
+
+#[test]
+fn the_visible_property_is_bit_exact_and_defaults_to_true() {
+    let shown = EventToDesc::from_events([begin(1), end(1)]).unwrap();
+    assert!(shown.style.look.visible);
+    let hidden = EventToDesc::from_events([begin(1), style(1, 15, 0.0), end(1)]).unwrap();
+    assert!(!hidden.style.look.visible);
+    let back =
+        EventToDesc::from_events([begin(1), style(1, 15, 0.0), style(1, 15, 1.0), end(1)]).unwrap();
+    assert!(back.style.look.visible);
+    assert!(EventToDesc::from_events([begin(1), style(1, 15, 0.5), end(1)]).is_err());
+}

@@ -212,12 +212,13 @@ impl EventToDesc {
                         }
                     }
                     15 => {
-                        // Registre v2 : visible — booléen validé seulement :
-                        // masquer un nœud change le layout et le hit-testing,
-                        // ce qui n'est pas encore décidé.
+                        // Registre v2 : visible (défaut vrai). Un nœud masqué
+                        // garde sa place : rien ne se déplace, il ne peint
+                        // simplement rien et ne reçoit aucun événement.
                         if value_bits != 0 && value_bits != 1.0f32.to_bits() {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
                         }
+                        style.look.visible = value_bits != 0;
                     }
                     19 | 20 => {
                         // Registre v2 : ellipsis, text_wrap — booléens

@@ -234,6 +234,33 @@ Limites : les jetons **nommés** (une vue qui cite `color.primary` plutôt que s
 octets) et les variantes/couleurs dérivées restent en U5, non décidés ; l'audit
 compare donc des octets à des octets.
 
+## Visibilité (branche `ui-visible-and-verify`)
+
+`style.prop` 15 (`visible`) était validé sans effet. Il l'est désormais, selon
+la règle qui ne déplace rien :
+
+- `Look::visible` (défaut vrai) ; l'adaptateur applique la propriété bit-exacte.
+- Un nœud masqué **garde sa place** dans le layout : aucun frère ne bouge.
+- `Ui::hit` ignore un nœud masqué et tout son sous-arbre ; un clic à cet endroit
+  tombe sur l'ancêtre peint le plus proche (comportement identique au clic sur
+  un conteneur). `Ui::painted(path)` expose la règle.
+- `paint` ne produit aucune opération pour un nœud masqué ni pour ses enfants.
+- `Ui::verify` ne juge pas le contenu d'un sous-arbre masqué : un texte
+  débordant sous un nœud invisible n'est pas une faute d'affichage. Il reste
+  compté dans `rects()`, donc dans le score structurel.
+
+Preuves : `ui-core` 61 tests dont `a_hidden_node_keeps_its_place_but_paints_and_
+reacts_to_nothing`, `hiding_a_node_hides_its_whole_subtree`,
+`verify_does_not_judge_content_that_is_not_painted`,
+`the_visible_property_is_bit_exact_and_defaults_to_true` ; `ui-shell` 22 tests
+dont `a_hidden_node_and_its_children_are_not_painted` ; Clippy et rustfmt du
+banc verts ; `UI_SHELL_EXIT_FRAMES=1 ui-shell --jit` : exit 0.
+
+Limites : le focus d'un élément masqué est refusé par le hit-testing, mais une
+navigation clavier (`FocusNext`) traverse encore l'arbre complet : la règle de
+focus pour les nœuds masqués fera partie d'un lot d'accessibilité, avec les
+rôles et les états (plan §4).
+
 ## Limites et décisions humaines
 
 - Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni

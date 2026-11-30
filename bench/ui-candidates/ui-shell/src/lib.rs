@@ -10,9 +10,9 @@
 pub mod jit;
 
 use ui_core::hot::{classify, Level};
-use ui_core::{verify, Align, Desc, Dir, Len, Path, Rect, Style, Ui};
 #[cfg(test)]
 use ui_core::Look;
+use ui_core::{verify, Align, Desc, Dir, Len, Path, Rect, Style, Ui};
 
 /// Un ordre de dessin, en pixels logiques.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +92,12 @@ fn first_root(ui: &Ui) -> Option<&Desc> {
 
 fn walk(ui: &Ui, d: &Desc, p: &mut Path, clip: Rect, level: usize, out: &mut Vec<Op>) {
     p.push(d.key);
+    // `style.prop` 15 : un nœud masqué ne peint rien, et ses descendants non
+    // plus. Il garde sa place dans le layout.
+    if !d.style.look.visible {
+        p.pop();
+        return;
+    }
     if let Some(r) = ui.rect(p) {
         if let Some(vis) = intersect(r, clip) {
             match &d.text {
@@ -1057,5 +1063,38 @@ mod text_and_shadow_tests {
         let rect = ui.rect(&[0, 1]).unwrap();
         assert!(text.0 .0 > rect.x, "centred text starts after the box edge");
         let _ = leaf;
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_node_and_its_children_are_not_painted() {
+        let child = Desc::new(
+            2,
+            Style {
+                width: Len::Fixed(20.0),
+                height: Len::Fixed(20.0),
+                ..Style::default()
+            },
+        );
+        let group = Desc::new(
+            1,
+            Style {
+                width: Len::Fixed(40.0),
+                height: Len::Fixed(40.0),
+                look: ui_core::Look {
+                    visible: false,
+                    ..ui_core::Look::default()
+                },
+                ..Style::default()
+            },
+        )
+        .with(vec![child]);
+        let root = Desc::new(0, Style::default()).with(vec![group]);
+        let ui = Ui::new(root, (200.0, 100.0)).unwrap();
+        assert!(paint(&ui).is_empty(), "nothing under a hidden node paints");
     }
 }
