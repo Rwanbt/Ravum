@@ -74,6 +74,38 @@ pub struct Style {
     /// Décalage après placement (position relative) : la seule façon de
     /// faire se chevaucher deux frères, ce que Verify signale.
     pub offset: (f32, f32),
+    /// Registre v2 : apparence peinte. Elle ne change ni la géométrie ni
+    /// l'ordre de peinture, donc elle ne peut rendre fausse aucune mesure de
+    /// placement ; un champ `None` garde l'apparence par défaut.
+    pub look: Look,
+}
+
+/// Apparence peinte d'un nœud (registre `ui-events-v2`, UI-D26). Couleurs
+/// brutes `0xRRGGBBAA` : les jetons et thèmes restent en U5 (non décidés).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    /// `style.prop` 7 : fond couvrant la boîte du nœud.
+    pub background: Option<u32>,
+    /// `style.prop` 8 : couleur du texte.
+    pub text_color: Option<u32>,
+    /// `style.prop` 6 et 9 : couleur et largeur de la bordure (0 = aucune).
+    pub border: Option<(u32, f32)>,
+    /// `style.prop` 10 : arrondi, borné à la moitié du plus petit côté.
+    pub radius: f32,
+    /// `style.prop` 11 : opacité de la boîte et de son texte, `1.0` par défaut.
+    pub opacity: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look {
+            background: None,
+            text_color: None,
+            border: None,
+            radius: 0.0,
+            opacity: 1.0,
+        }
+    }
 }
 
 impl Default for Style {
@@ -87,7 +119,20 @@ impl Default for Style {
             scroll: false,
             focusable: false,
             offset: (0.0, 0.0),
+            look: Look::default(),
         }
+    }
+}
+
+impl Look {
+    /// Opacité effective: `1.0` quand rien n'est dit.
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    /// Arrondi effectif borné par la boîte réellement peinte.
+    pub fn radius(&self, rect: &Rect) -> f32 {
+        self.radius.clamp(0.0, rect.w.min(rect.h) / 2.0)
     }
 }
 

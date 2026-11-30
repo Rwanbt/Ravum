@@ -35,6 +35,10 @@ fn view(state: &State) -> () effects(ui, alloc) {
     ui::emit_len(root, 0, 2, 1.0);
     ui::emit_len(root, 1, 2, 1.0);
     ui::emit_style(root, 0, 12.0);
+    ui::emit_style(root, 10, 10.0);
+    ui::emit_style(root, 9, 1.0);
+    ui::emit_style_u32(root, 6, 4286578688);
+    ui::emit_style_u32(root, 7, 4279308561);
     label(4, String::from("+"), 48.0);
     label(5, String::from("-"), 48.0);
     let mut text = String::from("compteur : ");

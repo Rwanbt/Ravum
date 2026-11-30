@@ -15,8 +15,23 @@ use ui_core::{verify, Desc, Dir, Len, Path, Rect, Style, Ui};
 /// Un ordre de dessin, en pixels logiques.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    /// Fond d'un conteneur ; `level` = profondeur (teinte).
-    Fill { rect: Rect, level: usize },
+    /// Fond d'un conteneur ; `level` = profondeur (teinte) quand aucun fond
+    /// explicite (`style.prop` 7) n'est donné, avec l'opacité de la boîte.
+    Fill {
+        rect: Rect,
+        level: usize,
+        background: Option<u32>,
+        opacity: f32,
+        radius: f32,
+    },
+    /// Bordure explicite (`style.prop` 6 et 9).
+    Border {
+        rect: Rect,
+        color: u32,
+        width: f32,
+        opacity: f32,
+        radius: f32,
+    },
     /// Cadre du nœud qui a le focus clavier.
     Focus { rect: Rect },
     /// Texte, découpé par `clip` (intersection des ancêtres).
@@ -24,6 +39,8 @@ pub enum Op {
         at: (f32, f32),
         clip: Rect,
         text: String,
+        color: Option<u32>,
+        opacity: f32,
     },
 }
 
@@ -72,8 +89,27 @@ fn walk(ui: &Ui, d: &Desc, p: &mut Path, clip: Rect, level: usize, out: &mut Vec
                     at: (r.x, r.y),
                     clip: vis,
                     text: t.clone(),
+                    color: d.style.look.text_color,
+                    opacity: d.style.look.opacity,
                 }),
-                None => out.push(Op::Fill { rect: vis, level }),
+                None => out.push(Op::Fill {
+                    rect: vis,
+                    level,
+                    background: d.style.look.background,
+                    opacity: d.style.look.opacity,
+                    radius: d.style.look.radius(&r),
+                }),
+            }
+            if let Some((color, width)) = d.style.look.border {
+                if width > 0.0 {
+                    out.push(Op::Border {
+                        rect: vis,
+                        color,
+                        width,
+                        opacity: d.style.look.opacity,
+                        radius: d.style.look.radius(&r),
+                    });
+                }
             }
             if ui.focus() == Some(p) {
                 out.push(Op::Focus { rect: vis });
@@ -849,5 +885,75 @@ mod tests {
             a.app.tasks.len() > 30 && a.app.tasks.iter().any(|t| t.2),
             "the run did click"
         );
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use ui_core::{Look, Rect};
+
+    fn ui_with(style: Style) -> Ui {
+        let root = Desc::new(0, Style::default()).with(vec![Desc::new(1, style)]);
+        Ui::new(root, (200.0, 120.0)).unwrap()
+    }
+
+    #[test]
+    fn explicit_colours_and_borders_reach_the_painter() {
+        let style = Style {
+            width: Len::Fixed(100.0),
+            height: Len::Fixed(40.0),
+            look: Look {
+                background: Some(0x1020_3080),
+                text_color: Some(0xff00_00ff),
+                border: Some((0x00ff_00ff, 2.0)),
+                radius: 6.0,
+                opacity: 0.5,
+            },
+            ..Style::default()
+        };
+        let ui = ui_with(style);
+        let ops = paint(&ui);
+        assert_eq!(
+            ops.iter()
+                .filter(|o| matches!(o, Op::Fill { background: Some(0x1020_3080), opacity, radius, .. } if *opacity == 0.5 && *radius == 6.0))
+                .count(),
+            1
+        );
+        assert_eq!(
+            ops.iter()
+                .filter(|o| matches!(o, Op::Border { color: 0x00ff_00ff, width: 2.0, .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_zero_width_border_paints_nothing() {
+        let ui = ui_with(Style {
+            width: Len::Fixed(20.0),
+            height: Len::Fixed(20.0),
+            look: Look {
+                border: None,
+                ..Look::default()
+            },
+            ..Style::default()
+        });
+        assert!(!paint(&ui).iter().any(|o| matches!(o, Op::Border { .. })));
+    }
+
+    #[test]
+    fn radius_is_clamped_to_the_painted_box() {
+        let look = Look {
+            radius: 100.0,
+            ..Look::default()
+        };
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 30.0,
+            h: 10.0,
+        };
+        assert_eq!(look.radius(&rect), 5.0);
     }
 }
