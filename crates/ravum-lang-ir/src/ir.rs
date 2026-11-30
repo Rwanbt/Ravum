@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.16";
+pub const IR_VERSION: &str = "ravum-ir-1.17";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -523,6 +523,30 @@ pub enum Inst {
     },
 }
 
+impl Term {
+    /// The exact message of a located trap (STD-8). Every backend prints this
+    /// same text; none derives it from its own toolchain locations.
+    pub fn located_message(kind: TrapLocKind, file: &str, line: u32, col: u32) -> String {
+        match kind {
+            TrapLocKind::Assert => format!("assertion failed: {file}:{line}:{col}"),
+        }
+    }
+
+    /// Message of this terminator when it stops the program, if any.
+    pub fn stop_message(&self) -> Option<String> {
+        match self {
+            Term::Trap(m) => Some(m.clone()),
+            Term::TrapLocated {
+                kind,
+                file,
+                line,
+                col,
+            } => Some(Term::located_message(*kind, file, *line, *col)),
+            _ => None,
+        }
+    }
+}
+
 impl Inst {
     /// Whether this instruction prints or touches the run heap (allocation
     /// or heap object access). Real-time modules refuse every such
@@ -581,6 +605,13 @@ pub struct StateInfo {
     pub has_heap_handles: bool,
 }
 
+/// IR v1.17: the fixed kinds of located traps (STD-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrapLocKind {
+    /// STD-8.1: `assertion failed: file:line:col`.
+    Assert,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Term {
     Jump(BlockId),
@@ -592,6 +623,17 @@ pub enum Term {
     Return(Option<Local>),
     /// Controlled stop with a message (`panic` or a language trap).
     Trap(String),
+    /// IR v1.17 (UI-D29/STD-8.1): a stop whose message is built from a fixed
+    /// `kind` and a Ravum source location, so the publication, the
+    /// interpreter and the JIT print the identical text without a per-site
+    /// string table: `assertion_failed: <file>:<line>:<col>`.
+    TrapLocated {
+        kind: TrapLocKind,
+        /// Path of the source file (`<unknown>` when the span is dummy).
+        file: String,
+        line: u32,
+        col: u32,
+    },
     /// IR v1.5: out-of-bounds stop of a fixed array (EXPR-7.6), with the
     /// spec message `index out of bounds: the len is {len} but the index is
     /// {index}` built from two `u64` locals at stop time. It prints nothing
@@ -1126,6 +1168,7 @@ impl Module {
                             return Err(format!("{}: mistyped return", f.name));
                         }
                     }
+                    Term::TrapLocated { .. } => {}
                     Term::TrapBounds { len, index } => {
                         for x in [*len, *index] {
                             l(x)?;

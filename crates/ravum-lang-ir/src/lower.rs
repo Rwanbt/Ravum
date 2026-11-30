@@ -1372,6 +1372,17 @@ impl<'a> FnLower<'a> {
         }
     }
 
+    /// Ravum coordinates `(file, line, column)` of a source span (STD-8.1).
+    fn source_point(&self, span: Span) -> (String, u32, u32) {
+        match self.checked.files.get(span.file as usize) {
+            Some(f) => {
+                let (line, col) = f.line_col_of(span.start);
+                (f.path.clone(), line, col)
+            }
+            None => ("<unknown>".to_string(), 0, 0),
+        }
+    }
+
     fn terminate(&mut self, t: Term) {
         self.set_term(t);
         self.cur = self.new_block();
@@ -5580,6 +5591,34 @@ impl<'a> FnLower<'a> {
                 self.store_back()?;
                 Ok(dst)
             }
+            // IR v1.17 (UI-D29): `assert(cond)` stops with the located trap
+            // the spec names (STD-8.1), carrying the coordinates of the call
+            // itself so every engine prints the same file:line:col.
+            Some(CallTarget::BuiltinFn { path })
+                if path == "std::panic::assert" || path == "panic::assert" || path == "assert" =>
+            {
+                let [cond] = args else {
+                    return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                };
+                let (file, line, col) = self.source_point(e.span);
+                let ok = self.expr(cond)?;
+                let bad = self.new_block();
+                let good = self.new_block();
+                self.set_term(Term::Branch {
+                    cond: ok,
+                    then_to: good,
+                    else_to: bad,
+                });
+                self.switch_to(bad);
+                self.terminate(Term::TrapLocated {
+                    kind: crate::ir::TrapLocKind::Assert,
+                    file,
+                    line,
+                    col,
+                });
+                self.switch_to(good);
+                Ok(self.unit())
+            }
             Some(CallTarget::BuiltinFn { path }) if path.ends_with("panic") => match args {
                 [Expr {
                     kind: ExprKind::Str(msg),
@@ -6172,7 +6211,11 @@ fn prune_unreachable(mut blocks: Vec<Block>) -> Vec<Block> {
                 stack.push(*then_to as usize);
                 stack.push(*else_to as usize);
             }
-            Term::Return(_) | Term::Trap(_) | Term::TrapBounds { .. } | Term::Unreachable => {}
+            Term::Return(_)
+            | Term::Trap(_)
+            | Term::TrapLocated { .. }
+            | Term::TrapBounds { .. }
+            | Term::Unreachable => {}
         }
     }
     for (b, reached) in blocks.iter_mut().zip(seen) {

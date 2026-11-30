@@ -127,6 +127,10 @@ impl<'a> Emitter<'a> {
                 Ok(format!("crate::rv_panic({})", self.str_arg(first, indent)?))
             }
             FreeBuiltin::Assert => {
+                // IR v1.17 (UI-D29): `assert` is lowered to a located trap in
+                // the IR backends, so the publication prints the same point.
+                // A source that reaches `rustc` first (the reference path)
+                // keeps the prelude helper, which now prints the same text.
                 self.expect_arity(path, args, 1)?;
                 Ok(format!(
                     "crate::rv_assert({}, {}, {}, {})",
