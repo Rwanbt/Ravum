@@ -197,6 +197,18 @@ struct SkinWatch {
 
 const SKIN_POLL: Duration = Duration::from_millis(250);
 
+/// Couleur brute `0xRRGGBBAA` (registre v2) vers une couleur Vello, opacité
+/// de la boîte appliquée au canal alpha.
+fn rgba(value: u32, opacity: f32) -> Color {
+    let alpha = ((value & 0xff) as f32 * opacity.clamp(0.0, 1.0)).round() as u8;
+    Color::from_rgba8(
+        (value >> 24) as u8,
+        ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8,
+        alpha,
+    )
+}
+
 fn shade(level: usize) -> Color {
     let v = 28 + 8 * (level.min(4) as u8);
     Color::from_rgb8(v, v + 3, v + 8)
@@ -223,13 +235,44 @@ impl App {
         };
         for op in &ops {
             match op {
-                Op::Fill { rect, level } => sc.fill(
-                    Fill::NonZero,
-                    Affine::IDENTITY,
-                    shade(*level),
-                    None,
-                    &RoundedRect::from_rect(px(rect), 4.0 * s),
-                ),
+                Op::Fill {
+                    rect,
+                    level,
+                    background,
+                    opacity,
+                    radius,
+                } => {
+                    let color = background.map_or_else(
+                        || shade(*level),
+                        |background| rgba(background, *opacity),
+                    );
+                    sc.fill(
+                        Fill::NonZero,
+                        Affine::IDENTITY,
+                        color,
+                        None,
+                        &RoundedRect::from_rect(px(rect), *radius as f64 * s),
+                    )
+                }
+                Op::Border {
+                    rect,
+                    color,
+                    width,
+                    opacity,
+                    radius,
+                } => {
+                    let color = rgba(*color, *opacity);
+                    sc.stroke(
+                        &Stroke::new(*width as f64 * s),
+                        Affine::IDENTITY,
+                        color,
+                        None,
+                        &RoundedRect::from_rect(
+                            px(rect).inset(*width as f64 * s / 2.0),
+                            *radius as f64 * s,
+                        ),
+                    )
+                }
                 Op::Focus { rect } => sc.stroke(
                     &Stroke::new(2.0 * s),
                     Affine::IDENTITY,
@@ -237,7 +280,13 @@ impl App {
                     None,
                     &RoundedRect::from_rect(px(rect).inset(-s), 4.0 * s),
                 ),
-                Op::Text { at, clip, text } => {
+                Op::Text {
+                    at,
+                    clip,
+                    text,
+                    color,
+                    opacity,
+                } => {
                     let (x, y) = (at.0 as f64 * s, at.1 as f64 * s);
                     let clip = px(clip);
                     let l = engine.layout(text, s as f32);
@@ -249,7 +298,10 @@ impl App {
                                 sc.draw_glyphs(r.font())
                                     .font_size(r.font_size())
                                     .transform(Affine::translate((x, y)))
-                                    .brush(Color::from_rgb8(230, 230, 230))
+                                    .brush(match color {
+                                        Some(c) => rgba(*c, *opacity),
+                                        None => rgba(0xE6E6_E6FF, *opacity),
+                                    })
                                     .draw(
                                         Fill::NonZero,
                                         run.positioned_glyphs().map(|g| vello::Glyph {

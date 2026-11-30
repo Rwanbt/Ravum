@@ -140,6 +140,38 @@ Aucun chiffre de latence n'est revendiqué ici : la première baseline de cet
 étage est publiée dans `docs/reports/UI-BASELINE-2026-11-29.md`, et les seuils
 de `docs/ui/PLAN.md` §7 se fixent à partir d'elle, avant les campagnes.
 
+## Apparence v2 peinte (branche `ui-core-appearance`)
+
+Le registre v2 (#264) transportait bordure, arrondi, couleurs, opacité et
+ombres, mais `ui-core` les validait sans les peindre. Ce lot les fait exister
+dans l'image, sans toucher au placement :
+
+- `ui_core::Style` gagne `look: Look` (fond, couleur de texte, bordure et sa
+  largeur, arrondi, opacité). `Look::default()` garde l'apparence historique,
+  donc aucune vue existante ne change.
+- L'adaptateur remplit `look` depuis `style.prop` 6 (couleur de bordure),
+  7 (fond), 8 (couleur de texte), 9 (largeur de bordure), 10 (arrondi),
+  11 (opacité). Une largeur nulle retire la bordure au lieu de peindre un trait.
+- `ui_shell::paint` émet `Op::Border` et transporte `background`, `opacity` et
+  `radius` dans `Op::Fill`/`Op::Text` ; `radius` est borné à la moitié du plus
+  petit côté de la boîte peinte.
+- Le rendu Vello convertit la couleur brute `0xRRGGBBAA` en couleur à canal
+  alpha multiplié par l'opacité de la boîte.
+- La démo JIT publique utilise désormais une bordure, un arrondi et un fond.
+
+Preuves : `ui-core` 57 tests (`registry_v2_appearance_reaches_the_painted_tree`,
+`appearance_never_changes_geometry` : même rectangle et même hit qu'une vue
+sans apparence), `ui-shell` 19 tests
+(`explicit_colours_and_borders_reach_the_painter`,
+`a_zero_width_border_paints_nothing`, `radius_is_clamped_to_the_painted_box`) ;
+`UI_SHELL_EXIT_FRAMES=1 ui-shell --jit` et `ui-shell` : code de sortie 0.
+
+Limites : ombres (`style.prop` 12/13), `z_index`, alignements, options de
+texte (`text_align`, `ellipsis`, `text_wrap`), transformations 2D
+(`scale`/`rotate`/`translate`) et forme du curseur sont **validés mais pas
+encore peints** ; les jetons et thèmes restent en U5 ; la mesure de la
+baseline UI-D9 doit être refaite après ce lot (elle ne couvre pas la peinture).
+
 ## Limites et décisions humaines
 
 - Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni

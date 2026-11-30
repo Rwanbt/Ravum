@@ -169,16 +169,37 @@ impl EventToDesc {
                             style.focusable = enabled;
                         }
                     }
-                    9 | 10 | 12 | 13 => {
-                        // Registre v2 : border_width, radius, shadow_width,
-                        // shadow_blur — finis et positifs.
+                    9 => {
+                        // Registre v2 : border_width, finis et positif ; la
+                        // couleur vient de `emit_style_u32(.., 6, ..)`.
                         if !value.is_finite() || !(0.0..=MAX_UI_EXTENT).contains(&value) {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
                         }
+                        let color = style.look.border.map_or(0, |(c, _)| c);
+                        style.look.border = (value > 0.0).then_some((color, value));
                     }
-                    11 | 21 => {
-                        // Registre v2 : opacity, cursor_tint dans [0, 1].
+                    10 => {
+                        if !value.is_finite() || !(0.0..=MAX_UI_EXTENT).contains(&value) {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                        style.look.radius = value;
+                    }
+                    11 => {
+                        // Registre v2 : opacité dans [0, 1].
                         if !(0.0..=1.0).contains(&value) {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                        style.look.opacity = value;
+                    }
+                    12 | 13 | 21 => {
+                        // Registre v2 : shadow_width, shadow_blur (finis et
+                        // positifs) et cursor_tint — validés, pas encore peints.
+                        let ok = if prop == 21 {
+                            (0.0..=1.0).contains(&value)
+                        } else {
+                            value.is_finite() && (0.0..=MAX_UI_EXTENT).contains(&value)
+                        };
+                        if !ok {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
                         }
                     }
@@ -201,10 +222,16 @@ impl EventToDesc {
             }
             UiEvent::StyleU32 { key, prop, value } => {
                 // Registre v2 : une couleur RGBA et rien d'autre.
-                if !(6..=8).contains(&prop) {
-                    return Err(EventError::UnknownStyleProperty { key, value: prop });
+                let look = &mut self.current_mut(key)?.desc.style.look;
+                match prop {
+                    6 => {
+                        let width = look.border.map_or(0.0, |(_, w)| w);
+                        look.border = Some((value, width));
+                    }
+                    7 => look.background = Some(value),
+                    8 => look.text_color = Some(value),
+                    value => return Err(EventError::UnknownStyleProperty { key, value }),
                 }
-                let _ = value;
                 Ok(())
             }
             UiEvent::Style3 { key, prop, bits } => {

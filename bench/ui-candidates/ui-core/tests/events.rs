@@ -1,6 +1,6 @@
 use ravum_lang_ir::{UiError, UiEvent, UiQueue};
 use ui_core::events::{EventError, EventToDesc};
-use ui_core::{Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT};
+use ui_core::{Desc, Dir, Len, Look, Rect, Style, Ui, MAX_UI_DEPTH, MAX_UI_EXTENT};
 
 fn begin(key: u64) -> UiEvent {
     UiEvent::Begin { key }
@@ -89,6 +89,7 @@ fn golden_nested_tree_from_the_real_queue() {
             scroll: true,
             focusable: true,
             offset: (-2.0, 3.0),
+            look: Default::default(),
         },
     )
     .with(vec![
@@ -103,6 +104,7 @@ fn golden_nested_tree_from_the_real_queue() {
                 scroll: false,
                 focusable: false,
                 offset: (0.0, -1.0),
+                look: Default::default(),
             },
         )
         .with(vec![Desc {
@@ -159,6 +161,7 @@ fn registry_v1_maps_every_style_property_and_length_kind() {
                 scroll: true,
                 focusable: false,
                 offset: (-5.0, 6.0),
+                look: Default::default(),
             },
         )
     );
@@ -436,4 +439,71 @@ fn registry_v2_events_are_validated_defensively() {
     // Cursors: a closed set.
     assert!(EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind: 2 }, end(1)]).is_ok());
     assert!(EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind: 16 }, end(1)]).is_err());
+}
+
+#[test]
+fn registry_v2_appearance_reaches_the_painted_tree() {
+    let desc = EventToDesc::from_events([
+        begin(1),
+        style(1, 11, 0.5),
+        style(1, 10, 6.0),
+        UiEvent::StyleU32 {
+            key: 1,
+            prop: 7,
+            value: 0x1020_3080,
+        },
+        UiEvent::StyleU32 {
+            key: 1,
+            prop: 6,
+            value: 0xff00_00ff,
+        },
+        style(1, 9, 2.0),
+        text(1, "x"),
+        end(1),
+    ])
+    .unwrap();
+    let look = &desc.style.look;
+    assert_eq!(look.background, Some(0x1020_3080));
+    assert_eq!(look.border, Some((0xff00_00ff, 2.0)));
+    assert_eq!(look.opacity, 0.5);
+    assert_eq!(look.radius, 6.0);
+    // A zero width removes the border instead of painting a hairline.
+    let empty = EventToDesc::from_events([begin(1), style(1, 9, 0.0), end(1)]).unwrap();
+    assert_eq!(empty.style.look.border, None);
+}
+
+#[test]
+fn appearance_never_changes_geometry() {
+    let plain = EventToDesc::from_events([begin(1), style(1, 0, 8.0), end(1)]).unwrap();
+    let dressed = EventToDesc::from_events([
+        begin(1),
+        style(1, 0, 8.0),
+        style(1, 11, 0.25),
+        style(1, 10, 40.0),
+        UiEvent::StyleU32 {
+            key: 1,
+            prop: 7,
+            value: 0xffff_ffff,
+        },
+        end(1),
+    ])
+    .unwrap();
+    let mut a = Ui::new(Desc::new(0, Style::default()).with(vec![plain]), (200.0, 200.0)).unwrap();
+    let mut b = Ui::new(Desc::new(0, Style::default()).with(vec![dressed]), (200.0, 200.0)).unwrap();
+    assert_eq!(a.rect(&[1]), b.rect(&[1]));
+    a.dispatch(&ui_core::Event::Click { x: 10.0, y: 10.0 });
+    b.dispatch(&ui_core::Event::Click { x: 10.0, y: 10.0 });
+    assert_eq!(a.hit(10.0, 10.0), b.hit(10.0, 10.0));
+    // Radius is clamped to the painted box, never beyond half its small side.
+    let look = Look {
+        radius: 500.0,
+        ..Look::default()
+    };
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 40.0,
+        h: 16.0,
+    };
+    assert_eq!(look.radius(&rect), 8.0);
 }
