@@ -207,6 +207,33 @@ appliqués** ; les transformations et `z_index` changeraient le placement ou
 l'ordre de peinture, donc le hit-testing : ils attendent une décision
 `UI-Dxx`. Le flou d'ombre est approché par un décalage net.
 
+## Verify et la charte pour les couleurs v2 (branche `ui-design-contract`)
+
+`docs/ui/PLAN.md` §4 : « chaque capacité graphique arrive avec ses règles
+Verify ». Le registre v2 a introduit des couleurs brutes ; l'audit de charte
+(`design.off-charter`) ne regardait que les dimensions.
+
+- `Tokens::allowed_colors` rassemble les couleurs de tous les thèmes au format
+  brut `0xRRGGBBAA` (`tokens::rgba_word`) ; `audit` vérifie désormais aussi
+  `background`, `text_color`, `border_color` et `border_width`, `radius`.
+- Un nœud **sans** couleur peinte ne déclenche rien : l'audit ne pénalise pas
+  l'absence, seulement une valeur hors charte.
+- Le message d'un diagnostic de couleur affiche `#rrggbbaa` au lieu d'un `f32`
+  réinterprété depuis les bits.
+- L'empreinte figée du ruleset (`RULESET_LOCK`) est **inchangée** : aucune règle
+  n'est ajoutée, modifiée, retirée ni repondérée, seul le périmètre audité
+  s'étend.
+
+Preuves : `ui-core` 59 tests, dont
+`chart_colours_are_audited_with_the_same_determinism` (couleurs de tous les
+thèmes admises, couleur hors charte et rayon hors échelle signalés,
+déterminisme vérifié) et `a_charter_without_colours_accepts_unpainted_nodes_only` ;
+Clippy et rustfmt du banc verts.
+
+Limites : les jetons **nommés** (une vue qui cite `color.primary` plutôt que ses
+octets) et les variantes/couleurs dérivées restent en U5, non décidés ; l'audit
+compare donc des octets à des octets.
+
 ## Limites et décisions humaines
 
 - Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni
