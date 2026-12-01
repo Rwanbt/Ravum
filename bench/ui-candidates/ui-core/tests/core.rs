@@ -954,3 +954,60 @@ fn the_cursor_follows_the_hovered_node_and_never_moves_anything() {
     .unwrap();
     assert_eq!(bare.cursor_at(5.0, 5.0), None);
 }
+
+#[test]
+fn a_hidden_node_never_proposes_its_cursor() {
+    // UI-D33 × `style.prop` 15 : un nœud masqué ne reçoit aucun clic, donc son
+    // curseur ne doit pas non plus apparaître au survol. C'est le genre de
+    // combinaison que deux lots séparés peuvent laisser incohérente.
+    let hidden = Desc::new(
+        1,
+        Style {
+            width: Len::Fixed(50.0),
+            height: Len::Fixed(50.0),
+            cursor: Some(Cursor::Pointer),
+            look: Look {
+                visible: false,
+                ..Look::default()
+            },
+            ..Style::default()
+        },
+    );
+    let root = Desc::new(0, Style::default()).with(vec![hidden]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    assert_eq!(
+        ui.hit(10.0, 10.0),
+        Some(vec![0]),
+        "the click lands on the root"
+    );
+    assert_eq!(
+        ui.cursor_at(10.0, 10.0),
+        None,
+        "no pointer shape from a hidden node"
+    );
+}
+
+#[test]
+fn z_index_never_moves_anything() {
+    // L'ordre de peinture ne doit pas influencer la disposition : deux frères
+    // de même taille restent à leurs places, quel que soit leur z_index.
+    let boxed = |key: u64, z: i32| {
+        Desc::new(
+            key,
+            Style {
+                width: Len::Fixed(30.0),
+                height: Len::Fixed(10.0),
+                z_index: z,
+                ..Style::default()
+            },
+        )
+    };
+    let root = Desc::new(0, Style::default()).with(vec![boxed(1, 9), boxed(2, -9)]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    assert_eq!(ui.rect(&[0, 1]).unwrap().y, 0.0);
+    assert_eq!(
+        ui.rect(&[0, 2]).unwrap().y,
+        10.0,
+        "declaration order in the layout"
+    );
+}
