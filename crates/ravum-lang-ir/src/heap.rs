@@ -425,6 +425,14 @@ impl Heap {
                 let trimmed = self.str(a)?.trim().to_string();
                 self.text(&trimmed)?
             }
+            StrToLower => {
+                let lowered = self.str(a)?.to_lowercase();
+                self.text(&lowered)?
+            }
+            StrToUpper => {
+                let upper = self.str(a)?.to_uppercase();
+                self.text(&upper)?
+            }
             StrJoin => {
                 let sep = self.str(b)?.to_string();
                 let mut out = String::new();

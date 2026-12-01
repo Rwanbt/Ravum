@@ -104,13 +104,33 @@ fn a_real_time_entry_that_prints_is_refused() {
 
 #[test]
 fn string_methods_outside_the_ir_are_unsupported() {
-    // IR v1.3 prints any heap string; `to_uppercase` is still not lowered.
-    let src = "use std::io;\nfn check() -> i64 effects(io, alloc) {\n    let n: i64 = 3;\n    let s = n.to_string();\n    io::println(&s.to_uppercase());\n    return 0;\n}\n";
-    match compile_source(src) {
-        Err(ravum_lang_ir::CompileError::Lower(ravum_lang_ir::lower::LowerError::Unsupported(
-            _,
-        ))) => {}
-        other => panic!("expected Unsupported, got {other:?}"),
+    // IR v1.18: `to_uppercase` / `to_lowercase` are lowered (STD-9.6), so this
+    // entry now pins the *closed* text API instead: the methods STD-9.11 says
+    // do not exist are refused by the checker, and the case mappings compile.
+    let lowered = "use std::io;\nfn check() -> i64 effects(io, alloc) {\n    let n: i64 = 3;\n    let s = n.to_string();\n    io::println(&s.to_uppercase());\n    io::println(&s.to_lowercase());\n    return 0;\n}\n";
+    assert!(
+        compile_source(lowered).is_ok(),
+        "STD-9.6 case mappings must lower"
+    );
+    for (method, call) in [
+        ("repeat", "s.repeat(2)"),
+        ("rfind", "s.rfind(\"a\")"),
+        ("char_at", "s.char_at(0)"),
+        ("insert", "s.insert(0, 'a')"),
+        ("remove", "s.remove(0)"),
+        ("clear", "s.clear()"),
+        ("as_bytes", "s.as_bytes()"),
+    ] {
+        let src = format!(
+            "use std::io;\nfn check() -> i64 effects(io, alloc) {{\n    let mut s = String::from(\"ab\");\n    let _v = {call};\n    return 0;\n}}\n"
+        );
+        match compile_source(&src) {
+            Err(ravum_lang_ir::CompileError::Rejected(codes)) => assert!(
+                !codes.is_empty(),
+                "{method}: refused without a diagnostic code"
+            ),
+            other => panic!("{method}: expected a checker refusal, got {other:?}"),
+        }
     }
 }
 
