@@ -425,6 +425,10 @@ impl Heap {
                 let trimmed = self.str(a)?.trim().to_string();
                 self.text(&trimmed)?
             }
+            VecClear => {
+                self.vec_mut(a)?.clear();
+                0
+            }
             StrToLower => {
                 let lowered = self.str(a)?.to_lowercase();
                 self.text(&lowered)?
