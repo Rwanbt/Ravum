@@ -5133,6 +5133,7 @@ impl<'a> FnLower<'a> {
                     | "String::push"
                     | "char::to_string"
                     | "Vec::len"
+                    | "Vec::clear"
                     | "Vec::is_empty"
                     | "Vec::clone"
                     | "Vec::pop"
@@ -5193,6 +5194,11 @@ impl<'a> FnLower<'a> {
             }
 
             ("Vec::len", []) => len(self, HeapOp::VecLen),
+            // STD-10.3: drop every element in place; no allocation.
+            ("Vec::clear", []) => {
+                self.heap(None, HeapOp::VecClear, Some(h), None);
+                self.unit()
+            }
             ("String::is_empty" | "str::is_empty" | "Vec::is_empty", []) => {
                 let op = if path == "Vec::is_empty" {
                     HeapOp::VecLen
