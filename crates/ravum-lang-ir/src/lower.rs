@@ -77,6 +77,8 @@ const TEXT_METHODS: &[&str] = &[
     "str::replace",
     "String::contains",
     "str::contains",
+    "String::lines",
+    "str::lines",
 ];
 
 fn unsupported<T>(what: impl Into<String>) -> R<T> {
@@ -4817,6 +4819,152 @@ impl<'a> FnLower<'a> {
                 let present = self.cmp(BinOp::Ne, Ty::Usize, i, none);
                 let t = self.type_of(e)?;
                 self.option_of(&t, present, i)?
+            }
+            // STD-9.8 family: `lines` splits on `\n`, drops a trailing
+            // `\r` from each line, and drops a final empty line (Rust's
+            // `str::lines`). Built from existing text ops and a vector walk,
+            // so no new instruction and no IR version change.
+            ("lines", []) => {
+                // Rust `str::lines`: split on `\n`; each element that was
+                // followed by a newline loses one trailing `\r`; the final
+                // empty element (text ending in `\n`, or empty text) is
+                // dropped. Built from existing text ops and a vector walk, so
+                // no new instruction and no IR version change.
+                let nl = self.new_local(Ty::Obj);
+                self.emit(Inst::HeapText {
+                    dst: nl,
+                    text: "\n".to_string(),
+                });
+                let cr = self.new_local(Ty::Obj);
+                self.emit(Inst::HeapText {
+                    dst: cr,
+                    text: "\r".to_string(),
+                });
+                let ended = self.new_local(Ty::Bool);
+                self.heap(Some(ended), HeapOp::StrEndsWith, Some(h), Some(nl));
+                let out = self.new_local(Ty::Obj);
+                self.heap(Some(out), HeapOp::StrSplit, Some(h), Some(nl));
+                let total = self.new_local(Ty::U64);
+                self.heap(Some(total), HeapOp::VecLen, Some(out), None);
+                let one = self.u64_const(1);
+                let zero = self.u64_const(0);
+                let last = self.new_local(Ty::U64);
+                self.emit(Inst::Bin {
+                    dst: last,
+                    op: BinOp::Sub,
+                    ty: Ty::U64,
+                    lhs: total,
+                    rhs: one,
+                });
+                let (i, head, exit) = self.loop_open(out);
+                let elem = self.new_local(Ty::Obj);
+                self.heap(Some(elem), HeapOp::VecGet, Some(out), Some(i));
+                let is_last = self.new_local(Ty::Bool);
+                self.emit(Inst::Bin {
+                    dst: is_last,
+                    op: BinOp::Eq,
+                    ty: Ty::U64,
+                    lhs: i,
+                    rhs: last,
+                });
+                let (at_last, strip, next) = (self.new_block(), self.new_block(), self.new_block());
+                self.set_term(Term::Branch {
+                    cond: is_last,
+                    then_to: at_last,
+                    else_to: strip,
+                });
+                // The final element had no newline after it: a `\r` there is
+                // part of the line, not a line ending.
+                self.switch_to(at_last);
+                self.set_term(Term::Branch {
+                    cond: ended,
+                    then_to: strip,
+                    else_to: next,
+                });
+                self.switch_to(strip);
+                let ends = self.new_local(Ty::Bool);
+                self.heap(Some(ends), HeapOp::StrEndsWith, Some(elem), Some(cr));
+                let (cut, done) = (self.new_block(), self.new_block());
+                self.set_term(Term::Branch {
+                    cond: ends,
+                    then_to: cut,
+                    else_to: done,
+                });
+                self.switch_to(cut);
+                let n = self.new_local(Ty::U64);
+                self.heap(Some(n), HeapOp::StrLen, Some(elem), None);
+                let cut_len = self.new_local(Ty::U64);
+                self.emit(Inst::Bin {
+                    dst: cut_len,
+                    op: BinOp::Sub,
+                    ty: Ty::U64,
+                    lhs: n,
+                    rhs: one,
+                });
+                self.heap(None, HeapOp::StrTruncate, Some(elem), Some(cut_len));
+                self.set_term(Term::Jump(done));
+                self.switch_to(done);
+                self.set_term(Term::Jump(next));
+                self.switch_to(next);
+                self.loop_close(i, head, exit);
+                // An empty text has no line, and a text ending in `\n` does
+                // not gain a last empty one.
+                let len = self.new_local(Ty::U64);
+                self.heap(Some(len), HeapOp::VecLen, Some(out), None);
+                let nonempty = self.new_local(Ty::Bool);
+                self.emit(Inst::Bin {
+                    dst: nonempty,
+                    op: BinOp::Gt,
+                    ty: Ty::U64,
+                    lhs: len,
+                    rhs: zero,
+                });
+                let (check, join) = (self.new_block(), self.new_block());
+                self.set_term(Term::Branch {
+                    cond: nonempty,
+                    then_to: check,
+                    else_to: join,
+                });
+                self.switch_to(check);
+                let last_i = self.new_local(Ty::U64);
+                self.emit(Inst::Bin {
+                    dst: last_i,
+                    op: BinOp::Sub,
+                    ty: Ty::U64,
+                    lhs: len,
+                    rhs: one,
+                });
+                let tail = self.new_local(Ty::Obj);
+                self.heap(Some(tail), HeapOp::VecGet, Some(out), Some(last_i));
+                let taken = self.new_local(Ty::U64);
+                self.heap(Some(taken), HeapOp::StrLen, Some(tail), None);
+                let empty = self.new_local(Ty::Bool);
+                self.emit(Inst::Bin {
+                    dst: empty,
+                    op: BinOp::Eq,
+                    ty: Ty::U64,
+                    lhs: taken,
+                    rhs: zero,
+                });
+                let (pop, joined) = (self.new_block(), self.new_block());
+                self.set_term(Term::Branch {
+                    cond: empty,
+                    then_to: pop,
+                    else_to: joined,
+                });
+                self.switch_to(pop);
+                let present = self.new_local(Ty::Bool);
+                let value = self.new_local(Ty::Obj);
+                self.emit(Inst::VecPop {
+                    present,
+                    value,
+                    h: out,
+                });
+                self.set_term(Term::Jump(joined));
+                self.switch_to(joined);
+                self.set_term(Term::Jump(join));
+                self.switch_to(join);
+                out
             }
             // STD-9.8 family: `contains` is `find` with a present/absent
             // answer, so it reuses the existing search opcode (no new
