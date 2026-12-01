@@ -98,7 +98,10 @@ fn walk(ui: &Ui, d: &Desc, p: &mut Path, clip: Rect, level: usize, out: &mut Vec
         p.pop();
         return;
     }
-    if let Some(r) = ui.rect(p) {
+    // UI-D33 : la peinture dessine le rectangle **transformé** (`Ui::visual`),
+    // exactement celui que le test de frappe utilise ; les deux ne peuvent
+    // donc pas diverger.
+    if let Some(r) = ui.visual(p) {
         if let Some(vis) = intersect(r, clip) {
             match &d.text {
                 Some(t) => {

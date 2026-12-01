@@ -186,7 +186,9 @@ impl<S> Session<S> {
             // Même mesure du texte que la vue active : sinon Verify jugerait
             // le candidat sur d'autres métriques que celles affichées.
             if !probe.set_measure(self.ui.measure()) {
-                return Err(ReloadError::Patch(PatchError::InvalidSize { path: Vec::new() }));
+                return Err(ReloadError::Patch(PatchError::InvalidSize {
+                    path: Vec::new(),
+                }));
             }
             probe.copy_states_from(&self.ui);
             let ctx = crate::verify::Context {
