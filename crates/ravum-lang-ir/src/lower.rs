@@ -79,6 +79,10 @@ const TEXT_METHODS: &[&str] = &[
     "str::contains",
     "String::lines",
     "str::lines",
+    "String::to_lowercase",
+    "str::to_lowercase",
+    "String::to_uppercase",
+    "str::to_uppercase",
 ];
 
 fn unsupported<T>(what: impl Into<String>) -> R<T> {
@@ -5168,6 +5172,18 @@ impl<'a> FnLower<'a> {
             ("String::trim" | "str::trim", []) => {
                 let dst = self.new_local(Ty::Obj);
                 self.heap(Some(dst), HeapOp::StrTrim, Some(h), None);
+                dst
+            }
+            // STD-9.6: the simple Unicode case mappings, a fresh owned copy
+            // (STD-9.1); the receiver is unchanged.
+            ("String::to_lowercase" | "str::to_lowercase", []) => {
+                let dst = self.new_local(Ty::Obj);
+                self.heap(Some(dst), HeapOp::StrToLower, Some(h), None);
+                dst
+            }
+            ("String::to_uppercase" | "str::to_uppercase", []) => {
+                let dst = self.new_local(Ty::Obj);
+                self.heap(Some(dst), HeapOp::StrToUpper, Some(h), None);
                 dst
             }
             ("String::push", [a]) => {

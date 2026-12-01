@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.17";
+pub const IR_VERSION: &str = "ravum-ir-1.18";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -273,11 +273,17 @@ pub enum HeapOp {
     /// IR v1.13: a new string with leading/trailing Unicode whitespace
     /// removed from `a`; the receiver is unchanged.
     StrTrim,
+    /// IR v1.18 (STD-9.6): a new string with the simple Unicode lowercase
+    /// mapping of `a`; the receiver is unchanged.
+    StrToLower,
+    /// IR v1.18 (STD-9.6): a new string with the simple Unicode uppercase
+    /// mapping of `a`; the receiver is unchanged.
+    StrToUpper,
 }
 
 impl HeapOp {
     /// Every operation, in declaration order (`op as u32` is its index).
-    pub const ALL: [HeapOp; 31] = [
+    pub const ALL: [HeapOp; 33] = [
         HeapOp::StrNew,
         HeapOp::StrClone,
         HeapOp::StrPush,
@@ -309,6 +315,8 @@ impl HeapOp {
         HeapOp::StrPushChar,
         HeapOp::StrOfChar,
         HeapOp::StrTrim,
+        HeapOp::StrToLower,
+        HeapOp::StrToUpper,
     ];
 }
 
@@ -1249,7 +1257,7 @@ mod heap_op_tests {
         for (i, op) in HeapOp::ALL.iter().enumerate() {
             assert_eq!(*op as usize, i, "{op:?}");
         }
-        assert_eq!(HeapOp::StrTrim as usize + 1, HeapOp::ALL.len());
+        assert_eq!(HeapOp::StrToUpper as usize + 1, HeapOp::ALL.len());
         assert!(HeapOp::ALL.len() < 64);
     }
 }
