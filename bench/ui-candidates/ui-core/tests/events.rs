@@ -90,6 +90,7 @@ fn golden_nested_tree_from_the_real_queue() {
             focusable: true,
             offset: (-2.0, 3.0),
             z_index: 0,
+            cursor: None,
             translate: (0.0, 0.0),
             scale: (1.0, 1.0),
             look: Default::default(),
@@ -108,6 +109,7 @@ fn golden_nested_tree_from_the_real_queue() {
                 focusable: false,
                 offset: (0.0, -1.0),
                 z_index: 0,
+                cursor: None,
                 translate: (0.0, 0.0),
                 scale: (1.0, 1.0),
                 look: Default::default(),
@@ -168,6 +170,7 @@ fn registry_v1_maps_every_style_property_and_length_kind() {
                 focusable: false,
                 offset: (-5.0, 6.0),
                 z_index: 0,
+                cursor: None,
                 translate: (0.0, 0.0),
                 scale: (1.0, 1.0),
                 look: Default::default(),
@@ -610,4 +613,17 @@ fn z_index_must_be_an_integer() {
     let layered = EventToDesc::from_events([begin(1), style(-3.0), end(1)]).unwrap();
     assert_eq!(layered.style.z_index, -3);
     assert!(EventToDesc::from_events([begin(1), style(1.5), end(1)]).is_err());
+}
+
+#[test]
+fn every_registered_cursor_kind_reaches_the_style() {
+    let with = |kind: u32| {
+        EventToDesc::from_events([begin(1), UiEvent::Cursor { key: 1, kind }, end(1)])
+            .map(|d| d.style.cursor)
+    };
+    assert_eq!(with(0).unwrap(), Some(ui_core::Cursor::Default));
+    assert_eq!(with(2).unwrap(), Some(ui_core::Cursor::Text));
+    assert_eq!(with(9).unwrap(), Some(ui_core::Cursor::Grabbing));
+    assert_eq!(with(15).unwrap(), Some(ui_core::Cursor::Zoom));
+    assert!(with(16).is_err(), "hors registre : refusé, pas la flèche");
 }

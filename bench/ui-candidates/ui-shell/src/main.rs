@@ -28,6 +28,7 @@ use vello::peniko::{Color, Fill};
 use vello::util::{DeviceHandle, RenderContext, RenderSurface};
 use vello::{AaConfig, AaSupport, Renderer, RendererOptions};
 use winit::application::ApplicationHandler;
+use winit::cursor::{Cursor as WinitCursor, CursorIcon};
 use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
@@ -128,6 +129,14 @@ enum ShellMode {
 }
 
 impl ShellMode {
+    /// Curseur du nœud survolé, dans l'arme active.
+    fn cursor_at(&self, x: f32, y: f32) -> Option<ui_core::Cursor> {
+        match self {
+            ShellMode::Rust(shell) => shell.ui.cursor_at(x, y),
+            ShellMode::Jit(shell) => shell.ui().cursor_at(x, y),
+        }
+    }
+
     fn ui(&self) -> &ui_core::Ui {
         match self {
             Self::Rust(shell) => &shell.ui,
@@ -206,6 +215,30 @@ pub struct PointerIntent {
     pub op: u64,
 }
 
+/// Forme logique → curseur winit. Chaque forme du registre a sa contrepartie ;
+/// une forme absente de la plateforme retombe sur la flèche.
+fn icon(c: ui_core::Cursor) -> CursorIcon {
+    use ui_core::Cursor as C;
+    match c {
+        C::Default => CursorIcon::Default,
+        C::Pointer => CursorIcon::Pointer,
+        C::Text => CursorIcon::Text,
+        C::Crosshair => CursorIcon::Crosshair,
+        C::Move => CursorIcon::Move,
+        C::NotAllowed => CursorIcon::NotAllowed,
+        C::Wait => CursorIcon::Wait,
+        C::Progress => CursorIcon::Progress,
+        C::Grab => CursorIcon::Grab,
+        C::Grabbing => CursorIcon::Grabbing,
+        C::Help => CursorIcon::Help,
+        C::ResizeHorizontal => CursorIcon::EwResize,
+        C::ResizeVertical => CursorIcon::NsResize,
+        C::ResizeNwse => CursorIcon::NwseResize,
+        C::ResizeNesw => CursorIcon::NeswResize,
+        C::Zoom => CursorIcon::ZoomIn,
+    }
+}
+
 struct App {
     shell: ShellMode,
     warm: Option<std::thread::JoinHandle<Warm>>,
@@ -213,6 +246,9 @@ struct App {
     text: Option<Rc<RefCell<Text>>>,
     gfx: Option<Gfx>,
     pointer: (f64, f64),
+    /// Dernière forme de pointeur demandée : évite un appel système à chaque
+    /// mouvement.
+    pointer_icon: Option<ui_core::Cursor>,
     frames: u64,
     exit_after: Option<u64>,
     skin: Option<SkinWatch>,
@@ -546,6 +582,21 @@ impl ApplicationHandler for App {
             }
             WindowEvent::PointerMoved { position, .. } => {
                 self.pointer = (position.x, position.y);
+                // UI-D33 : la forme du pointeur vient du nœud survolé. Sans
+                // curseur déclaré, la fenêtre garde sa flèche — jamais une
+                // forme devinée.
+                let s = self.scale();
+                let wanted = self
+                    .shell
+                    .cursor_at((position.x / s) as f32, (position.y / s) as f32);
+                if wanted != self.pointer_icon {
+                    self.pointer_icon = wanted;
+                    if let Some(g) = &self.gfx {
+                        g.window.set_cursor(WinitCursor::Icon(
+                            wanted.map_or(CursorIcon::Default, icon),
+                        ));
+                    }
+                }
             }
             WindowEvent::PointerButton {
                 state: ElementState::Pressed,
@@ -616,6 +667,7 @@ fn main() {
         text: None,
         gfx: None,
         pointer: (0.0, 0.0),
+        pointer_icon: None,
         frames: 0,
         exit_after: std::env::var("UI_SHELL_EXIT_FRAMES")
             .ok()

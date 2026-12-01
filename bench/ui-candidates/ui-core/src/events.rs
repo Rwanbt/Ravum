@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use ravum_lang_ir::UiEvent;
 
-use crate::{Align, Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT, MAX_UI_SCALE};
+use crate::{Align, Cursor, Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT, MAX_UI_SCALE};
 
 /// Refus défensif de l'adaptation du flux UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,9 +328,12 @@ impl EventToDesc {
                 Ok(())
             }
             UiEvent::Cursor { key, kind } => {
-                if kind > 15 {
+                // UI-D33 : le curseur est appliqué à la fenêtre, jamais au
+                // layout ; une forme inconnue reste refusée.
+                let Some(cursor) = Cursor::from_kind(kind) else {
                     return Err(EventError::UnknownCursor { key, value: kind });
-                }
+                };
+                self.current_mut(key)?.desc.style.cursor = Some(cursor);
                 Ok(())
             }
             UiEvent::Text { key, text } => {

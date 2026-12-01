@@ -901,3 +901,56 @@ fn z_index_cannot_lift_a_child_above_its_uncle() {
         "z_index stops at the parent"
     );
 }
+
+#[test]
+fn the_cursor_follows_the_hovered_node_and_never_moves_anything() {
+    let button = Desc::new(
+        2,
+        Style {
+            width: Len::Fixed(40.0),
+            height: Len::Fixed(20.0),
+            cursor: Some(Cursor::Pointer),
+            ..Style::default()
+        },
+    );
+    let label = Desc::new(
+        3,
+        Style {
+            width: Len::Fixed(10.0),
+            height: Len::Fixed(10.0),
+            ..Style::default()
+        },
+    );
+    let panel = Desc::new(
+        1,
+        Style {
+            width: Len::Fixed(100.0),
+            height: Len::Fixed(100.0),
+            cursor: Some(Cursor::Text),
+            ..Style::default()
+        },
+    )
+    .with(vec![button.with(vec![label])]);
+    let root = Desc::new(0, Style::default()).with(vec![panel]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    // The button wins inside its box; its child inherits it.
+    assert_eq!(ui.cursor_at(10.0, 10.0), Some(Cursor::Pointer));
+    // Outside the button the panel's own cursor applies.
+    assert_eq!(ui.cursor_at(80.0, 80.0), Some(Cursor::Text));
+    // Geometry is untouched by cursors.
+    assert_eq!(ui.rect(&[0, 1, 2]).unwrap().w, 40.0);
+    // No cursor anywhere: the host keeps its arrow rather than guessing.
+    let bare = Ui::new(
+        Desc::new(0, Style::default()).with(vec![Desc::new(
+            1,
+            Style {
+                width: Len::Fixed(10.0),
+                height: Len::Fixed(10.0),
+                ..Style::default()
+            },
+        )]),
+        (100.0, 100.0),
+    )
+    .unwrap();
+    assert_eq!(bare.cursor_at(5.0, 5.0), None);
+}

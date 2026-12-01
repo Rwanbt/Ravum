@@ -314,8 +314,17 @@ verify/tokens) et `ui-shell` 22 verts, dont
 exit 0.
 
 Limites : `rotate` reste refusé jusqu'à ce que le peintre sache tourner du
-texte ; `z_index` ne franchit pas les niveaux (choix UI-D33) ; le curseur
-(`emit_cursor`) reste validé sans effet, lot séparé.
+texte ; `z_index` ne franchit pas les niveaux (choix UI-D33).
+
+### Curseur (`emit_cursor`)
+
+- `Cursor` (16 formes, STD-22.3) est stocké dans le style ; `Ui::cursor_at`
+  rend la forme du nœud survolé, ou celle de l'ancêtre le plus proche qui en
+  déclare une, sinon `None` (l'hôte garde sa flèche : aucune forme devinée).
+- `ui-shell` applique la forme à la fenêtre au survol, et seulement quand elle
+  change (pas d'appel système par mouvement).
+- Preuves : `the_cursor_follows_the_hovered_node_and_never_moves_anything`,
+  `every_registered_cursor_kind_reaches_the_style` (dont `16` refusé).
 
 ## Limites et décisions humaines
 

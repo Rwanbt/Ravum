@@ -42,6 +42,53 @@ pub const MAX_UI_EXTENT: f32 = 1_000_000.0;
 /// nœud peut sortir de toute découpe et rendre le hit-testing trompeur.
 pub const MAX_UI_SCALE: f32 = 16.0;
 
+/// Forme du pointeur demandée par `emit_cursor` (STD-22.3, `0..=15`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Default,
+    Pointer,
+    Text,
+    Crosshair,
+    Move,
+    NotAllowed,
+    Wait,
+    Progress,
+    Grab,
+    Grabbing,
+    Help,
+    ResizeHorizontal,
+    ResizeVertical,
+    ResizeNwse,
+    ResizeNesw,
+    Zoom,
+}
+
+impl Cursor {
+    /// `None` pour une forme hors registre : l'appelant refuse au lieu de
+    /// retomber silencieusement sur la flèche.
+    pub fn from_kind(kind: u32) -> Option<Cursor> {
+        Some(match kind {
+            0 => Cursor::Default,
+            1 => Cursor::Pointer,
+            2 => Cursor::Text,
+            3 => Cursor::Crosshair,
+            4 => Cursor::Move,
+            5 => Cursor::NotAllowed,
+            6 => Cursor::Wait,
+            7 => Cursor::Progress,
+            8 => Cursor::Grab,
+            9 => Cursor::Grabbing,
+            10 => Cursor::Help,
+            11 => Cursor::ResizeHorizontal,
+            12 => Cursor::ResizeVertical,
+            13 => Cursor::ResizeNwse,
+            14 => Cursor::ResizeNesw,
+            15 => Cursor::Zoom,
+            _ => return None,
+        })
+    }
+}
+
 /// Largeur du marqueur de troncature (`style.prop` 19), en pixels logiques :
 /// le texte n'est jamais coupé au milieu de l'ellipse.
 pub const ELLIPSIS_WIDTH: f32 = 12.0;
@@ -82,6 +129,10 @@ pub struct Style {
     /// Décalage après placement (position relative) : la seule façon de
     /// faire se chevaucher deux frères, ce que Verify signale.
     pub offset: (f32, f32),
+    /// `emit_cursor` : forme du pointeur au survol de ce nœud (`0..=15`,
+    /// STD-22.3). Elle ne touche ni le layout ni la peinture : seule la
+    /// fenêtre change de curseur.
+    pub cursor: Option<Cursor>,
     /// `style.prop` 14 : ordre de peinture **entre frères seulement** (UI-D33).
     /// Il ne peut pas faire dessiner un enfant par-dessus un oncle : un menu
     /// qui masque un sous-arbre reste au-dessus de lui.
@@ -171,6 +222,7 @@ impl Default for Style {
             scroll: false,
             focusable: false,
             offset: (0.0, 0.0),
+            cursor: None,
             z_index: 0,
             translate: (0.0, 0.0),
             scale: (1.0, 1.0),
@@ -962,6 +1014,20 @@ impl Ui {
             h *= sy;
         }
         Some(Rect { x, y, w, h })
+    }
+
+    /// Forme du pointeur au point `(x, y)` : celle du nœud atteint, ou celle
+    /// de l'ancêtre le plus proche qui en déclare une, sinon `None` (l'hôte
+    /// garde sa flèche). Le curseur ne modifie ni le layout ni la peinture.
+    pub fn cursor_at(&self, x: f32, y: f32) -> Option<Cursor> {
+        let hit = self.hit(x, y)?;
+        for n in (1..=hit.len()).rev() {
+            let d = self.find(&hit[..n])?;
+            if let Some(c) = d.style.cursor {
+                return Some(c);
+            }
+        }
+        None
     }
 
     // ---------- events ----------
