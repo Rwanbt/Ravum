@@ -1971,6 +1971,16 @@ impl<'a> FnLower<'a> {
                     return unsupported("explicit dereference of a heap object borrow");
                 }
                 let p = self.expr(expr)?;
+                // A handle word is never an address: `*y` where `y: &&str`
+                // (the borrow of a `&str`) is that same handle, and there is
+                // nothing to load through it.
+                if self.locals[p as usize] == Ty::Obj
+                    && (matches!(*inner, Type::Ref { .. })
+                        || matches!(*inner, Type::String | Type::Vec(_))
+                        || is_map(&inner))
+                {
+                    return Ok(Place::Reg(p));
+                }
                 Ok(Place::Mem {
                     addr: p,
                     off: 0,
@@ -2077,8 +2087,18 @@ impl<'a> FnLower<'a> {
             },
             _ => return Err(LowerError::MissingFact("element of a non-vector".into())),
         };
-        if Layouts::is_agg(&t) || matches!(t, Type::Ref { .. }) {
+        if Layouts::is_agg(&t) {
             return unsupported("`Vec` of aggregates or references");
+        }
+        if matches!(t, Type::Ref { .. }) {
+            // A borrow of text is one packed word (`Ty::Obj`), so a
+            // `Vec<&str>` stores handles like any scalar element. A borrow of
+            // memory is a pointer, which a heap word cannot carry: refused.
+            let lt = map_ty(&t)?;
+            if lt == Ty::Ptr || lt.is_wide() {
+                return unsupported("`Vec` of references to memory");
+            }
+            return Ok(lt);
         }
         map_ty(&t)
     }
