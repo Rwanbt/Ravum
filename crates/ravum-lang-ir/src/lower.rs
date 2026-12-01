@@ -75,6 +75,8 @@ const TEXT_METHODS: &[&str] = &[
     "str::ends_with",
     "String::replace",
     "str::replace",
+    "String::contains",
+    "str::contains",
 ];
 
 fn unsupported<T>(what: impl Into<String>) -> R<T> {
@@ -4815,6 +4817,16 @@ impl<'a> FnLower<'a> {
                 let present = self.cmp(BinOp::Ne, Ty::Usize, i, none);
                 let t = self.type_of(e)?;
                 self.option_of(&t, present, i)?
+            }
+            // STD-9.8 family: `contains` is `find` with a present/absent
+            // answer, so it reuses the existing search opcode (no new
+            // instruction, no IR version change).
+            ("contains", [n]) => {
+                let n = self.expr(n)?;
+                let i = self.new_local(Ty::Usize);
+                self.heap(Some(i), HeapOp::StrFind, Some(h), Some(n));
+                let none = self.int_const(Ty::Usize, u64::MAX as i128)?;
+                self.cmp(BinOp::Ne, Ty::Usize, i, none)
             }
             ("strip_prefix" | "strip_suffix", [n]) => {
                 let n = self.expr(n)?;
