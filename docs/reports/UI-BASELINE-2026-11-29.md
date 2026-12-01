@@ -88,3 +88,25 @@ Chemin `patch` (ancien) : 210,7/238,0/251,5 µs (v1) et 211,1/232,1/262,7 µs
 Fixer les seuils de `docs/ui/PLAN.md` §7 à partir de ces chiffres (par exemple
 p95 ≤ 250 µs pour 120 nœuds sur la machine de référence) : l'agent ne fixe pas
 de seuil de performance, il fournit la baseline et la reproduit à l'identique.
+
+## Seuils UI-D9 (décision du 2026-11-30)
+
+Le responsable a fixé les bornes ; elles sont désormais dans le banc, pas dans
+une conversation :
+
+| Chemin (120 nœuds) | p95 mesuré | Seuil | Marge |
+|---|---|---|---|
+| v1/validée | 182,7 µs | **250 µs** | 67,3 µs |
+| v2/validée | 187,1 µs | **250 µs** | 62,9 µs |
+| v1/patch | 238,4 µs | **400 µs** | 161,6 µs |
+| v2/patch | 234,4 µs | **400 µs** | 165,6 µs |
+
+`ui-baseline` vérifie chaque seuil sur le `p95` réellement mesuré et **sort en
+code 1** si l'un est dépassé ; un échantillon vide est un refus, jamais un
+passage. Le second seuil demandé (production d'événements par le JIT) n'est
+pas encore instrumenté : il viendra avec la mesure dédiée, et je ne le
+déclare pas fixé.
+
+Ces chiffres restent une mesure locale (Ryzen 7 2700, 16 vCPU, 400
+échantillons) : un seuil de non-régression sur cette machine, pas une
+qualification temps réel.

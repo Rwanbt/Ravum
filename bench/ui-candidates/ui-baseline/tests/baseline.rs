@@ -85,3 +85,27 @@ fn quantiles_are_order_independent_and_empty_series_are_zero() {
     assert_eq!(summarize(Vec::new()), Default::default());
     assert_eq!(summarize(Vec::new()).mean(), 0);
 }
+
+#[test]
+fn a_threshold_accepts_only_what_it_says_it_accepts() {
+    use ui_baseline::{check_threshold, Summary};
+    let s = |p95: u64| Summary {
+        samples: 10,
+        p95,
+        ..Summary::default()
+    };
+    assert_eq!(check_threshold(&s(249_999), 250_000), Ok(1));
+    assert_eq!(check_threshold(&s(250_000), 250_000), Ok(0));
+    assert_eq!(check_threshold(&s(250_001), 250_000), Err(250_001));
+    // An empty run proves nothing: it is a refusal, never a pass.
+    assert_eq!(check_threshold(&Summary::default(), 250_000), Err(0));
+}
+
+#[test]
+fn the_p95_the_threshold_uses_is_the_measured_one() {
+    // Sorted samples 1..=100 µs: p95 must be 95 µs, not the mean or the max.
+    let nanos: Vec<u64> = (1..=100).map(|i| i * 1_000).collect();
+    let summary = ui_baseline::summarize(nanos);
+    assert_eq!(summary.p95, 95_000);
+    assert!(ui_baseline::check_threshold(&summary, ui_baseline::P95_VALIDATED_NS).is_ok());
+}
