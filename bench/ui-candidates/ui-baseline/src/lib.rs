@@ -171,6 +171,57 @@ impl Summary {
     }
 }
 
+/// Source Ravum d'une vue à `nodes` feuilles, au registre v2 : le JIT produit
+/// lui-même les événements, comme une vraie vue d'application.
+pub fn view_source(nodes: u64) -> String {
+    let mut s = String::from("use std::ui;\n\nfn main() -> () effects(ui, alloc) {\n    let root = ui::node(1);\n    ui::emit_begin(root);\n    ui::emit_dir(root, 1);\n    ui::emit_len(root, 0, 2, 1.0);\n    ui::emit_len(root, 1, 1, 620.0);\n");
+    for i in 0..nodes {
+        let key = 10 + i;
+        s.push_str(&format!(
+            "    let n{i} = ui::node({key});\n    ui::emit_begin(n{i});\n    ui::emit_len(n{i}, 0, 2, 1.0);\n    ui::emit_len(n{i}, 1, 1, 4.0);\n    ui::emit_style(n{i}, 0, 2.0);\n    ui::emit_style_u32(n{i}, 7, 4294967295);\n    ui::emit_text(n{i}, \"l{i}\");\n    ui::emit_end(n{i});\n"
+        ));
+    }
+    s.push_str("    ui::emit_end(root);\n}\n");
+    s
+}
+
+/// Coût de la **production** des événements par le moteur de développement,
+/// et de leur consommation par l'adaptateur (`EventToDesc`), pour la même vue.
+///
+/// Deux séries distinctes : `production` = JIT + runtime partagé ; `consume` =
+/// la validation et la construction de l'arbre à partir des événements. Un
+/// échec de compilation ou d'adaptation rend `Err` : mieux vaut refuser la
+/// mesure que publier un chiffre faux.
+pub fn time_jit(nodes: u64, runs: usize) -> Result<(Summary, Summary), String> {
+    let src = view_source(nodes);
+    let ir = ravum_lang_ir::compile_source(&src).map_err(|e| format!("lower: {e:?}"))?;
+    let compiled = ravum_lang_jit::compile(&ir).map_err(|e| format!("jit: {e:?}"))?;
+    let mut production = Vec::with_capacity(runs);
+    let mut consume = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        let t = std::time::Instant::now();
+        let (outcome, out) = compiled.run_with_output("main", 1_000_000_000);
+        production.push(t.elapsed().as_nanos() as u64);
+        // `RunOutcome` n'est pas public : on vérifie le résultat par son
+        // rendu textuel, qui distingue un arrêt d'une exécution normale.
+        let rendered = format!("{outcome:?}");
+        if rendered.contains("Panic") || rendered.contains("Fault") {
+            return Err(format!("the view did not run: {rendered}"));
+        }
+        let t = std::time::Instant::now();
+        let events = out.ui.events().to_vec();
+        let desc = ui_core::events::EventToDesc::from_events(events)
+            .map_err(|e| format!("adapt: {e:?}"))?;
+        consume.push(t.elapsed().as_nanos() as u64);
+        // La vue mesurée doit être celle qu'on croit : une racine et `nodes`
+        // feuilles. Un arbre vide invaliderait le chiffre.
+        if desc.children.len() as u64 != nodes {
+            return Err(format!("{} leaves, expected {nodes}", desc.children.len()));
+        }
+    }
+    Ok((summarize(production), summarize(consume)))
+}
+
 /// Seuils UI-D9 décidés par le responsable le 2026-11-30 : `p95` d'une vue de
 /// **120 nœuds** sur la machine de référence, dans les deux canaux
 /// d'affichage. Ce sont des bornes de **non-régression sur cette machine**,
