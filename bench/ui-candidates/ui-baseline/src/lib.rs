@@ -171,6 +171,31 @@ impl Summary {
     }
 }
 
+/// Seuils UI-D9 décidés par le responsable le 2026-11-30 : `p95` d'une vue de
+/// **120 nœuds** sur la machine de référence, dans les deux canaux
+/// d'affichage. Ce sont des bornes de **non-régression sur cette machine**,
+/// pas une garantie de production ni une qualification temps réel.
+/// Validation + correctif d'une vue de 120 nœuds, canal « validated » (p95).
+pub const P95_VALIDATED_NS: u64 = 250_000;
+/// Même vue, canal « patch » (p95) : plus large, il revalide puis corrige.
+pub const P95_PATCH_NS: u64 = 400_000;
+
+/// Verdict d'un seuil : les échantillons dépassent-ils la borne ?
+///
+/// Rend `Ok` avec la marge restante, ou `Err` avec le `p95` observé. Aucune
+/// tolérance cachée : c'est le `p95` mesuré qui décide.
+pub fn check_threshold(summary: &Summary, limit_ns: u64) -> Result<u64, u64> {
+    if summary.samples == 0 {
+        // Un échantillon vide ne prouve rien : on refuse plutôt que de passer.
+        return Err(0);
+    }
+    if summary.p95 <= limit_ns {
+        Ok(limit_ns - summary.p95)
+    } else {
+        Err(summary.p95)
+    }
+}
+
 /// Hors du bruit de mesure : deux exécutions du même chemin sur la même
 /// machine, dans le même processus. Sert au test de stabilité de la baseline,
 /// jamais de preuve de performance produit.

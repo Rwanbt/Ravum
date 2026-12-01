@@ -49,6 +49,7 @@ fn main() {
         RUNS,
         WARMUP
     );
+    let mut exceeded = false;
     println!("{}", ui_baseline::same_machine_note());
     println!(
         "{:<14} {:>8} {:>12} {:>12} {:>12}",
@@ -71,6 +72,31 @@ fn main() {
                 summary.p95 as f64 / 1000.0,
                 summary.p99 as f64 / 1000.0
             );
+            // UI-D9 : le seuil est vérifié sur place, avec le chiffre qui
+            // décide affiché. Un dépassement rend le code de sortie non nul.
+            let limit = match channel {
+                Channel::Validated => ui_baseline::P95_VALIDATED_NS,
+                Channel::Patch => ui_baseline::P95_PATCH_NS,
+            };
+            match ui_baseline::check_threshold(&summary, limit) {
+                Ok(margin) => println!(
+                    "               seuil p95 ≤ {:.1} µs : OK (marge {:.1} µs)",
+                    limit as f64 / 1000.0,
+                    margin as f64 / 1000.0
+                ),
+                Err(seen) => {
+                    println!(
+                        "               seuil p95 ≤ {:.1} µs : DÉPASSÉ ({:.1} µs)",
+                        limit as f64 / 1000.0,
+                        seen as f64 / 1000.0
+                    );
+                    exceeded = true;
+                }
+            }
         }
+    }
+    if exceeded {
+        eprintln!("au moins un seuil UI-D9 est dépassé ; mesure locale, pas une qualification");
+        std::process::exit(1);
     }
 }
