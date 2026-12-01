@@ -1002,6 +1002,11 @@ impl RtRunner {
     /// Run a no-argument entry once with the current version (not a
     /// real-time call: the outcome is decoded with allocation).
     /// [`RtRunner::run_nullary`], also returning what the entry printed.
+    ///
+    /// `messages` **must** be [`HotEngine::messages`] of the engine that built
+    /// the code: a text literal is materialised from that table, so an empty
+    /// slice makes an entry that writes `"text"` fault with an invalid object
+    /// handle instead of returning a value.
     pub fn run_nullary_with_output(
         &mut self,
         messages: &[String],
