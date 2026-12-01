@@ -6179,6 +6179,7 @@ name = "ui-baseline"
 version = "0.0.0"
 dependencies = [
  "ravum-lang-ir",
+ "ravum-lang-jit",
  "ui-core",
 ]
 

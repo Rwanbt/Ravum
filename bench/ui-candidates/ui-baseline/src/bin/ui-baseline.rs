@@ -49,6 +49,43 @@ fn main() {
         RUNS,
         WARMUP
     );
+    // Second volet UI-D9 : ce que coûte au moteur de développement de
+    // **produire** les événements, puis de les consommer. Mesuré ici, sans
+    // seuil : le chiffre se fixe avec le responsable.
+    if std::env::args().any(|a| a == "--jit") {
+        match ui_baseline::time_jit(ui_baseline::NODES, RUNS.min(100)) {
+            Ok((production, consume)) => {
+                println!();
+                println!(
+                    "moteur de développement (JIT), {} nœuds",
+                    ui_baseline::NODES
+                );
+                println!(
+                    "{:<14} {:>12} {:>12} {:>12}",
+                    "étape", "p50 (µs)", "p95 (µs)", "p99 (µs)"
+                );
+                println!(
+                    "{:<14} {:>12.1} {:>12.1} {:>12.1}",
+                    "production",
+                    production.p50 as f64 / 1000.0,
+                    production.p95 as f64 / 1000.0,
+                    production.p99 as f64 / 1000.0
+                );
+                println!(
+                    "{:<14} {:>12.1} {:>12.1} {:>12.1}",
+                    "consommation",
+                    consume.p50 as f64 / 1000.0,
+                    consume.p95 as f64 / 1000.0,
+                    consume.p99 as f64 / 1000.0
+                );
+                println!("               aucun seuil fixé pour ce volet : chiffre à décider");
+            }
+            Err(e) => {
+                eprintln!("mesure JIT impossible : {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let mut exceeded = false;
     println!("{}", ui_baseline::same_machine_note());
     println!(

@@ -110,3 +110,31 @@ déclare pas fixé.
 Ces chiffres restent une mesure locale (Ryzen 7 2700, 16 vCPU, 400
 échantillons) : un seuil de non-régression sur cette machine, pas une
 qualification temps réel.
+
+## Production des événements par le moteur de développement (2026-12-01)
+
+Second volet UI-D9 : ce que coûte au moteur JIT de **produire** la vue, puis
+de la **consommer**. `ui-baseline --jit` compile une vue Ravum de 120 nœuds
+(registre v2), exécute son entrée et chronomètre deux étapes séparées, sur
+3 exécutions consécutives (100 échantillons chacune) :
+
+| Étape | p50 | p95 | p99 |
+|---|---|---|---|
+| production (JIT + runtime partagé) | 51,6–52,3 µs | 58,2–64,0 µs | 62,0–79,1 µs |
+| consommation (`EventToDesc`) | 28,4–28,6 µs | 29,0–37,0 µs | 35,2–44,1 µs |
+
+La mesure refuse de publier un chiffre si la vue obtenue n'a pas exactement
+120 feuilles, ou si le programme s'arrête : une mesure vide n'est pas un zéro.
+
+**Aucun seuil n'est fixé pour ce volet** : il appartient au responsable. Ce
+qui est publié ici est un chiffre reproductible, pas une borne.
+
+### Dispersion, et un dépassement observé
+
+Sur une exécution lancée pendant une compilation, `v1/validée` a atteint
+**263,5 µs de p95**, au-delà du seuil de 250 µs, alors que trois exécutions
+sur machine au repos donnent 190,8–197,0 µs. Autrement dit : le seuil est tenu
+sur une machine calme et peut être franchi sous charge. Je ne l'ai **pas**
+élargi — ce serait affaiblir un contrat — et je le signale au responsable :
+soit la borne reste un contrôle « machine au repos », soit elle doit être
+rediscutée avec une marge explicite.
