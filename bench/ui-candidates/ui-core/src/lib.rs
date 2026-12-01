@@ -38,6 +38,9 @@ pub const MAX_UI_DEPTH: usize = 256;
 /// borne. Même avec le nombre maximal de nœuds, les sommes layout restent
 /// finies en f32 au lieu de produire `inf`/`NaN`.
 pub const MAX_UI_EXTENT: f32 = 1_000_000.0;
+/// Facteur d'échelle maximal admis par `style.prop` 22 (UI-D33) : au-delà, un
+/// nœud peut sortir de toute découpe et rendre le hit-testing trompeur.
+pub const MAX_UI_SCALE: f32 = 16.0;
 
 /// Largeur du marqueur de troncature (`style.prop` 19), en pixels logiques :
 /// le texte n'est jamais coupé au milieu de l'ellipse.
@@ -79,6 +82,16 @@ pub struct Style {
     /// Décalage après placement (position relative) : la seule façon de
     /// faire se chevaucher deux frères, ce que Verify signale.
     pub offset: (f32, f32),
+    /// `style.prop` 14 : ordre de peinture **entre frères seulement** (UI-D33).
+    /// Il ne peut pas faire dessiner un enfant par-dessus un oncle : un menu
+    /// qui masque un sous-arbre reste au-dessus de lui.
+    pub z_index: i32,
+    /// `style.prop` 24 : décalage de peinture **et** de test de frappe (UI-D33).
+    /// Il ne déplace rien dans le layout, donc aucun frère ne bouge.
+    pub translate: (f32, f32),
+    /// `style.prop` 22 : échelle `(x, y)` autour du centre du nœud (STD-22.3),
+    /// appliquée à la peinture **et** au test de frappe. `(1, 1)` = identité.
+    pub scale: (f32, f32),
     /// Registre v2 : apparence peinte. Elle ne change ni la géométrie ni
     /// l'ordre de peinture, donc elle ne peut rendre fausse aucune mesure de
     /// placement ; un champ `None` garde l'apparence par défaut.
@@ -158,6 +171,9 @@ impl Default for Style {
             scroll: false,
             focusable: false,
             offset: (0.0, 0.0),
+            z_index: 0,
+            translate: (0.0, 0.0),
+            scale: (1.0, 1.0),
             look: Look::default(),
         }
     }
@@ -794,6 +810,24 @@ impl Ui {
             h: self.viewport.1,
         };
         self.place(&root, r, &mut Vec::new());
+        // z_index ordonne la peinture **entre frères** (UI-D33) : à valeur
+        // égale, l'ordre de déclaration ; il ne peut pas franchir un niveau,
+        // donc un enfant ne passe jamais par-dessus un sous-arbre voisin.
+        let mut rank = 0usize;
+        let root = self.root.clone();
+        self.rank_paint(&root, &mut Vec::new(), &mut rank);
+    }
+
+    fn rank_paint(&mut self, d: &Desc, path: &mut Path, rank: &mut usize) {
+        path.push(d.key);
+        self.paint_order.insert(path.clone(), *rank);
+        *rank += 1;
+        let mut order: Vec<&Desc> = d.children.iter().collect();
+        order.sort_by_key(|c| c.style.z_index);
+        for c in order {
+            self.rank_paint(c, path, rank);
+        }
+        path.pop();
     }
 
     fn place(&mut self, d: &Desc, r: Rect, path: &mut Path) {
@@ -905,6 +939,31 @@ impl Ui {
         path.pop();
     }
 
+    /// Rectangle d'un nœud **après** les transformations (`style.prop` 22 et
+    /// 24) de la racine jusqu'à lui : c'est ce que la peinture dessine et ce
+    /// que le test de frappe voit (UI-D33). Le layout, lui, n'est pas touché :
+    /// aucun frère ne bouge.
+    pub fn visual(&self, p: &[u64]) -> Option<Rect> {
+        let r = *self.rects.get(p)?;
+        let (mut x, mut y) = (r.x, r.y);
+        let (mut w, mut h) = (r.w, r.h);
+        for n in 1..=p.len() {
+            let d = self.find(&p[..n])?;
+            let cr = self.rects.get(&p[..n]).copied()?;
+            let (cx, cy) = (cr.x + cr.w / 2.0, cr.y + cr.h / 2.0);
+            // translation, puis échelle autour du centre : même ordre que
+            // l'inverse utilisé par `hit`, sinon clic et image divergent.
+            x += d.style.translate.0;
+            y += d.style.translate.1;
+            let (sx, sy) = d.style.scale;
+            x = cx + (x - cx) * sx;
+            y = cy + (y - cy) * sy;
+            w *= sx;
+            h *= sy;
+        }
+        Some(Rect { x, y, w, h })
+    }
+
     // ---------- events ----------
 
     /// Chemin du nœud le plus profond atteint par ce point, après clipping.
@@ -913,20 +972,40 @@ impl Ui {
         // Le plus profond, puis le dernier dans l'ordre (dessiné au-dessus).
         let mut best: Option<&Path> = None;
         for (p, r) in &self.rects {
-            let order = self.paint_order.get(p).copied().unwrap_or(0);
-            let rank = (p.len(), order);
+            // L'ordre de peinture suffit : `rank_paint` donne toujours un rang
+            // supérieur aux descendants, donc le plus profond gagne, et
+            // `z_index` ne peut départager que des frères (UI-D33).
+            let rank = self.paint_order.get(p).copied().unwrap_or(0);
             let better = match best {
                 None => true,
-                Some(b) => {
-                    let b_order = self.paint_order.get(b).copied().unwrap_or(0);
-                    rank > (b.len(), b_order)
-                }
+                Some(b) => rank > self.paint_order.get(b).copied().unwrap_or(0),
             };
-            if r.contains(x, y) && self.visible(p, x, y) && better {
+            let (lx, ly) = self.local_point(p, x, y);
+            if r.contains(lx, ly) && self.visible(p, x, y) && better {
                 best = Some(p);
             }
         }
         best.cloned()
+    }
+
+    /// Le point ramené dans l'espace **local** du nœud : chaque ancêtre défait
+    /// sa translation puis son échelle autour de son centre (inverse exact de
+    /// `visual`). Un test de frappe qui ignorerait une transformation
+    /// désignerait un autre nœud que celui qui est dessiné.
+    fn local_point(&self, p: &[u64], x: f32, y: f32) -> (f32, f32) {
+        let (mut x, mut y) = (x, y);
+        for n in 1..=p.len() {
+            let (Some(d), Some(r)) = (self.find(&p[..n]), self.rects.get(&p[..n])) else {
+                return (f32::NAN, f32::NAN);
+            };
+            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            x -= d.style.translate.0;
+            y -= d.style.translate.1;
+            let (sx, sy) = d.style.scale;
+            x = cx + (x - cx) / sx;
+            y = cy + (y - cy) / sy;
+        }
+        (x, y)
     }
 
     /// Un point dans un enfant d'un conteneur défilant n'est atteignable que

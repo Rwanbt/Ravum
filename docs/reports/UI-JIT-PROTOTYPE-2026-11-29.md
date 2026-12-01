@@ -283,6 +283,40 @@ glisser-déposer rejoindront le même point d'entrée quand leur sémantique ser
 décidée. Un clic sur un nœud masqué tombe sur son ancêtre peint : c'est le
 comportement du hit-testing, pas une intention vers le nœud masqué.
 
+## Transformations et ordre de peinture (branche `ui-d33-transforms`)
+
+**UI-D33** appliqué dans `ui-core` : `style.prop` 14 (`z_index`) et 22/24
+(`scale`, `translate`) ne sont plus seulement validés.
+
+- `Ui::visual(path)` rend le rectangle **après** les transformations de la
+  racine jusqu'au nœud ; le peintre d'`ui-shell` dessine celui-là.
+- `Ui::hit` ramène le point dans l'espace **local** du nœud en défaisant les
+  mêmes transformations (`local_point`), donc un clic ne peut pas désigner un
+  autre nœud que celui qui est dessiné. Le test de frappe reste sur la boîte
+  englobante, comme décidé.
+- `z_index` départage **entre frères seulement** : le parcours d'attribution
+  des rangs est un DFS par fratrie triée, et l'arbitrage du clic suit l'ordre
+  de peinture — un enfant ne peut donc pas passer par-dessus un oncle.
+- `scale` est une échelle **par axe** (STD-22.3 : `scale(a,b)`), bornée à 16 ;
+  `translate` est un décalage, sans effet sur le layout.
+- **Rotation (23) refusée** (valeur non nulle) tant que le peintre ne sait pas
+  la dessiner : un no-op silencieux ferait diverger l'image et le clic, ce que
+  UI-D33 interdit. C'est un refus explicite, jamais un affaiblissement.
+
+Preuves : `ui-core` **66 tests** (25 core, 17 events, 6 hot, plus motion/
+verify/tokens) et `ui-shell` 22 verts, dont
+`a_translate_moves_the_paint_and_the_click_together`,
+`a_scale_transforms_paint_and_hit_about_the_centre`,
+`nested_transforms_compose_and_stay_consistent_with_the_click`,
+`z_index_reorders_siblings_only`, `z_index_cannot_lift_a_child_above_its_uncle`,
+`the_v2_transforms_reach_the_transform_model` (dont le refus de rotation),
+`z_index_must_be_an_integer` ; Clippy et rustfmt propres ; `ui-shell --jit`
+exit 0.
+
+Limites : `rotate` reste refusé jusqu'à ce que le peintre sache tourner du
+texte ; `z_index` ne franchit pas les niveaux (choix UI-D33) ; le curseur
+(`emit_cursor`) reste validé sans effet, lot séparé.
+
 ## Limites et décisions humaines
 
 - Le prototype ne qualifie ni Windows ni macOS, ni mobile, ni 60/120 FPS, ni

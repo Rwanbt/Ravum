@@ -768,3 +768,136 @@ fn verify_does_not_judge_content_that_is_not_painted() {
         "the same box, painted, overflows"
     );
 }
+
+#[test]
+fn a_translate_moves_the_paint_and_the_click_together() {
+    let leaf = Desc::new(
+        2,
+        Style {
+            width: Len::Fixed(20.0),
+            height: Len::Fixed(20.0),
+            translate: (30.0, 10.0),
+            ..Style::default()
+        },
+    );
+    let root = Desc::new(0, Style::default()).with(vec![leaf]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    // Layout is untouched: the node keeps its slot at the origin.
+    assert_eq!(ui.rect(&[0, 2]).unwrap().x, 0.0);
+    // Paint and hit use the same transformed rectangle.
+    let seen = ui.visual(&[0, 2]).unwrap();
+    assert_eq!((seen.x, seen.y), (30.0, 10.0));
+    assert_eq!(ui.hit(35.0, 15.0), Some(vec![0, 2]));
+    assert_eq!(
+        ui.hit(5.0, 5.0),
+        Some(vec![0]),
+        "the vacated slot is the root"
+    );
+}
+
+#[test]
+fn a_scale_transforms_paint_and_hit_about_the_centre() {
+    let leaf = Desc::new(
+        2,
+        Style {
+            width: Len::Fixed(40.0),
+            height: Len::Fixed(40.0),
+            scale: (2.0, 2.0),
+            ..Style::default()
+        },
+    );
+    let root = Desc::new(0, Style::default()).with(vec![leaf]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    let seen = ui.visual(&[0, 2]).unwrap();
+    // Centre (20,20) is a fixed point; the box doubles around it.
+    assert_eq!((seen.x, seen.y, seen.w, seen.h), (-20.0, -20.0, 80.0, 80.0));
+    assert_eq!(ui.hit(50.0, 50.0), Some(vec![0, 2]), "inside the grown box");
+    assert_eq!(ui.hit(70.0, 70.0), Some(vec![0]), "outside it");
+}
+
+#[test]
+fn nested_transforms_compose_and_stay_consistent_with_the_click() {
+    let inner = Desc::new(
+        3,
+        Style {
+            width: Len::Fixed(10.0),
+            height: Len::Fixed(10.0),
+            translate: (5.0, 5.0),
+            ..Style::default()
+        },
+    );
+    let outer = Desc::new(
+        2,
+        Style {
+            width: Len::Fixed(50.0),
+            height: Len::Fixed(50.0),
+            translate: (20.0, 20.0),
+            scale: (2.0, 2.0),
+            ..Style::default()
+        },
+    )
+    .with(vec![inner]);
+    let root = Desc::new(0, Style::default()).with(vec![outer]);
+    let ui = Ui::new(root, (400.0, 400.0)).unwrap();
+    let seen = ui.visual(&[0, 2, 3]).unwrap();
+    // The deepest box sits where it is drawn, and clicking there hits it.
+    assert_eq!(ui.hit(seen.x + 1.0, seen.y + 1.0), Some(vec![0, 2, 3]));
+    assert!(seen.w > 10.0, "the parent's scale applies: {seen:?}");
+}
+
+#[test]
+fn z_index_reorders_siblings_only() {
+    // Both children land on the same slot, so only the paint order decides:
+    // the second one is pulled back onto the first.
+    let boxed = |key: u64, z: i32, dy: f32| {
+        Desc::new(
+            key,
+            Style {
+                width: Len::Fixed(40.0),
+                height: Len::Fixed(40.0),
+                offset: (0.0, dy),
+                z_index: z,
+                ..Style::default()
+            },
+        )
+    };
+    // Two overlapping siblings: the later one wins unless z_index says otherwise.
+    let root = Desc::new(0, Style::default()).with(vec![boxed(1, 0, 0.0), boxed(2, 0, -40.0)]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    assert_eq!(ui.hit(10.0, 10.0), Some(vec![0, 2]), "declaration order");
+    let root = Desc::new(0, Style::default()).with(vec![boxed(1, 5, 0.0), boxed(2, 0, -40.0)]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    assert_eq!(ui.hit(10.0, 10.0), Some(vec![0, 1]), "z_index 5 is on top");
+}
+
+#[test]
+fn z_index_cannot_lift_a_child_above_its_uncle() {
+    // A raised grandchild inside the first subtree must not steal the click
+    // from the second subtree, which is painted later (UI-D33).
+    let grandchild = Desc::new(
+        3,
+        Style {
+            width: Len::Fixed(60.0),
+            height: Len::Fixed(60.0),
+            z_index: 99,
+            ..Style::default()
+        },
+    );
+    let first = Desc::new(1, Style::default()).with(vec![grandchild]);
+    let second = Desc::new(
+        2,
+        Style {
+            width: Len::Fixed(60.0),
+            height: Len::Fixed(60.0),
+            offset: (0.0, -60.0),
+            ..Style::default()
+        },
+    );
+    let root = Desc::new(0, Style::default()).with(vec![first, second]);
+    let ui = Ui::new(root, (200.0, 200.0)).unwrap();
+    assert_eq!(
+        ui.hit(10.0, 10.0),
+        Some(vec![0, 2]),
+        "z_index stops at the parent"
+    );
+}

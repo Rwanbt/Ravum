@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use ravum_lang_ir::UiEvent;
 
-use crate::{Align, Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT};
+use crate::{Align, Desc, Dir, Len, Style, MAX_UI_DEPTH, MAX_UI_EXTENT, MAX_UI_SCALE};
 
 /// Refus défensif de l'adaptation du flux UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,11 +234,17 @@ impl EventToDesc {
                         }
                     }
                     14 => {
-                        // Registre v2 : z_index, fini (ordre de peinture non
-                        // encore décidé).
+                        // UI-D33 : z_index entier borné, ordre de peinture
+                        // entre frères seulement. Une valeur fractionnaire est
+                        // refusée plutôt qu'arrondie en silence.
                         if !value.is_finite() || value.abs() > MAX_UI_EXTENT {
                             return Err(EventError::InvalidNumericValue { key, value_bits });
                         }
+                        let rounded = value.round();
+                        if (value - rounded).abs() > 1e-6 {
+                            return Err(EventError::InvalidNumericValue { key, value_bits });
+                        }
+                        style.z_index = rounded as i32;
                     }
                     16..=18 => {
                         // Registre v2 : alignement début/centre/fin, exact.
@@ -274,6 +280,7 @@ impl EventToDesc {
             }
             UiEvent::Style3 { key, prop, bits } => {
                 let values = bits.map(f32::from_bits);
+                let style = &mut self.current_mut(key)?.desc.style;
                 if !(22..=24).contains(&prop) {
                     return Err(EventError::UnknownStyleProperty { key, value: prop });
                 }
@@ -285,6 +292,38 @@ impl EventToDesc {
                         key,
                         value_bits: bits[0],
                     });
+                }
+                // UI-D33 : échelle (22) et translation (24) agissent sur la
+                // peinture **et** le test de frappe ; la rotation (23) est
+                // refusée tant que le peintre ne sait pas la dessiner, sinon
+                // l'image et le clic divergeraient — fail-closed.
+                match prop {
+                    22 => {
+                        // STD-22.3 : scale(`a`,`b`) est une échelle par axe.
+                        if values[2] != 0.0 {
+                            return Err(EventError::UnknownStyleProperty { key, value: prop });
+                        }
+                        for (v, raw) in [(values[0], bits[0]), (values[1], bits[1])] {
+                            if !(0.0..=MAX_UI_SCALE).contains(&v) {
+                                return Err(EventError::InvalidNumericValue {
+                                    key,
+                                    value_bits: raw,
+                                });
+                            }
+                        }
+                        style.scale = (values[0], values[1]);
+                    }
+                    23 => {
+                        if values != [0.0, 0.0, 0.0] {
+                            return Err(EventError::UnknownStyleProperty { key, value: prop });
+                        }
+                    }
+                    _ => {
+                        if values[2] != 0.0 {
+                            return Err(EventError::UnknownStyleProperty { key, value: prop });
+                        }
+                        style.translate = (values[0], values[1]);
+                    }
                 }
                 Ok(())
             }

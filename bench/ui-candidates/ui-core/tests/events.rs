@@ -89,6 +89,9 @@ fn golden_nested_tree_from_the_real_queue() {
             scroll: true,
             focusable: true,
             offset: (-2.0, 3.0),
+            z_index: 0,
+            translate: (0.0, 0.0),
+            scale: (1.0, 1.0),
             look: Default::default(),
         },
     )
@@ -104,6 +107,9 @@ fn golden_nested_tree_from_the_real_queue() {
                 scroll: false,
                 focusable: false,
                 offset: (0.0, -1.0),
+                z_index: 0,
+                translate: (0.0, 0.0),
+                scale: (1.0, 1.0),
                 look: Default::default(),
             },
         )
@@ -161,6 +167,9 @@ fn registry_v1_maps_every_style_property_and_length_kind() {
                 scroll: true,
                 focusable: false,
                 offset: (-5.0, 6.0),
+                z_index: 0,
+                translate: (0.0, 0.0),
+                scale: (1.0, 1.0),
                 look: Default::default(),
             },
         )
@@ -561,4 +570,44 @@ fn the_visible_property_is_bit_exact_and_defaults_to_true() {
         EventToDesc::from_events([begin(1), style(1, 15, 0.0), style(1, 15, 1.0), end(1)]).unwrap();
     assert!(back.style.look.visible);
     assert!(EventToDesc::from_events([begin(1), style(1, 15, 0.5), end(1)]).is_err());
+}
+
+#[test]
+fn the_v2_transforms_reach_the_transform_model() {
+    let two = |prop: u32, a: f32, b: f32| UiEvent::Style3 {
+        key: 1,
+        prop,
+        bits: [a.to_bits(), b.to_bits(), 0.0f32.to_bits()],
+    };
+    let scaled = EventToDesc::from_events([begin(1), two(22, 2.0, 3.0), end(1)]).unwrap();
+    assert_eq!(scaled.style.scale, (2.0, 3.0));
+    let moved = EventToDesc::from_events([begin(1), two(24, -4.0, 8.0), end(1)]).unwrap();
+    assert_eq!(moved.style.translate, (-4.0, 8.0));
+    // A rotation cannot be painted yet, and a silent no-op would make the
+    // image disagree with the click: it is refused (fail-closed).
+    assert!(EventToDesc::from_events([begin(1), two(23, 45.0, 0.0), end(1)]).is_err());
+    assert!(EventToDesc::from_events([begin(1), two(22, 99.0, 1.0), end(1)]).is_err());
+    // `c` is reserved.
+    assert!(EventToDesc::from_events([
+        begin(1),
+        UiEvent::Style3 {
+            key: 1,
+            prop: 24,
+            bits: [1.0f32.to_bits(), 1.0f32.to_bits(), 1.0f32.to_bits()],
+        },
+        end(1)
+    ])
+    .is_err());
+}
+
+#[test]
+fn z_index_must_be_an_integer() {
+    let style = |v: f32| UiEvent::Style {
+        key: 1,
+        prop: 14,
+        value_bits: v.to_bits(),
+    };
+    let layered = EventToDesc::from_events([begin(1), style(-3.0), end(1)]).unwrap();
+    assert_eq!(layered.style.z_index, -3);
+    assert!(EventToDesc::from_events([begin(1), style(1.5), end(1)]).is_err());
 }
