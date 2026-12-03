@@ -185,12 +185,24 @@ fn string_literal_patterns_compare_text_contents() {
 }
 
 #[test]
+fn float_min_method_lowers_to_the_std_6_5_rule() {
+    let src = "fn check() -> f64 effects() {\n    let a: f64 = -5.0;\n    return a.min(1.0);\n}\n";
+    let ir = compile_source(src).unwrap();
+    assert_eq!(
+        ravum_lang_ir::interp::run(&ir, "check", 10_000).render(),
+        "value f64 -5"
+    );
+}
+
+#[test]
 fn unsupported_constructs_are_refused_not_approximated() {
     for src in [
-        // IR v1.2 covers `wrapping_*`/`abs`; `round` (ties away from zero)
-        // and `min` (NaN rule) still are not.
+        // IR v1.2 covers `wrapping_*`/`abs`; the method `round` (ties away
+        // from zero) still is not. `f64::min` now lowers to `MathMin`
+        // (STD-6.5, see `float_min_method_lowers_to_the_std_6_5_rule`);
+        // `powf` stays outside the verifiable core (MACH-5.4).
         "fn check() -> f64 effects() {\n    let x: f64 = 2.5;\n    return x.round();\n}\n",
-        "fn check() -> f64 effects() {\n    let a: f64 = -5.0;\n    return a.min(1.0);\n}\n",
+        "fn check() -> f64 effects() {\n    let a: f64 = -5.0;\n    return a.powf(1.0);\n}\n",
         // Wide scalars and fixed aggregates are supported since IR v1.10;
         // heap containers still store 64-bit words and must refuse them.
         "fn check() -> i32 effects(alloc) {\n    let mut v: Vec<i128> = Vec::new();\n    v.push(1i128);\n    return 0;\n}\n",

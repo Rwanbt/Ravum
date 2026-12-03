@@ -369,6 +369,17 @@ impl<'a> Emitter<'a> {
                 "crate::rv_text_{method}(&{receiver}{sep}{rendered})"
             ));
         }
+        // STD-6.5: the method form must answer the signed-zero tie exactly
+        // like the free form above (`max(-0.0, +0.0) = +0.0`,
+        // `min(-0.0, +0.0) = -0.0`); the bare intrinsic does not. The
+        // receiver is evaluated before the argument, as for any call.
+        if matches!(owner.as_str(), "f32" | "f64") && matches!(method, "min" | "max") {
+            let tie = if method == "max" { "0.0" } else { "-0.0" };
+            let operands = format!("__rv_math_args_{}", expr.id);
+            return Ok(format!(
+                "({{ let {operands} = ({receiver}, {rendered}); if ({operands}.0) == 0.0 && ({operands}.1) == 0.0 {{ {tie} }} else {{ ({operands}.0).{method}({operands}.1) }} }})"
+            ));
+        }
         // Direct pass-through only for the methods the Core 1.0 stdlib actually
         // provides on this owner. No hidden clone, no hidden conversion.
         if builtin_method_is_direct(&owner, method) {
