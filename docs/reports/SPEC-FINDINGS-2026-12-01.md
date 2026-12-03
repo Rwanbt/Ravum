@@ -86,6 +86,50 @@ stockable) et rend le refus antérieur et nommé.
 **Décision attendue** : toucher au vérificateur change la surface acceptée du
 langage ; cela vous revient.
 
+
+## 4. `f64::min` / `f64::max` : la voie `rustc` viole STD-6.5 sur `±0.0`
+
+Même méthode (sonder la spec), autre résultat — celui-ci est un **défaut de la
+voie de publication**, pas de l'IR.
+
+STD-6.5 (MUST) : « `min`/`max` : si un opérande est `NaN`, l'autre est rendu ;
+si les deux sont `NaN`, `NaN` ; `min(-0.0, +0.0) = -0.0`,
+`max(-0.0, +0.0) = +0.0` ».
+
+Programme mesuré (mêmes octets de source, deux moteurs) :
+
+| expression | voie `rustc` | interpréteur IR | JIT |
+|---|---|---|---|
+| `1.0.min(2.0)` | `1` | `1` | `1` |
+| `(-0.0).min(0.0)` | `-0` | `-0` | `-0` |
+| `0.0.min(-0.0)` | **`0`** | **`-0`** | **`-0`** |
+| `(-0.0).max(0.0)` | **`-0`** | **`0`** | **`0`** |
+| `NaN.min(1.0)` / `1.0.min(NaN)` | `1` | `1` | `1` |
+| `NaN.max(2.0)` | `2` | `2` | `2` |
+| `NaN.min(NaN)` | `NaN` | `NaN` | `NaN` |
+
+Sur l'égalité `+0.0 == -0.0`, la voie `rustc` rend le **récepteur** au lieu de
+la valeur exigée par la spec : `min(+0.0, -0.0)` donne `+0.0` (attendu `-0.0`)
+et `max(-0.0, +0.0)` donne `-0.0` (attendu `+0.0`). L'IR, lui, est conforme.
+
+**Conséquence pratique, et c'est pourquoi je ne fusionne rien ici** : ajouter
+`f64::min`/`f64::max` à l'IR (ils manquent, STD-12.3 MUST) créerait une
+**divergence** entre la publication et le développement sur des valeurs
+légitimes. Ces deux méthodes restent donc refusées par l'IR tant que la voie
+`rustc` n'est pas corrigée.
+
+**Cause probable** : `crates/ravum-lang-codegen/src/emit/emitter_calls.rs`
+émise une equalité `±0` explicite pour la forme *méthode*, mais la forme
+`math::min`/`math::max` (fonction libre, `MathBinary`) ne l'a pas — et la
+détection de type `f64` y dépend de `expr_types`. À vérifier puis corriger
+d'un seul côté : une seule sémantique (spec) pour les deux formes.
+
+**Ce que je recommande** : corriger la voie `rustc` (helper émis qui applique
+NaN puis le tie `±0` comme STD-6.5), avec un test d'oracle à trois moteurs sur
+`NaN`, `±0` et l'égalité ; **puis** ajouter `f64::min`/`max` à l'IR dans le
+même lot. Les deux changements vont ensemble : l'un sans l'autre casse la
+parité.
+
 ## Ce que ces constats ne changent pas
 
 Aucun gate n'est `PASS` ; T14/T15 restent `PARTIAL` ; les 35 refus restants du
