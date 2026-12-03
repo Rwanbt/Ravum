@@ -1024,6 +1024,10 @@ fn main() {
             ".sqrt()",
             ".max(",
             ".min(",
+            // STD-6.5: the method form carries the explicit signed-zero tie.
+            "== 0.0 &&",
+            "{ 0.0 }",
+            "{ -0.0 }",
         ],
         source,
     );
