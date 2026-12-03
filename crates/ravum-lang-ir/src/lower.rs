@@ -4483,6 +4483,10 @@ impl<'a> FnLower<'a> {
             "int::saturating_add" => Some(BinOp::SaturatingAdd),
             "int::saturating_sub" => Some(BinOp::SaturatingSub),
             "int::saturating_mul" => Some(BinOp::SaturatingMul),
+            // STD-6.5: same instruction as the free `math::min`/`max`, so
+            // NaN and the signed-zero tie are answered identically.
+            "f64::min" => Some(BinOp::MathMin),
+            "f64::max" => Some(BinOp::MathMax),
             _ => None,
         };
         let ty = self.ty_of(recv)?;

@@ -173,12 +173,26 @@ fn scalar_methods_agree_with_interpreter_and_reference_machine() {
 }
 
 #[test]
+fn float_min_max_methods_lower() {
+    let src = "fn check() -> i64 effects() {\n    let a: f64 = 2.5;\n    return (a.max(1.0) * 10.0) as i64 + (a.min(1.0) * 100.0) as i64;\n}\n";
+    let ir = compile_source(src).unwrap();
+    let (native, _) = ravum_lang_jit::compile(&ir)
+        .unwrap()
+        .run_with_output("check", ravum_lang_jit::DEFAULT_FUEL);
+    assert_eq!(native.render(), "value i64 125");
+    assert_eq!(
+        ravum_lang_ir::interp::run(&ir, "check", 10_000).render(),
+        "value i64 125"
+    );
+}
+
+#[test]
 fn unsupported_methods_are_refused_not_approximated() {
     for (decl, call) in [
-        // `checked_*` is covered since enums/`match` (IR v1.2); `max` is not.
-        ("let a: f64 = 2.5;", "a.max(1.0) as i64"),
+        // `checked_*` is covered since enums/`match` (IR v1.2); `f64::min`/
+        // `max` since the STD-6.5 parity lot (see
+        // `float_min_max_methods_lower`); `round` and libm `powf` stay refused.
         ("let a: f64 = 2.5;", "a.round() as i64"),
-        ("let a: f64 = 2.5;", "a.min(1.0) as i64"),
         ("let a: f64 = 2.5;", "a.powf(2.0) as i64"),
     ] {
         let src = format!("fn check() -> i64 effects() {{\n    {decl}\n    return {call};\n}}\n");
