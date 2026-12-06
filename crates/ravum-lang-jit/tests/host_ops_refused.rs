@@ -45,7 +45,7 @@ fn the_jit_refuses_host_operations_by_name() {
         Err(e) => e.to_string(),
     };
     assert!(
-        err.contains("main: host operations are not supported by the JIT yet"),
+        err.contains("host operations are not supported by the JIT yet: `args` (in `main`)"),
         "{err}"
     );
 }

@@ -669,12 +669,19 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             functions.push(main_wrapper(&layouts, &ret, id)?);
         }
     }
+    // UI-D30: the only host calls the lowering emits target the standard
+    // table; a module that makes one carries it.
+    let calls_host = functions.iter().any(|f| {
+        f.blocks
+            .iter()
+            .any(|b| b.insts.iter().any(|i| matches!(i, Inst::HostOpCall { .. })))
+    });
     let mut m = Module {
         version: IR_VERSION.to_string(),
         functions,
         state: None,
         migrate_from: None,
-        host: None,
+        host: calls_host.then(crate::ir::std_host_table),
     };
     if let Some(entries) = entries {
         let reached = refuse_reachable_stubs(&m, entries, &uncovered)?;
@@ -4730,6 +4737,111 @@ impl<'a> FnLower<'a> {
 
     /// STD-7: assemble the usual `Result<T, Error>` from the typed parse
     /// outputs. The error message handle is used only on the Err branch.
+    /// Heap handle of a text operand, through any layers of references.
+    fn text_handle(&mut self, text: &Expr) -> R<Local> {
+        let mut text_ty = self.type_of(text)?;
+        let mut h = self.expr(text)?;
+        while map_ty(&text_ty)? != Ty::Obj {
+            let Type::Ref { inner, .. } = text_ty else {
+                return Err(LowerError::MissingFact(
+                    "text operand of a host call".into(),
+                ));
+            };
+            text_ty = *inner;
+            let ty = map_ty(&text_ty)?;
+            let dst = self.new_local(ty);
+            self.emit(Inst::Load {
+                dst,
+                ty,
+                addr: h,
+                offset: 0,
+            });
+            h = dst;
+        }
+        Ok(h)
+    }
+
+    /// UI-D30 (D1a/D1c): a `std` host call through [`std_host_table`].
+    /// `Result<T, Error>` results are built like `parse_*`; an infallible
+    /// operation whose host fails stops the run with the host's message
+    /// (fail-closed: never a made-up value).
+    fn std_host_call(&mut self, e: &Expr, path: &str, args: &[Expr]) -> R<Local> {
+        let table = crate::ir::std_host_table();
+        let (op, sig) = table
+            .ops
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.name == path)
+            .ok_or_else(|| LowerError::MissingFact(format!("std host op `{path}`")))?;
+        if args.len() != sig.params.len() {
+            return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+        }
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.text_handle(a)?);
+        }
+        let ok = self.new_local(Ty::Bool);
+        let message = self.new_local(Ty::Obj);
+        let value = (sig.ret != HostTy::Unit).then(|| self.new_local(sig.ret.local_ty()));
+        self.emit(Inst::HostOpCall {
+            op: op as u32,
+            args: vals,
+            ok,
+            value,
+            message,
+        });
+        let t = self.type_of(e)?;
+        let Type::Result(..) = &t else {
+            // Infallible in Ravum (`env::args`, `fs::exists`).
+            let (good, bad) = (self.new_block(), self.new_block());
+            self.set_term(Term::Branch {
+                cond: ok,
+                then_to: good,
+                else_to: bad,
+            });
+            self.switch_to(bad);
+            self.emit(Inst::Print {
+                stream: Stream::Note,
+                arg: PrintArg::Obj(message),
+            });
+            self.set_term(Term::Trap(format!("host operation `{path}` failed: ")));
+            self.switch_to(good);
+            return value.ok_or_else(|| LowerError::MissingFact(format!("value of `{path}`")));
+        };
+        let (_, err_ty) = self
+            .layouts
+            .variant_fields(&t, 1)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| LowerError::MissingFact("host call Err payload".into()))?;
+        let ok_fields = self.layouts.variant_fields(&t, 0)?.len();
+        let result = self.alloc(&t)?;
+        let (good, bad, join) = (self.new_block(), self.new_block(), self.new_block());
+        self.set_term(Term::Branch {
+            cond: ok,
+            then_to: good,
+            else_to: bad,
+        });
+        self.switch_to(good);
+        let payload = match (ok_fields, value) {
+            (0, _) => vec![],
+            (1, Some(v)) => vec![v],
+            (1, None) => vec![self.unit()],
+            _ => return Err(LowerError::MissingFact("host call Ok payload".into())),
+        };
+        let done = self.construct(&t, 0, payload)?;
+        self.copy(result, 0, done, 0, &t)?;
+        self.set_term(Term::Jump(join));
+        self.switch_to(bad);
+        let error = self.alloc(&err_ty)?;
+        self.store_value(error, 0, message, &Type::String)?;
+        let failed = self.construct(&t, 1, vec![error])?;
+        self.copy(result, 0, failed, 0, &t)?;
+        self.set_term(Term::Jump(join));
+        self.switch_to(join);
+        Ok(result)
+    }
+
     fn parse_number(&mut self, e: &Expr, text: &Expr, ty: Ty) -> R<Local> {
         let mut text_ty = self.type_of(text)?;
         let mut h = self.expr(text)?;
@@ -5826,6 +5938,16 @@ impl<'a> FnLower<'a> {
                 });
                 self.switch_to(good);
                 Ok(self.unit())
+            }
+            // UI-D30: `std` host operations through the standard table.
+            Some(CallTarget::BuiltinFn { path })
+                if crate::ir::std_host_table()
+                    .ops
+                    .iter()
+                    .any(|op| op.name == path.as_str()) =>
+            {
+                let path = path.clone();
+                self.std_host_call(e, &path, args)
             }
             // Decision D2 (2026-12-06), STD-8.2/8.3: `assert_eq(a, b)` stops
             // with the located trap of `assert`, its note carrying

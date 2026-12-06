@@ -5,7 +5,7 @@
 //! by `ir_refusal_census`), never reported as agreeing.
 
 use ravum_lang_ir::compile_source;
-use ravum_lang_ir::interp::{run_with_output, DEFAULT_STEPS};
+use ravum_lang_ir::interp::{run_with_host, run_with_output, StdHost, DEFAULT_STEPS};
 use ravum_lang_jit::{compile, DEFAULT_FUEL};
 
 fn field(json: &str, key: &str) -> Option<String> {
@@ -17,6 +17,7 @@ fn field(json: &str, key: &str) -> Option<String> {
 fn lowered_run_pass_programs_print_what_the_conformance_case_expects() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/cases");
     let mut checked = 0;
+    let mut host_checked = 0;
     let mut failures = Vec::new();
     let mut groups: Vec<_> = std::fs::read_dir(&root)
         .unwrap()
@@ -51,6 +52,44 @@ fn lowered_run_pass_programs_print_what_the_conformance_case_expects() {
                 continue;
             };
             let expected = field(&cj, "stdout_contains").unwrap_or_default();
+            let name = dir.strip_prefix(&root).unwrap().display().to_string();
+            if ir.host.is_some() {
+                // UI-D30: host operations run on the interpreter with the real
+                // standard host, in a fresh working directory; the JIT must
+                // refuse them by name until its own lot (never run them half).
+                let work = std::env::temp_dir().join(format!(
+                    "rv-corpus-host-{}-{}",
+                    std::process::id(),
+                    host_checked
+                ));
+                let _ = std::fs::remove_dir_all(&work);
+                // Same layout as a conformance run: the package directory,
+                // whose build output `.ravum/` exists.
+                std::fs::create_dir_all(work.join(".ravum")).unwrap();
+                let back = std::env::current_dir().unwrap();
+                std::env::set_current_dir(&work).unwrap();
+                let mut host = StdHost::new(vec!["main".into()]);
+                let (interp, iout) = run_with_host(&ir, "main", DEFAULT_STEPS, &mut host);
+                std::env::set_current_dir(back).unwrap();
+                let _ = std::fs::remove_dir_all(&work);
+                host_checked += 1;
+                match compile(&ir) {
+                    Ok(_) => failures.push(format!("{name}: the JIT compiled host operations")),
+                    Err(e) if !e.to_string().contains("host operations are not supported") => {
+                        failures.push(format!("{name}: JIT refused for another reason: {e}"))
+                    }
+                    Err(_) => {}
+                }
+                if !iout.stdout.contains(&expected) {
+                    failures.push(format!(
+                        "{name} (host): stdout {:?} lacks {:?}",
+                        iout.stdout, expected
+                    ));
+                } else if interp.render().contains("panic") || interp.render().contains("fault") {
+                    failures.push(format!("{name} (host): stopped with {}", interp.render()));
+                }
+                continue;
+            }
             let (interp, iout) = run_with_output(&ir, "main", DEFAULT_STEPS);
             let (native, nout) = match compile(&ir) {
                 Ok(m) => m.run_with_output("main", DEFAULT_FUEL),
@@ -63,7 +102,6 @@ fn lowered_run_pass_programs_print_what_the_conformance_case_expects() {
                 }
             };
             checked += 1;
-            let name = dir.strip_prefix(&root).unwrap().display().to_string();
             if native.render() != interp.render() || nout != iout {
                 failures.push(format!(
                     "{name}: interpreter {} != JIT {}",
@@ -80,6 +118,7 @@ fn lowered_run_pass_programs_print_what_the_conformance_case_expects() {
             }
         }
     }
+    eprintln!("corpus oracle: {checked} programs on interpreter + JIT, {host_checked} with the standard host on the interpreter");
     assert!(checked >= 90, "only {checked} programs reached the oracle");
     assert!(
         failures.is_empty(),
