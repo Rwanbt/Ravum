@@ -2366,7 +2366,7 @@ pub fn rv_assert_msg(condition: bool, message: &str, file: &str, line: u32, colu
     }
 }
 
-pub fn rv_assert_eq<T: std::fmt::Debug + PartialEq>(
+pub fn rv_assert_eq<T: std::fmt::Display + PartialEq + ?Sized>(
     left: &T,
     right: &T,
     file: &str,
@@ -2375,7 +2375,7 @@ pub fn rv_assert_eq<T: std::fmt::Debug + PartialEq>(
 ) {
     if left != right {
         panic!(
-            "assertion failed: {}:{}:{}: left = {:?}, right = {:?}",
+            "assertion failed: {}:{}:{}: left = {}, right = {}",
             file, line, column, left, right
         );
     }
@@ -2385,12 +2385,12 @@ pub fn rv_assert_eq<T: std::fmt::Debug + PartialEq>(
 /// (`String` versus `&str`): Rust's `PartialEq` cross-implementations apply.
 pub fn rv_assert_eq_cross<A, B>(left: &A, right: &B, file: &str, line: u32, column: u32)
 where
-    A: std::fmt::Debug + PartialEq<B> + ?Sized,
-    B: std::fmt::Debug + ?Sized,
+    A: std::fmt::Display + PartialEq<B> + ?Sized,
+    B: std::fmt::Display + ?Sized,
 {
     if left != right {
         panic!(
-            "assertion failed: {}:{}:{}: left = {:?}, right = {:?}",
+            "assertion failed: {}:{}:{}: left = {}, right = {}",
             file, line, column, left, right
         );
     }
