@@ -138,3 +138,36 @@ sur une machine calme et peut être franchi sous charge. Je ne l'ai **pas**
 élargi — ce serait affaiblir un contrat — et je le signale au responsable :
 soit la borne reste un contrôle « machine au repos », soit elle doit être
 rediscutée avec une marge explicite.
+
+## Protocole « machine au repos » (décision D4, 2026-12-06)
+
+Le responsable a tranché : le seuil reste **250 µs** (et 400 µs pour le
+patch), vérifié sur **machine au repos** ; une mesure sous charge est publiée
+à titre **informatif**, jamais comptée comme réussite ni comme échec.
+
+`ui-baseline` l'applique lui-même : il relève la charge (`/proc/loadavg`, sur
+1 minute) **avant et après** la mesure.
+
+| État avant / après | Code de sortie | Sens |
+|---|---|---|
+| au repos / au repos, seuils tenus | `0` | mesure de référence dans les seuils |
+| au repos / au repos, un seuil dépassé | `1` | mesure de référence hors seuil |
+| chargée ou inconnue (avant **ou** après) | `2` | **informative** : ni réussite ni échec |
+
+Critère « au repos » : charge ≤ **0,25 × CPU logiques** (4,0 sur la machine
+de référence à 16 vCPU). **Ce nombre est un choix d'application de l'agent, à
+confirmer par le responsable** ; les seuils de temps, eux, n'ont pas bougé. Un
+état illisible (plateforme sans `/proc/loadavg`) n'est jamais « au repos »
+(fail-closed) : sur Windows/macOS le banc ne rend que des mesures
+informatives tant qu'une lecture de charge n'y est pas ajoutée.
+
+Mesures du 2026-12-06 (Ryzen 7 2700, 16 vCPU, 400 échantillons), binaire
+`--release` identique :
+
+| Exécution | Charge avant/après | v1/validée p95 | v2/validée p95 | v1/patch p95 | v2/patch p95 | Code |
+|---|---|---|---|---|---|---|
+| juste après une compilation | 5,85 / 5,85 (chargée) | 235,0 µs | **276,8 µs** (> 250) | 303,2 µs | 294,4 µs | `2` informative |
+| après retour au calme | 2,78 / 2,78 (repos) | 189,2 µs | 209,9 µs | 249,9 µs | 251,7 µs | `0` |
+
+Le dépassement sous charge (276,8 µs) est conservé ici comme information ; il
+n'est pas un échec du seuil, et le seuil n'a pas été élargi.

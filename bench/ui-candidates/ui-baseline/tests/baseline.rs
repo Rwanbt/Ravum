@@ -109,3 +109,47 @@ fn the_p95_the_threshold_uses_is_the_measured_one() {
     assert_eq!(summary.p95, 95_000);
     assert!(ui_baseline::check_threshold(&summary, ui_baseline::P95_VALIDATED_NS).is_ok());
 }
+
+#[test]
+fn d4_only_a_machine_at_rest_before_and_after_gives_a_verdict() {
+    use ui_baseline::{classify_load, exit_code, MachineState, REST_LOAD_PER_CPU};
+    let rest = classify_load(1.0, 16);
+    let busy = classify_load(9.0, 16);
+    assert!(matches!(rest, MachineState::AtRest { .. }));
+    assert!(matches!(busy, MachineState::Busy { .. }));
+    // Boundary: exactly the limit is at rest, just above is busy.
+    let limit = REST_LOAD_PER_CPU * 16.0;
+    assert!(matches!(
+        classify_load(limit, 16),
+        MachineState::AtRest { .. }
+    ));
+    assert!(matches!(
+        classify_load(limit + 1e-9, 16),
+        MachineState::Busy { .. }
+    ));
+    // Reference runs keep the threshold verdict unchanged.
+    assert_eq!(exit_code(rest, rest, false), 0);
+    assert_eq!(exit_code(rest, rest, true), 1);
+    // Load before OR after: informative, whatever the thresholds say.
+    for (b, a) in [(busy, rest), (rest, busy), (busy, busy)] {
+        assert_eq!(exit_code(b, a, false), 2);
+        assert_eq!(exit_code(b, a, true), 2);
+    }
+    // Unknown is never "at rest" (fail-closed).
+    let unknown = MachineState::Unknown;
+    assert_eq!(exit_code(unknown, rest, false), 2);
+    assert_eq!(exit_code(rest, unknown, true), 2);
+}
+
+#[test]
+fn d4_an_unreadable_load_is_unknown_never_at_rest() {
+    use ui_baseline::{classify_load, parse_loadavg, MachineState};
+    assert_eq!(parse_loadavg("0.52 0.40 0.31 1/812 4242\n"), Some(0.52));
+    for bad in ["", "   ", "abc 1 2", "-"] {
+        assert_eq!(parse_loadavg(bad), None, "{bad:?}");
+    }
+    assert_eq!(classify_load(f64::NAN, 16), MachineState::Unknown);
+    assert_eq!(classify_load(f64::INFINITY, 16), MachineState::Unknown);
+    assert_eq!(classify_load(-1.0, 16), MachineState::Unknown);
+    assert_eq!(classify_load(0.0, 0), MachineState::Unknown);
+}
