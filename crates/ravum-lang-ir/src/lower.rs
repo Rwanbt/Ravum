@@ -5827,6 +5827,84 @@ impl<'a> FnLower<'a> {
                 self.switch_to(good);
                 Ok(self.unit())
             }
+            // Decision D2 (2026-12-06), STD-8.2/8.3: `assert_eq(a, b)` stops
+            // with the located trap of `assert`, its note carrying
+            // `: left = <a>, right = <b>` (scalars as `to_string`, §12; text
+            // raw). Built only from existing instructions: the §12 text of a
+            // scalar is the one `Print` already writes, shared by every engine.
+            Some(CallTarget::BuiltinFn { path })
+                if path == "std::panic::assert_eq"
+                    || path == "panic::assert_eq"
+                    || path == "assert_eq" =>
+            {
+                let [a, b] = args else {
+                    return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                };
+                let (file, line, col) = self.source_point(e.span);
+                let (ta, tb) = (self.ty_of(a)?, self.ty_of(b)?);
+                let chars = (
+                    matches!(self.type_of(a)?, Type::Char),
+                    matches!(self.type_of(b)?, Type::Char),
+                );
+                if ta == Ty::Ptr || tb == Ty::Ptr || ta.is_wide() || tb.is_wide() {
+                    return unsupported(
+                        "`assert_eq` on an aggregate, a reference or a 128-bit integer",
+                    );
+                }
+                if (ta == Ty::Obj) != (tb == Ty::Obj) {
+                    return unsupported("`assert_eq` mixing text and a scalar");
+                }
+                if ta == Ty::Obj && (self.is_vec(a)? || self.is_vec(b)?) {
+                    return unsupported("`assert_eq` on vectors");
+                }
+                let va = self.expr(a)?;
+                let vb = self.expr(b)?;
+                let eq = if ta == Ty::Obj {
+                    let eq = self.new_local(Ty::Bool);
+                    self.heap(Some(eq), HeapOp::StrEq, Some(va), Some(vb));
+                    eq
+                } else {
+                    self.arith(ast::BinOp::Eq, ta, va, vb, tb)?
+                };
+                let bad = self.new_block();
+                let good = self.new_block();
+                self.set_term(Term::Branch {
+                    cond: eq,
+                    then_to: good,
+                    else_to: bad,
+                });
+                self.switch_to(bad);
+                for (label, v, t, is_char) in [
+                    (": left = ", va, ta, chars.0),
+                    (", right = ", vb, tb, chars.1),
+                ] {
+                    self.emit(Inst::Print {
+                        stream: Stream::Note,
+                        arg: PrintArg::Text(label.into()),
+                    });
+                    let arg = if t == Ty::Obj {
+                        PrintArg::Obj(v)
+                    } else if is_char {
+                        let h = self.new_local(Ty::Obj);
+                        self.heap(Some(h), HeapOp::StrOfChar, Some(v), None);
+                        PrintArg::Obj(h)
+                    } else {
+                        PrintArg::Value { ty: t, src: v }
+                    };
+                    self.emit(Inst::Print {
+                        stream: Stream::Note,
+                        arg,
+                    });
+                }
+                self.terminate(Term::TrapLocated {
+                    kind: crate::ir::TrapLocKind::Assert,
+                    file,
+                    line,
+                    col,
+                });
+                self.switch_to(good);
+                Ok(self.unit())
+            }
             Some(CallTarget::BuiltinFn { path }) if path.ends_with("panic") => match args {
                 [Expr {
                     kind: ExprKind::Str(msg),
