@@ -253,3 +253,73 @@ pub fn check_threshold(summary: &Summary, limit_ns: u64) -> Result<u64, u64> {
 pub fn same_machine_note() -> &'static str {
     "baseline locale ; ni seuil ni garantie de production"
 }
+
+/// Décision D4 du responsable (2026-12-06) : les seuils UI-D9 se vérifient
+/// sur une **machine au repos** ; une mesure sous charge est publiée à titre
+/// informatif, jamais comptée comme réussite ou échec. Critère d'application
+/// (choisi par l'agent, à confirmer par le responsable) : charge moyenne sur
+/// 1 minute ≤ `REST_LOAD_PER_CPU` × nombre de CPU logiques, avant **et**
+/// après la mesure.
+pub const REST_LOAD_PER_CPU: f64 = 0.25;
+
+/// État de la machine au moment d'une mesure.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MachineState {
+    AtRest {
+        load1: f64,
+        cpus: usize,
+    },
+    Busy {
+        load1: f64,
+        cpus: usize,
+    },
+    /// Charge illisible (plateforme sans `/proc/loadavg`, texte invalide) :
+    /// jamais traité comme « au repos » (fail-closed).
+    Unknown,
+}
+
+/// Classe une charge ; une charge non finie, négative ou 0 CPU est inconnue.
+pub fn classify_load(load1: f64, cpus: usize) -> MachineState {
+    if !load1.is_finite() || load1 < 0.0 || cpus == 0 {
+        return MachineState::Unknown;
+    }
+    if load1 <= REST_LOAD_PER_CPU * cpus as f64 {
+        MachineState::AtRest { load1, cpus }
+    } else {
+        MachineState::Busy { load1, cpus }
+    }
+}
+
+/// Premier champ de `/proc/loadavg` (charge sur 1 minute).
+pub fn parse_loadavg(text: &str) -> Option<f64> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+/// État courant de cette machine.
+pub fn machine_state() -> MachineState {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    match std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .as_deref()
+        .and_then(parse_loadavg)
+    {
+        Some(load1) => classify_load(load1, cpus),
+        None => MachineState::Unknown,
+    }
+}
+
+/// Code de sortie du banc : `0` mesure de référence dans les seuils, `1`
+/// mesure de référence hors seuil, `2` mesure **informative** (machine non au
+/// repos avant ou après, ou état inconnu) — ni réussite ni échec, quel que
+/// soit le résultat des seuils.
+pub fn exit_code(before: MachineState, after: MachineState, exceeded: bool) -> i32 {
+    let reference = matches!(before, MachineState::AtRest { .. })
+        && matches!(after, MachineState::AtRest { .. });
+    match (reference, exceeded) {
+        (false, _) => 2,
+        (true, true) => 1,
+        (true, false) => 0,
+    }
+}

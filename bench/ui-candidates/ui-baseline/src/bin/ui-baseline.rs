@@ -87,6 +87,8 @@ fn main() {
         }
     }
     let mut exceeded = false;
+    // D4 (2026-12-06) : la charge est relevée avant et après la mesure.
+    let before = ui_baseline::machine_state();
     println!("{}", ui_baseline::same_machine_note());
     println!(
         "{:<14} {:>8} {:>12} {:>12} {:>12}",
@@ -132,8 +134,21 @@ fn main() {
             }
         }
     }
-    if exceeded {
-        eprintln!("au moins un seuil UI-D9 est dépassé ; mesure locale, pas une qualification");
-        std::process::exit(1);
+    let after = ui_baseline::machine_state();
+    println!("machine avant : {before:?} ; après : {after:?}");
+    match ui_baseline::exit_code(before, after, exceeded) {
+        0 => {}
+        1 => {
+            eprintln!(
+                "au moins un seuil UI-D9 est dépassé sur machine au repos ; mesure locale, pas une qualification"
+            );
+            std::process::exit(1);
+        }
+        code => {
+            eprintln!(
+                "machine non au repos (ou état inconnu) : mesure INFORMATIVE (D4), ni réussite ni échec"
+            );
+            std::process::exit(code);
+        }
     }
 }
