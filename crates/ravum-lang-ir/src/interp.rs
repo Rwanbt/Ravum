@@ -1317,3 +1317,70 @@ fn float_to_int(t: Ty, x: f64) -> Val {
         )
     }
 }
+
+/// IR v1.20 (UI-D30): the real host of [`std_host_table`] for a development
+/// run: the given program arguments, the process environment, the file
+/// system and standard input. Every failure is the error value the program
+/// sees (`Err(Error)`), worded like the publication runtime's.
+pub struct StdHost {
+    table: HostTable,
+    args: Vec<String>,
+}
+
+impl StdHost {
+    /// `args[0]` is the program name, as for `std::env::args` on the
+    /// publication path.
+    pub fn new(args: Vec<String>) -> Self {
+        StdHost {
+            table: std_host_table(),
+            args,
+        }
+    }
+}
+
+impl Host for StdHost {
+    fn table(&self) -> &HostTable {
+        &self.table
+    }
+    fn call(&mut self, op: u32, args: Vec<HostVal>) -> Result<HostVal, String> {
+        let name = self
+            .table
+            .ops
+            .get(op as usize)
+            .map(|o| o.name.as_str())
+            .ok_or_else(|| format!("unknown host operation {op}"))?;
+        match (name, args.as_slice()) {
+            ("std::env::args", []) => Ok(HostVal::StrVec(self.args.clone())),
+            // Messages and newline handling are the publication runtime's
+            // (`rv_*_real` in the codegen prelude), word for word.
+            ("std::env::var", [HostVal::Str(k)]) => std::env::var(k)
+                .map(HostVal::Str)
+                .map_err(|e| format!("cannot read environment variable `{k}`: {e}")),
+            ("std::fs::read_to_string", [HostVal::Str(p)]) => std::fs::read_to_string(p)
+                .map(HostVal::Str)
+                .map_err(|e| format!("cannot read file `{p}`: {e}")),
+            ("std::fs::write_string", [HostVal::Str(p), HostVal::Str(t)]) => std::fs::write(p, t)
+                .map(|_| HostVal::Unit)
+                .map_err(|e| format!("cannot write file `{p}`: {e}")),
+            ("std::fs::exists", [HostVal::Str(p)]) => {
+                Ok(HostVal::Bool(std::path::Path::new(p).exists()))
+            }
+            ("std::io::read_line", []) => {
+                let mut line = String::new();
+                match std::io::stdin().read_line(&mut line) {
+                    Ok(_) => {
+                        if line.ends_with('\n') {
+                            line.pop();
+                            if line.ends_with('\r') {
+                                line.pop();
+                            }
+                        }
+                        Ok(HostVal::Str(line))
+                    }
+                    Err(e) => Err(format!("cannot read standard input: {e}")),
+                }
+            }
+            _ => Err(format!("bad call of host operation `{name}`")),
+        }
+    }
+}

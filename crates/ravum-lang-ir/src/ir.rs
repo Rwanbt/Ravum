@@ -458,6 +458,35 @@ pub struct HostOpSig {
     pub ret: HostTy,
 }
 
+/// Version of [`std_host_table`].
+pub const STD_HOST_VERSION: &str = "ravum-std-host-1";
+
+/// The standard host table the lowering of `std::env`, `std::fs` and
+/// `std::io::read_line` targets (UI-D30 D1a/D1c: one table, versioned with
+/// the host). Indices are part of the wire format: append only.
+pub fn std_host_table() -> HostTable {
+    let op = |name: &str, params: Vec<HostTy>, ret: HostTy| HostOpSig {
+        name: name.into(),
+        params,
+        ret,
+    };
+    HostTable {
+        version: STD_HOST_VERSION.into(),
+        ops: vec![
+            op("std::env::args", vec![], HostTy::StrVec),
+            op("std::env::var", vec![HostTy::Str], HostTy::Str),
+            op("std::fs::read_to_string", vec![HostTy::Str], HostTy::Str),
+            op(
+                "std::fs::write_string",
+                vec![HostTy::Str, HostTy::Str],
+                HostTy::Unit,
+            ),
+            op("std::fs::exists", vec![HostTy::Str], HostTy::Bool),
+            op("std::io::read_line", vec![], HostTy::Str),
+        ],
+    }
+}
+
 /// IR v1.20: the application's single table of host operations (D1c: one
 /// table per application, versioned with the host). The only way an IR
 /// program reaches the system (D1a: no direct FFI).

@@ -202,11 +202,19 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
 pub fn refuse_host_ops(ir: &Module) -> Result<(), String> {
     for f in &ir.functions {
         for b in &f.blocks {
-            if b.insts.iter().any(|i| matches!(i, Inst::HostOpCall { .. })) {
-                return Err(format!(
-                    "{}: host operations are not supported by the JIT yet",
-                    f.name
-                ));
+            for i in &b.insts {
+                if let Inst::HostOpCall { op, .. } = i {
+                    let name = ir
+                        .host
+                        .as_ref()
+                        .and_then(|t| t.ops.get(*op as usize))
+                        .map(|o| o.name.as_str())
+                        .unwrap_or("?");
+                    return Err(format!(
+                        "host operations are not supported by the JIT yet: `{name}` (in `{}`)",
+                        f.name
+                    ));
+                }
             }
         }
     }
