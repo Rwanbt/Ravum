@@ -54,31 +54,45 @@ fn lowered_run_pass_programs_print_what_the_conformance_case_expects() {
             let expected = field(&cj, "stdout_contains").unwrap_or_default();
             let name = dir.strip_prefix(&root).unwrap().display().to_string();
             if ir.host.is_some() {
-                // UI-D30: host operations run on the interpreter with the real
-                // standard host, in a fresh working directory; the JIT must
-                // refuse them by name until its own lot (never run them half).
-                let work = std::env::temp_dir().join(format!(
-                    "rv-corpus-host-{}-{}",
-                    std::process::id(),
-                    host_checked
-                ));
-                let _ = std::fs::remove_dir_all(&work);
-                // Same layout as a conformance run: the package directory,
-                // whose build output `.ravum/` exists.
-                std::fs::create_dir_all(work.join(".ravum")).unwrap();
-                let back = std::env::current_dir().unwrap();
-                std::env::set_current_dir(&work).unwrap();
-                let mut host = StdHost::new(vec!["main".into()]);
-                let (interp, iout) = run_with_host(&ir, "main", DEFAULT_STEPS, &mut host);
-                std::env::set_current_dir(back).unwrap();
-                let _ = std::fs::remove_dir_all(&work);
+                // UI-D30: host operations run on the interpreter and on the
+                // JIT with the real standard host, each in a fresh
+                // package-like directory (`.ravum/` exists, as in a
+                // conformance run); both must agree byte for byte.
+                let mut runs = Vec::new();
+                for engine in 0..2 {
+                    let work = std::env::temp_dir().join(format!(
+                        "rv-corpus-host-{}-{}-{engine}",
+                        std::process::id(),
+                        host_checked
+                    ));
+                    let _ = std::fs::remove_dir_all(&work);
+                    std::fs::create_dir_all(work.join(".ravum")).unwrap();
+                    let back = std::env::current_dir().unwrap();
+                    std::env::set_current_dir(&work).unwrap();
+                    let mut host = StdHost::new(vec!["main".into()]);
+                    let run = if engine == 0 {
+                        Ok(run_with_host(&ir, "main", DEFAULT_STEPS, &mut host))
+                    } else {
+                        compile(&ir).map(|c| c.run_with_host("main", DEFAULT_FUEL, &mut host))
+                    };
+                    std::env::set_current_dir(back).unwrap();
+                    let _ = std::fs::remove_dir_all(&work);
+                    runs.push(run);
+                }
                 host_checked += 1;
-                match compile(&ir) {
-                    Ok(_) => failures.push(format!("{name}: the JIT compiled host operations")),
-                    Err(e) if !e.to_string().contains("host operations are not supported") => {
-                        failures.push(format!("{name}: JIT refused for another reason: {e}"))
+                let native = runs.pop().unwrap();
+                let (interp, iout) = runs.pop().unwrap().unwrap();
+                match native {
+                    Err(e) => failures.push(format!("{name}: JIT refused host operations: {e}")),
+                    Ok((r, nout)) => {
+                        if r.render() != interp.render() || nout != iout {
+                            failures.push(format!(
+                                "{name} (host): interpreter {} != JIT {}",
+                                interp.render(),
+                                r.render()
+                            ));
+                        }
                     }
-                    Err(_) => {}
                 }
                 if !iout.stdout.contains(&expected) {
                     failures.push(format!(
@@ -118,7 +132,7 @@ fn lowered_run_pass_programs_print_what_the_conformance_case_expects() {
             }
         }
     }
-    eprintln!("corpus oracle: {checked} programs on interpreter + JIT, {host_checked} with the standard host on the interpreter");
+    eprintln!("corpus oracle: {checked} programs on interpreter + JIT, {host_checked} with the standard host on interpreter + JIT");
     assert!(checked >= 90, "only {checked} programs reached the oracle");
     assert!(
         failures.is_empty(),
