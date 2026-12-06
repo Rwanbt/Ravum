@@ -36,7 +36,8 @@ fn native_code_agrees_with_interpreter_and_reference_machine() {
             Err(_)
                 if matches!(
                     name.as_str(),
-                    "x-libm-refused" | "x-or-pattern-refused" | "x-range-pattern-refused"
+                    // `x-libm-refused` lowers since D5: no longer tolerated.
+                    "x-or-pattern-refused" | "x-range-pattern-refused"
                 ) =>
             {
                 continue
@@ -77,7 +78,14 @@ fn native_code_agrees_with_interpreter_and_reference_machine() {
         {
             failures.push(format!("{name}: native `{native}` != machine `{expected}`"));
         }
-        if expected.starts_with("fault") && native.starts_with("value") {
+        // Decision D5 (2026-12-06): only the libm fixture, and only the
+        // machine's `unsupported-libm` fault, may become a value (equal to
+        // the interpreter's, checked above).
+        let d5 = name == "x-libm-refused" && expected.contains("unsupported-libm");
+        if d5 && !native.starts_with("value") {
+            failures.push(format!("{name}: D5 admits libm, native gave `{native}`"));
+        }
+        if !d5 && expected.starts_with("fault") && native.starts_with("value") {
             failures.push(format!(
                 "{name}: machine faults, native produced `{native}`"
             ));

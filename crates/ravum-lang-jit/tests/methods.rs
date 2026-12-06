@@ -187,15 +187,36 @@ fn float_min_max_methods_lower() {
 }
 
 #[test]
+fn powf_method_lowers_since_d5() {
+    let src = "fn check() -> f64 effects() {\n    let a: f64 = 2.5;\n    return a.powf(2.0);\n}\n";
+    let ir = compile_source(src).unwrap();
+    let (native, _) = ravum_lang_jit::compile(&ir)
+        .unwrap()
+        .run_with_output("check", ravum_lang_jit::DEFAULT_FUEL);
+    assert_eq!(native.render(), "value f64 6.25");
+    assert_eq!(
+        ravum_lang_ir::interp::run(&ir, "check", 10_000).render(),
+        "value f64 6.25"
+    );
+}
+
+#[test]
 fn unsupported_methods_are_refused_not_approximated() {
     for (decl, call) in [
         // `checked_*` is covered since enums/`match` (IR v1.2); `f64::min`/
         // `max` since the STD-6.5 parity lot (see
-        // `float_min_max_methods_lower`); `round` and libm `powf` stay refused.
+        // `float_min_max_methods_lower`); `powf` since D5 (IR 1.21, see
+        // `powf_method_lowers_since_d5`); `round` and borrowed slices stay
+        // refused.
         ("let a: f64 = 2.5;", "a.round() as i64"),
-        ("let a: f64 = 2.5;", "a.powf(2.0) as i64"),
+        (
+            "let mut v: Vec<f64> = Vec::new();\n    v.push(1.5);",
+            "v.as_slice()[0] as i64",
+        ),
     ] {
-        let src = format!("fn check() -> i64 effects() {{\n    {decl}\n    return {call};\n}}\n");
+        let src = format!(
+            "fn check() -> i64 effects(alloc, panic) {{\n    {decl}\n    return {call};\n}}\n"
+        );
         match compile_source(&src) {
             Err(ravum_lang_ir::CompileError::Lower(
                 ravum_lang_ir::lower::LowerError::Unsupported(_),

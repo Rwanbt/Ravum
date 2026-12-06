@@ -4488,6 +4488,7 @@ impl<'a> FnLower<'a> {
             // NaN and the signed-zero tie are answered identically.
             "f64::min" => Some(BinOp::MathMin),
             "f64::max" => Some(BinOp::MathMax),
+            "f64::powf" => Some(BinOp::Pow),
             _ => None,
         };
         let ty = self.ty_of(recv)?;
@@ -6064,15 +6065,22 @@ impl<'a> FnLower<'a> {
                     "floor" => Some(UnOp::Floor),
                     "ceil" => Some(UnOp::Ceil),
                     "round" => Some(UnOp::Round),
+                    // D5 (2026-12-06): libm admitted, without a bit-exact
+                    // guarantee against the publication path (MACH-5.4).
+                    "sin" => Some(UnOp::Sin),
+                    "cos" => Some(UnOp::Cos),
+                    "tan" => Some(UnOp::Tan),
+                    "exp" => Some(UnOp::Exp),
+                    "ln" => Some(UnOp::Ln),
+                    "log10" => Some(UnOp::Log10),
                     _ => None,
                 };
                 let bin = match name {
                     "min" => Some(BinOp::MathMin),
                     "max" => Some(BinOp::MathMax),
+                    "pow" => Some(BinOp::Pow),
                     _ => None,
                 };
-                // `pow` and the libm functions stay outside the verifiable
-                // core (MACH-5.4): refused, never approximated.
                 match (un, bin, args) {
                     (Some(op), None, [a]) if self.ty_of(a)? == Ty::F64 => {
                         let src = self.expr(a)?;
