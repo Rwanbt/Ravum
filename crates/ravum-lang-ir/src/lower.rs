@@ -674,6 +674,7 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
         functions,
         state: None,
         migrate_from: None,
+        host: None,
     };
     if let Some(entries) = entries {
         let reached = refuse_reachable_stubs(&m, entries, &uncovered)?;

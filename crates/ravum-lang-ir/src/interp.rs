@@ -140,16 +140,86 @@ fn on_interp_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 
 /// [`run`], also returning what the program printed (up to the stop).
 pub fn run_with_output(module: &Module, entry: &str, steps: u64) -> (RunOutcome, Output) {
-    on_interp_stack(|| run_with_output_here(module, entry, steps))
+    on_interp_stack(|| run_with_output_here(module, entry, steps, None))
 }
 
-fn run_with_output_here(module: &Module, entry: &str, steps: u64) -> (RunOutcome, Output) {
+/// IR v1.20 (UI-D30): a value crossing the host boundary, by contents.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostVal {
+    Unit,
+    Bool(bool),
+    I64(i64),
+    U64(u64),
+    F64(f64),
+    Str(String),
+    StrVec(Vec<String>),
+}
+
+impl HostVal {
+    pub fn kind(&self) -> HostTy {
+        match self {
+            HostVal::Unit => HostTy::Unit,
+            HostVal::Bool(_) => HostTy::Bool,
+            HostVal::I64(_) => HostTy::I64,
+            HostVal::U64(_) => HostTy::U64,
+            HostVal::F64(_) => HostTy::F64,
+            HostVal::Str(_) => HostTy::Str,
+            HostVal::StrVec(_) => HostTy::StrVec,
+        }
+    }
+}
+
+/// IR v1.20 (UI-D30): the application host. Its table must be exactly the
+/// module's; an operation either returns a value of its declared kind or an
+/// error message (a value for the program, never a panic).
+pub trait Host {
+    fn table(&self) -> &HostTable;
+    fn call(&mut self, op: u32, args: Vec<HostVal>) -> Result<HostVal, String>;
+}
+
+/// [`run_with_output`] for a module that calls host operations. The host's
+/// table must equal the module's (same version, same operations), else the
+/// run is refused before the first instruction.
+pub fn run_with_host<'a>(
+    module: &'a Module,
+    entry: &str,
+    steps: u64,
+    host: &'a mut (dyn Host + Send + 'a),
+) -> (RunOutcome, Output) {
+    on_interp_stack(|| run_with_output_here(module, entry, steps, Some(host)))
+}
+
+fn run_with_output_here<'a>(
+    module: &'a Module,
+    entry: &str,
+    steps: u64,
+    host: Option<&'a mut (dyn Host + Send + 'a)>,
+) -> (RunOutcome, Output) {
     // Fail-closed: a malformed module never runs (same check as the JIT).
     if let Err(e) = module.validate() {
         return (
             RunOutcome::Fault(format!("invalid IR: {e}")),
             Output::default(),
         );
+    }
+    match (&module.host, &host) {
+        (Some(_), None) => {
+            return (
+                RunOutcome::Fault("module needs host operations but no host was given".into()),
+                Output::default(),
+            )
+        }
+        (Some(want), Some(h)) if h.table() != want => {
+            return (
+                RunOutcome::Fault(format!(
+                    "host table mismatch: module expects `{}`, host provides `{}`",
+                    want.version,
+                    h.table().version
+                )),
+                Output::default(),
+            )
+        }
+        _ => {}
     }
     let Some(id) = module.func_id(entry) else {
         return (
@@ -164,6 +234,7 @@ fn run_with_output_here(module: &Module, entry: &str, steps: u64) -> (RunOutcome
         );
     }
     let mut m = Machine::new(module, steps, 0);
+    m.host = host;
     let r = match m.call(id, &[], 0) {
         Ok(v) => RunOutcome::Value(v),
         Err(Stop::Panic(s)) => RunOutcome::Panic(s),
@@ -250,6 +321,8 @@ struct Machine<'m> {
     out: Output,
     /// IR v1.3 run heap (freed with the machine).
     heap: crate::heap::Heap,
+    /// IR v1.20: the application host, when the run has one.
+    host: Option<&'m mut (dyn Host + Send + 'm)>,
 }
 
 /// Raw 64-bit word of a scalar (the encoding heap vectors store). Wide
@@ -324,6 +397,7 @@ impl<'m> Machine<'m> {
             sp: (STATE_BASE + state_size).div_ceil(16) * 16,
             out: Output::default(),
             heap: Default::default(),
+            host: None,
         }
     }
 
@@ -473,6 +547,13 @@ impl<'m> Machine<'m> {
                 slots[*value as usize] = from_word(*ty, bits).map_err(heap_stop)?;
                 slots[*message as usize] = Val::Int(Ty::Obj, msg as i128);
             }
+            Inst::HostOpCall {
+                op,
+                args,
+                ok,
+                value,
+                message,
+            } => self.host_call(*op, args, *ok, *value, *message, slots)?,
             Inst::UiNode { dst, key } => {
                 let key = to_word(slots[*key as usize]).map_err(heap_stop)?;
                 let id = self.out.ui.node(key).map_err(ui_stop)?;
@@ -586,6 +667,98 @@ impl<'m> Machine<'m> {
         Ok(())
     }
 
+    /// IR v1.20: one host operation. Arguments cross by contents; a result
+    /// of the wrong kind is a fault (the host broke its own table), an
+    /// error is a value for the program.
+    #[inline(never)]
+    fn host_call(
+        &mut self,
+        op: u32,
+        args: &[Local],
+        ok: Local,
+        value: Option<Local>,
+        message: Local,
+        slots: &mut [Val],
+    ) -> Result<(), Stop> {
+        let sig = self
+            .module
+            .host
+            .as_ref()
+            .and_then(|t| t.ops.get(op as usize))
+            .ok_or_else(|| Stop::Fault(format!("unknown host operation {op}")))?;
+        let mut vals = Vec::with_capacity(args.len());
+        for (a, kind) in args.iter().zip(&sig.params) {
+            let w = || to_word(slots[*a as usize]).map_err(heap_stop);
+            vals.push(match (kind, slots[*a as usize]) {
+                (HostTy::Bool, Val::Bool(b)) => HostVal::Bool(b),
+                (HostTy::I64, Val::Int(Ty::I64, x)) => HostVal::I64(x as i64),
+                (HostTy::U64, Val::Int(Ty::U64, x)) => HostVal::U64(x as u64),
+                (HostTy::F64, Val::F64(x)) => HostVal::F64(x),
+                (HostTy::Str, _) => {
+                    HostVal::Str(self.heap.str(w()?).map_err(heap_stop)?.to_string())
+                }
+                (HostTy::StrVec, _) => {
+                    let h = w()?;
+                    let n = self.heap.op(HeapOp::VecLen, h, 0).map_err(heap_stop)?;
+                    let mut items = Vec::with_capacity(n as usize);
+                    for i in 0..n {
+                        let s = self.heap.op(HeapOp::VecGet, h, i).map_err(heap_stop)?;
+                        items.push(self.heap.str(s).map_err(heap_stop)?.to_string());
+                    }
+                    HostVal::StrVec(items)
+                }
+                _ => return Err(Stop::Fault("mistyped host operation argument".into())),
+            });
+        }
+        let ret = sig.ret;
+        let name = sig.name.clone();
+        let host = self
+            .host
+            .as_deref_mut()
+            .ok_or_else(|| Stop::Fault("host operation without a host".into()))?;
+        match host.call(op, vals) {
+            Ok(v) if v.kind() == ret => {
+                if let Some(d) = value {
+                    slots[d as usize] = match v {
+                        HostVal::Unit => Val::Unit,
+                        HostVal::Bool(b) => Val::Bool(b),
+                        HostVal::I64(x) => Val::Int(Ty::I64, x as i128),
+                        HostVal::U64(x) => Val::Int(Ty::U64, x as i128),
+                        HostVal::F64(x) => Val::F64(x),
+                        HostVal::Str(t) => {
+                            Val::Int(Ty::Obj, self.heap.text(&t).map_err(heap_stop)? as i128)
+                        }
+                        HostVal::StrVec(items) => {
+                            let h = self.heap.op(HeapOp::VecNew, 0, 0).map_err(heap_stop)?;
+                            for t in items {
+                                let s = self.heap.text(&t).map_err(heap_stop)?;
+                                self.heap.op(HeapOp::VecPush, h, s).map_err(heap_stop)?;
+                            }
+                            Val::Int(Ty::Obj, h as i128)
+                        }
+                    };
+                }
+                slots[ok as usize] = Val::Bool(true);
+                slots[message as usize] = Val::Int(Ty::Obj, 0);
+            }
+            Ok(v) => {
+                return Err(Stop::Fault(format!(
+                    "host operation `{name}` returned {:?}, declared {ret:?}",
+                    v.kind()
+                )))
+            }
+            Err(text) => {
+                if let Some(d) = value {
+                    slots[d as usize] = zero(ret.local_ty());
+                }
+                slots[ok as usize] = Val::Bool(false);
+                let h = self.heap.text(&text).map_err(heap_stop)?;
+                slots[message as usize] = Val::Int(Ty::Obj, h as i128);
+            }
+        }
+        Ok(())
+    }
+
     fn call(&mut self, id: FuncId, args: &[Val], depth: u32) -> Result<Val, Stop> {
         if depth >= MAX_DEPTH {
             return Err(Stop::Fault("call depth limit".into()));
@@ -682,6 +855,7 @@ impl<'m> Machine<'m> {
                     | Inst::HeapOfValue { .. }
                     | Inst::StrReplace { .. }
                     | Inst::StrParse { .. }
+                    | Inst::HostOpCall { .. }
                     | Inst::UiNode { .. }
                     | Inst::UiRetire { .. }
                     | Inst::UiEmit { .. }

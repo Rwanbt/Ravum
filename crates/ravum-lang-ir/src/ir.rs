@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.19";
+pub const IR_VERSION: &str = "ravum-ir-1.20";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -365,6 +365,55 @@ pub enum PrintArg {
     Obj(Local),
 }
 
+/// IR v1.20 (UI-D30, decisions D1a/D1c of 2026-12-06): kinds of values an
+/// application host operation takes and returns. Closed on purpose: no
+/// pointer, no handle of an arbitrary heap object, no callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HostTy {
+    Unit,
+    Bool,
+    I64,
+    U64,
+    F64,
+    /// A heap string (`String` / `&str`), passed by contents.
+    Str,
+    /// A heap `Vec<String>`, passed by contents.
+    StrVec,
+}
+
+impl HostTy {
+    /// Type of the IR local that carries a value of this kind.
+    pub fn local_ty(self) -> Ty {
+        match self {
+            HostTy::Unit => Ty::Unit,
+            HostTy::Bool => Ty::Bool,
+            HostTy::I64 => Ty::I64,
+            HostTy::U64 => Ty::U64,
+            HostTy::F64 => Ty::F64,
+            HostTy::Str | HostTy::StrVec => Ty::Obj,
+        }
+    }
+}
+
+/// IR v1.20: signature of one host operation. Every operation can fail; a
+/// failure is a value (`ok = false` plus a message), never a panic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostOpSig {
+    /// For messages only; the call site names the operation by index.
+    pub name: String,
+    pub params: Vec<HostTy>,
+    pub ret: HostTy,
+}
+
+/// IR v1.20: the application's single table of host operations (D1c: one
+/// table per application, versioned with the host). The only way an IR
+/// program reaches the system (D1a: no direct FFI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostTable {
+    pub version: String,
+    pub ops: Vec<HostOpSig>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Inst {
     /// IR v1.2: append to the run's output buffer (effect `io`). Never
@@ -431,6 +480,18 @@ pub enum Inst {
         h: Local,
         ok: Local,
         value: Local,
+        message: Local,
+    },
+    /// IR v1.20 (UI-D30): call operation `op` of the module's [`HostTable`].
+    /// On success `ok` is true, `value` (absent for a `Unit` result) holds
+    /// the result and `message` is zero; on failure `ok` is false, `value`
+    /// is zero and `message` holds the heap error text. A run without a
+    /// host, or with a host whose table differs, never reaches this point.
+    HostOpCall {
+        op: u32,
+        args: Vec<Local>,
+        ok: Local,
+        value: Option<Local>,
         message: Local,
     },
     /// IR v1.3: `h[i] = x` (traps `index out of bounds`).
@@ -572,6 +633,7 @@ impl Inst {
             | Inst::HeapOfValue { .. }
             | Inst::StrReplace { .. }
             | Inst::StrParse { .. }
+            | Inst::HostOpCall { .. }
             | Inst::UiNode { .. }
             | Inst::UiRetire { .. }
             | Inst::UiEmit { .. }
@@ -698,6 +760,10 @@ pub struct Module {
     /// (HR-1.7), when the module declares one.
     #[serde(default)]
     pub migrate_from: Option<StateInfo>,
+    /// IR v1.20: the application's host operation table, required by every
+    /// [`Inst::HostOpCall`].
+    #[serde(default)]
+    pub host: Option<HostTable>,
 }
 
 impl Module {
@@ -737,6 +803,14 @@ impl Module {
         {
             if state.size == 0 || state.align == 0 || !state.align.is_power_of_two() {
                 return Err(format!("invalid {what} layout"));
+            }
+        }
+        if let Some(host) = &self.host {
+            if host.version.is_empty() {
+                return Err("host table without a version".into());
+            }
+            if host.ops.iter().any(|op| op.params.contains(&HostTy::Unit)) {
+                return Err("host operation with a unit parameter".into());
             }
         }
         for f in &self.functions {
@@ -868,6 +942,62 @@ impl Module {
                                 || f.locals[*message as usize] != Ty::Obj
                             {
                                 return Err(format!("{}: mistyped string parse", f.name));
+                            }
+                        }
+                        Inst::HostOpCall {
+                            op,
+                            args,
+                            ok,
+                            value,
+                            message,
+                        } => {
+                            let sig = self
+                                .host
+                                .as_ref()
+                                .ok_or_else(|| {
+                                    format!("{}: host operation without a host table", f.name)
+                                })?
+                                .ops
+                                .get(*op as usize)
+                                .ok_or_else(|| {
+                                    format!("{}: unknown host operation {op}", f.name)
+                                })?;
+                            if args.len() != sig.params.len() {
+                                return Err(format!(
+                                    "{}: host operation `{}` takes {} argument(s), got {}",
+                                    f.name,
+                                    sig.name,
+                                    sig.params.len(),
+                                    args.len()
+                                ));
+                            }
+                            for (x, p) in args.iter().zip(&sig.params) {
+                                l(*x)?;
+                                if *p == HostTy::Unit || f.locals[*x as usize] != p.local_ty() {
+                                    return Err(format!(
+                                        "{}: mistyped argument of host operation `{}`",
+                                        f.name, sig.name
+                                    ));
+                                }
+                            }
+                            l(*ok)?;
+                            l(*message)?;
+                            let value_ok = match (value, sig.ret) {
+                                (None, HostTy::Unit) => true,
+                                (Some(v), r) if r != HostTy::Unit => {
+                                    l(*v)?;
+                                    f.locals[*v as usize] == r.local_ty()
+                                }
+                                _ => false,
+                            };
+                            if !value_ok
+                                || f.locals[*ok as usize] != Ty::Bool
+                                || f.locals[*message as usize] != Ty::Obj
+                            {
+                                return Err(format!(
+                                    "{}: mistyped result of host operation `{}`",
+                                    f.name, sig.name
+                                ));
                             }
                         }
                         Inst::UiNode { dst, key } => {

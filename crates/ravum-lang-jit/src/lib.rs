@@ -188,9 +188,27 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     Ok(JITModule::new(jb))
 }
 
+/// IR v1.20: host operations (UI-D30) run on the reference interpreter
+/// only until the JIT path lands with its own oracle; until then the JIT
+/// refuses such a module by name instead of compiling it.
+pub fn refuse_host_ops(ir: &Module) -> Result<(), String> {
+    for f in &ir.functions {
+        for b in &f.blocks {
+            if b.insts.iter().any(|i| matches!(i, Inst::HostOpCall { .. })) {
+                return Err(format!(
+                    "{}: host operations are not supported by the JIT yet",
+                    f.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compile every function of `ir`.
 pub fn compile(ir: &Module) -> Result<Compiled, JitError> {
     ir.validate().map_err(JitError::Invalid)?;
+    refuse_host_ops(ir).map_err(JitError::Invalid)?;
     let mut module = new_jit_module()?;
     let all: Vec<usize> = (0..ir.functions.len()).collect();
     let slots: Vec<u32> = (0..ir.functions.len() as u32).collect();
@@ -835,6 +853,10 @@ impl Gen<'_, '_> {
         let [fmod, fmodf, print, print128, heap, _divrem, from_float, to_f32, to_f64, _wide_mul] =
             hosts;
         match inst {
+            // Unreachable: both entry points (`compile`, the hot engine)
+            // refuse such a module before code generation
+            // (`refuse_host_ops`).
+            Inst::HostOpCall { .. } => {}
             Inst::Heap { dst, op, a, b } => {
                 let w = |me: &mut Self, x: &Option<u32>| match x {
                     Some(l) => {
