@@ -489,6 +489,7 @@ impl HotEngine {
     fn build(&mut self, ir: &Module) -> Result<(Box<Version>, UpdateReport), Refusal> {
         let started = Instant::now();
         ir.validate().map_err(Refusal::Invalid)?;
+        crate::refuse_host_ops(ir).map_err(Refusal::Invalid)?;
         if let Some(state) = &ir.state {
             if state.has_heap_handles {
                 return Err(Refusal::EntrySignature(format!(
@@ -1192,6 +1193,7 @@ fn serde_json_like(f: &Function) -> String {
         functions: vec![f.clone()],
         state: None,
         migrate_from: None,
+        host: None,
     }
     .to_json()
 }
