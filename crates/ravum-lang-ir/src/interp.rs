@@ -1013,7 +1013,7 @@ fn bin(op: BinOp, ty: Ty, a: Val, b: Val) -> Result<Val, Stop> {
             WrappingAdd => Ok(Val::U128(x.wrapping_add(y))),
             WrappingSub => Ok(Val::U128(x.wrapping_sub(y))),
             WrappingMul => Ok(Val::U128(x.wrapping_mul(y))),
-            MathMin | MathMax => Err(Stop::Fault("math::min/max on an integer".into())),
+            MathMin | MathMax | Pow => Err(Stop::Fault("f64-only operation on an integer".into())),
             OverflowsAdd | OverflowsSub | OverflowsMul => {
                 let overflows = match op {
                     OverflowsAdd => x.checked_add(y).is_none(),
@@ -1098,7 +1098,7 @@ fn bin(op: BinOp, ty: Ty, a: Val, b: Val) -> Result<Val, Stop> {
             WrappingAdd => Ok(Val::Int(ty, wrap(ty, x.wrapping_add(y)))),
             WrappingSub => Ok(Val::Int(ty, wrap(ty, x.wrapping_sub(y)))),
             WrappingMul => Ok(Val::Int(ty, wrap(ty, x.wrapping_mul(y)))),
-            MathMin | MathMax => Err(Stop::Fault("math::min/max on an integer".into())),
+            MathMin | MathMax | Pow => Err(Stop::Fault("f64-only operation on an integer".into())),
             OverflowsAdd | OverflowsSub | OverflowsMul => {
                 let exact = match op {
                     OverflowsAdd => x.checked_add(y),
@@ -1138,6 +1138,7 @@ fn bin(op: BinOp, ty: Ty, a: Val, b: Val) -> Result<Val, Stop> {
                 Ok(Val::Int(ty, v))
             }
         },
+        (Val::F64(x), Val::F64(y)) if op == Pow => Ok(Val::F64(libm_eval(LIBM_POW, x, y))),
         (Val::F64(x), Val::F64(y)) if op == MathMin || op == MathMax => {
             // STD-6.5, written independently of the machine's code.
             Ok(Val::F64(if x.is_nan() {
@@ -1234,6 +1235,9 @@ fn un(op: UnOp, ty: Ty, a: Val) -> Result<Val, Stop> {
         (UnOp::Floor, Val::F64(x)) => Ok(Val::F64(x.floor())),
         (UnOp::Ceil, Val::F64(x)) => Ok(Val::F64(x.ceil())),
         (UnOp::Round, Val::F64(x)) => Ok(Val::F64(x.round())),
+        (op, Val::F64(x)) if op.libm_code().is_some() => {
+            Ok(Val::F64(libm_eval(op.libm_code().unwrap(), x, 0.0)))
+        }
         _ => Err(Stop::Fault("bad unary operand".into())),
     }
 }

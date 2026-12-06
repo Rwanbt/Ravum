@@ -137,6 +137,13 @@ extern "C" fn rv_fmodf(a: f32, b: f32) -> f32 {
     a % b
 }
 
+/// IR v1.21 (D5): every libm operation, through the interpreter's own
+/// evaluation so that the two engines agree bit for bit. Pure: no
+/// allocation, no lock (callable from a real-time entry, INV-05).
+extern "C" fn rv_libm(code: i32, a: f64, b: f64) -> f64 {
+    ravum_lang_ir::ir::libm_eval(code, a, b)
+}
+
 /// A fresh JIT module with the development-backend settings.
 pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     // Development backend: compile fast; the release path stays on rustc/LLVM.
@@ -177,6 +184,7 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     let mut jb = JITBuilder::with_isa(isa, default_libcall_names());
     jb.symbol("rv_fmod", rv_fmod as *const u8);
     jb.symbol("rv_fmodf", rv_fmodf as *const u8);
+    jb.symbol("rv_libm", rv_libm as *const u8);
     jb.symbol("rv_print", exec::rv_print as *const u8);
     jb.symbol("rv_print128", exec::rv_print128 as *const u8);
     jb.symbol("rv_heap", exec::rv_heap as *const u8);
@@ -284,6 +292,15 @@ pub(crate) fn compile_funcs(
     fmodf_sig.returns.push(AbiParam::new(types::F32));
     let fmodf = module
         .declare_function("rv_fmodf", Linkage::Import, &fmodf_sig)
+        .map_err(|e| JitError::Codegen(e.to_string()))?;
+
+    let mut libm_sig = module.make_signature();
+    libm_sig.params.push(AbiParam::new(types::I32));
+    libm_sig.params.push(AbiParam::new(types::F64));
+    libm_sig.params.push(AbiParam::new(types::F64));
+    libm_sig.returns.push(AbiParam::new(types::F64));
+    let libm = module
+        .declare_function("rv_libm", Linkage::Import, &libm_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
 
     let ptr_ty = module.target_config().pointer_type();
@@ -404,6 +421,7 @@ pub(crate) fn compile_funcs(
             let heap_ref = module.declare_func_in_func(heap, b.func);
             let divrem_ref = module.declare_func_in_func(divrem, b.func);
             let wide_mul_ref = module.declare_func_in_func(wide_mul, b.func);
+            let libm_ref = module.declare_func_in_func(libm, b.func);
             let from_float_ref = module.declare_func_in_func(from_float, b.func);
             let to_f32_ref = module.declare_func_in_func(to_f32, b.func);
             let to_f64_ref = module.declare_func_in_func(to_f64, b.func);
@@ -455,6 +473,7 @@ pub(crate) fn compile_funcs(
                 local_tys: f.locals.clone(),
                 wide_mul: wide_mul_ref,
                 divrem: divrem_ref,
+                libm: libm_ref,
             };
             // Depth check on entry.
             let depth = g.b.ins().load(types::I32, MemFlags::trusted(), ctxp, 4);
@@ -652,6 +671,16 @@ struct Gen<'a, 'f> {
     local_tys: Vec<Ty>,
     wide_mul: cranelift_codegen::ir::FuncRef,
     divrem: cranelift_codegen::ir::FuncRef,
+    /// IR v1.21: `rv_libm(code, a, b)`.
+    libm: cranelift_codegen::ir::FuncRef,
+}
+
+impl Gen<'_, '_> {
+    fn call_libm(&mut self, code: i32, a: Value, b: Value) -> Value {
+        let c = self.b.ins().iconst(types::I32, code as i64);
+        let call = self.b.ins().call(self.libm, &[c, a, b]);
+        self.b.inst_results(call)[0]
+    }
 }
 
 impl Gen<'_, '_> {
@@ -1134,6 +1163,19 @@ impl Gen<'_, '_> {
                     (UnOp::Sqrt, _) => self.b.ins().sqrt(x),
                     (UnOp::Floor, _) => self.b.ins().floor(x),
                     (UnOp::Ceil, _) => self.b.ins().ceil(x),
+                    (
+                        op @ (UnOp::Sin
+                        | UnOp::Cos
+                        | UnOp::Tan
+                        | UnOp::Exp
+                        | UnOp::Ln
+                        | UnOp::Log10),
+                        _,
+                    ) => {
+                        let unused = self.b.ins().f64const(0.0);
+                        let code = op.libm_code().expect("libm unary operation");
+                        self.call_libm(code, x, unused)
+                    }
                     (UnOp::Round, _) => {
                         // Ties away from zero (STD-6.3): t = trunc(x); one
                         // more unit toward x's sign when |x - t| >= 0.5.
@@ -1364,6 +1406,9 @@ impl Gen<'_, '_> {
         fmodf: cranelift_codegen::ir::FuncRef,
     ) -> Value {
         use BinOp::*;
+        if op == Pow {
+            return self.call_libm(ravum_lang_ir::ir::LIBM_POW, x, y);
+        }
         if matches!(op, MathMin | MathMax) {
             // STD-6.5: NaN yields the other operand; on equality (only ±0
             // can differ) min keeps a negative x, max a non-negative x.
@@ -1412,7 +1457,7 @@ impl Gen<'_, '_> {
                 Ge => self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, x, y),
                 BitAnd | BitOr | BitXor | Shl | Shr | WrappingAdd | WrappingSub | WrappingMul
                 | SaturatingAdd | SaturatingSub | SaturatingMul | OverflowsAdd | OverflowsSub
-                | OverflowsMul | MathMin | MathMax => {
+                | OverflowsMul | MathMin | MathMax | Pow => {
                     unreachable!("rejected by the checker / `validate`")
                 }
             };
@@ -1420,7 +1465,9 @@ impl Gen<'_, '_> {
         let signed = ty.is_signed();
         let bits = ty.int_bits().unwrap_or(8);
         match op {
-            MathMin | MathMax => unreachable!("handled above; `validate` keeps it to f64"),
+            MathMin | MathMax | Pow => {
+                unreachable!("handled above; `validate` keeps it to f64")
+            }
             Add | Sub | Mul => {
                 let (r, bad) = self.overflowing(op, ty, x, y);
                 self.trap_msg_if(

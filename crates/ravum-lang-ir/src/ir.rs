@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.20";
+pub const IR_VERSION: &str = "ravum-ir-1.21";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -173,6 +173,9 @@ pub enum BinOp {
     /// yields the other; `min(-0.0, +0.0) = -0.0`, `max(-0.0, +0.0) = +0.0`.
     MathMin,
     MathMax,
+    /// IR v1.21 (D5, MACH-5.4): `math::pow` / `f64::powf`, `f64` only,
+    /// libm, through [`libm_eval`] (no bit-exact guarantee against rustc).
+    Pow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +200,56 @@ pub enum UnOp {
     /// IR v1.2, `f64` only (`math::round`, STD-6.3): nearest, ties away
     /// from zero.
     Round,
+    /// IR v1.21 (decision D5 of 2026-12-06, MACH-5.4): libm functions,
+    /// `f64` only, admitted **without** a bit-exact guarantee against the
+    /// publication path. Interpreter and JIT both evaluate them through
+    /// [`libm_eval`], so these two engines agree bit for bit.
+    Sin,
+    Cos,
+    Tan,
+    Exp,
+    Ln,
+    Log10,
+}
+
+/// IR v1.21: code of a libm operation, shared by the interpreter and the
+/// JIT's single `rv_libm` import.
+pub const LIBM_SIN: i32 = 0;
+pub const LIBM_COS: i32 = 1;
+pub const LIBM_TAN: i32 = 2;
+pub const LIBM_EXP: i32 = 3;
+pub const LIBM_LN: i32 = 4;
+pub const LIBM_LOG10: i32 = 5;
+pub const LIBM_POW: i32 = 6;
+
+impl UnOp {
+    /// The [`libm_eval`] code of a libm unary operation.
+    pub fn libm_code(self) -> Option<i32> {
+        Some(match self {
+            UnOp::Sin => LIBM_SIN,
+            UnOp::Cos => LIBM_COS,
+            UnOp::Tan => LIBM_TAN,
+            UnOp::Exp => LIBM_EXP,
+            UnOp::Ln => LIBM_LN,
+            UnOp::Log10 => LIBM_LOG10,
+            _ => return None,
+        })
+    }
+}
+
+/// IR v1.21: the one evaluation of every libm operation (`b` is used by
+/// `pow` only). An unknown code is NaN, never another function's value.
+pub fn libm_eval(code: i32, a: f64, b: f64) -> f64 {
+    match code {
+        LIBM_SIN => a.sin(),
+        LIBM_COS => a.cos(),
+        LIBM_TAN => a.tan(),
+        LIBM_EXP => a.exp(),
+        LIBM_LN => a.ln(),
+        LIBM_LOG10 => a.log10(),
+        LIBM_POW => a.powf(b),
+        _ => f64::NAN,
+    }
 }
 
 /// IR v1.3 run-heap operations (`heap::Heap::op`): two raw 64-bit operands
@@ -1365,6 +1418,7 @@ pub fn un_op_accepts(op: UnOp, ty: Ty) -> bool {
         UnOp::Abs => (ty.is_int() && ty.is_signed()) || ty == Ty::F64,
         UnOp::WrappingNeg | UnOp::SaturatingNeg => ty.is_int() && ty.is_signed(),
         UnOp::Sqrt | UnOp::Floor | UnOp::Ceil | UnOp::Round => ty == Ty::F64,
+        UnOp::Sin | UnOp::Cos | UnOp::Tan | UnOp::Exp | UnOp::Ln | UnOp::Log10 => ty == Ty::F64,
     }
 }
 
@@ -1375,7 +1429,7 @@ pub fn bin_op_accepts(op: BinOp, ty: Ty) -> bool {
     match op {
         WrappingAdd | WrappingSub | WrappingMul | SaturatingAdd | SaturatingSub | SaturatingMul
         | OverflowsAdd | OverflowsSub | OverflowsMul => ty.is_int(),
-        MathMin | MathMax => ty == Ty::F64,
+        MathMin | MathMax | Pow => ty == Ty::F64,
         _ => true,
     }
 }

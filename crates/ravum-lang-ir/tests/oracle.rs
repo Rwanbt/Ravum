@@ -53,7 +53,16 @@ fn ir_interpreter_agrees_with_the_reference_machine() {
                         failures.push(format!("{name}: expected divergence, IR gave `{got}`"));
                     }
                 } else if expected.starts_with("fault") {
-                    if got.starts_with("value") {
+                    // Decision D5 (2026-12-06, MACH-5.4 amended): the
+                    // machine still refuses libm; the IR now admits it,
+                    // without a bit-exact guarantee. Only this fixture and
+                    // only this fault may diverge, and the IR must then
+                    // produce a value (never another fault).
+                    if name == "x-libm-refused" && expected.contains("unsupported-libm") {
+                        if !got.starts_with("value") {
+                            failures.push(format!("{name}: D5 admits libm, IR gave `{got}`"));
+                        }
+                    } else if got.starts_with("value") {
                         failures.push(format!("{name}: machine `{expected}`, IR produced `{got}`"));
                     }
                 } else if got != expected {
@@ -66,9 +75,7 @@ fn ir_interpreter_agrees_with_the_reference_machine() {
                 }
             }
             Err(CompileError::Lower(LowerError::Unsupported(what))) => {
-                if !matches!(name.as_str(), "x-libm-refused") {
-                    failures.push(format!("{name}: unexpected lowering refusal: {what}"));
-                }
+                failures.push(format!("{name}: unexpected lowering refusal: {what}"));
                 unsupported.push(format!("{name} ({what})"))
             }
             Err(CompileError::Lower(e)) => failures.push(format!("{name}: lowering bug: {e}")),
@@ -200,9 +207,11 @@ fn unsupported_constructs_are_refused_not_approximated() {
         // IR v1.2 covers `wrapping_*`/`abs`; the method `round` (ties away
         // from zero) still is not. `f64::min` now lowers to `MathMin`
         // (STD-6.5, see `float_min_method_lowers_to_the_std_6_5_rule`);
-        // `powf` stays outside the verifiable core (MACH-5.4).
+        // `powf` lowers since D5 (IR 1.21, see
+        // `libm_fixture_is_admitted_while_the_machine_still_refuses_it`);
+        // borrowed slices (`&[f64]` from `Vec::as_slice`) stay refused.
         "fn check() -> f64 effects() {\n    let x: f64 = 2.5;\n    return x.round();\n}\n",
-        "fn check() -> f64 effects() {\n    let a: f64 = -5.0;\n    return a.powf(1.0);\n}\n",
+        "fn first(xs: &[f64]) -> f64 {\n    return xs[0];\n}\nfn check() -> f64 effects(alloc, panic) {\n    let mut v: Vec<f64> = Vec::new();\n    v.push(1.5);\n    return first(v.as_slice());\n}\n",
         // Wide scalars and fixed aggregates are supported since IR v1.10;
         // heap containers still store 64-bit words and must refuse them.
         "fn check() -> i32 effects(alloc) {\n    let mut v: Vec<i128> = Vec::new();\n    v.push(1i128);\n    return 0;\n}\n",
@@ -215,14 +224,25 @@ fn unsupported_constructs_are_refused_not_approximated() {
 }
 
 #[test]
-fn corpus_limits_are_explicit_lowering_refusals() {
-    let (fixture, reason) = ("x-libm-refused", "sin");
+fn libm_fixture_is_admitted_while_the_machine_still_refuses_it() {
+    // Decision D5 (2026-12-06): the reference machine keeps refusing libm
+    // (MACH-5.4), the IR admits it and computes the libm value.
+    let fixture = "x-libm-refused";
     let corpus = machine_corpus();
     let (_, source) = corpus.iter().find(|(name, _)| name == fixture).unwrap();
-    match compile_source(source) {
-        Err(CompileError::Lower(LowerError::Unsupported(detail))) => {
-            assert!(detail.contains(reason), "{fixture}: {detail}");
-        }
-        other => panic!("{fixture}: expected an explicit refusal, got {other:?}"),
-    }
+    assert!(
+        source
+            .lines()
+            .next()
+            .unwrap()
+            .contains("fault: unsupported-libm"),
+        "{fixture}: the machine no longer refuses libm"
+    );
+    let ir = compile_source(source).unwrap();
+    assert!(
+        ir.to_json().contains("\"Sin\""),
+        "{fixture}: not lowered to `Sin`"
+    );
+    let got = ravum_lang_ir::interp::run(&ir, "check", DEFAULT_STEPS).render();
+    assert_eq!(got, format!("value f64 {}", 1.0f64.sin()));
 }
