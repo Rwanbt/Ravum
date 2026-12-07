@@ -5939,6 +5939,18 @@ impl<'a> FnLower<'a> {
                 self.switch_to(good);
                 Ok(self.unit())
             }
+            // IR v1.22 (STD-5): `process::exit(code)` ends the program.
+            Some(CallTarget::BuiltinFn { path }) if path == "std::process::exit" => {
+                let [code] = args else {
+                    return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                };
+                if self.ty_of(code)? != Ty::I32 {
+                    return Err(LowerError::MissingFact("exit code type".into()));
+                }
+                let c = self.expr(code)?;
+                self.terminate(Term::Exit(c));
+                Ok(self.unit())
+            }
             // UI-D30: `std` host operations through the standard table.
             Some(CallTarget::BuiltinFn { path })
                 if crate::ir::std_host_table()
@@ -6630,6 +6642,7 @@ fn prune_unreachable(mut blocks: Vec<Block>) -> Vec<Block> {
             | Term::Trap(_)
             | Term::TrapLocated { .. }
             | Term::TrapBounds { .. }
+            | Term::Exit(_)
             | Term::Unreachable => {}
         }
     }

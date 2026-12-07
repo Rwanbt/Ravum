@@ -531,6 +531,17 @@ impl HotEngine {
         // Conservative: any `Print` or heap instruction anywhere in the
         // module refuses a real-time entry.
         if self.kind.is_real_time() {
+            // IR v1.22: ending the process is I/O too (INV-05).
+            if ir.functions.iter().any(|f| {
+                f.blocks
+                    .iter()
+                    .any(|b| matches!(b.term, ravum_lang_ir::ir::Term::Exit(_)))
+            }) {
+                return Err(Refusal::Invalid(format!(
+                    "{}: real-time entry may reach `process::exit` (INV-05)",
+                    self.entry
+                )));
+            }
             let mut kinds = ir
                 .functions
                 .iter()

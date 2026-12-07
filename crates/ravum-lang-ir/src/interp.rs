@@ -54,6 +54,8 @@ pub enum RunOutcome {
     Diverge,
     /// Call depth limit, missing entry, bad arguments: no result.
     Fault(String),
+    /// IR v1.22: `process::exit(code)` ended the program.
+    Exit(i32),
 }
 
 impl RunOutcome {
@@ -65,6 +67,7 @@ impl RunOutcome {
             RunOutcome::Panic(m) => format!("panic: {m}"),
             RunOutcome::Diverge => "diverge".to_string(),
             RunOutcome::Fault(m) => format!("fault: {m}"),
+            RunOutcome::Exit(c) => format!("exit {c}"),
         }
     }
 }
@@ -76,6 +79,7 @@ enum Stop {
     Panic(String),
     Diverge,
     Fault(String),
+    Exit(i32),
 }
 
 /// Inclusive range of an integer whose bounds fit in `i128`. `u128` deliberately
@@ -240,6 +244,7 @@ fn run_with_output_here<'a>(
         Err(Stop::Panic(s)) => RunOutcome::Panic(s),
         Err(Stop::Diverge) => RunOutcome::Diverge,
         Err(Stop::Fault(s)) => RunOutcome::Fault(s),
+        Err(Stop::Exit(c)) => RunOutcome::Exit(c),
     };
     let r = match r {
         RunOutcome::Value(_) => match m.out.ui.finish() {
@@ -291,6 +296,7 @@ fn run_dsp_here(
     let stop = |e: Stop| match e {
         Stop::Panic(s) => RunOutcome::Panic(s),
         Stop::Diverge => RunOutcome::Diverge,
+        Stop::Exit(c) => RunOutcome::Exit(c),
         Stop::Fault(s) => RunOutcome::Fault(s),
     };
     if let Some(init) = init {
@@ -891,6 +897,12 @@ impl<'m> Machine<'m> {
                 Term::Return(Some(x)) => return Ok(slots[*x as usize]),
                 Term::Return(None) => return Ok(Val::Unit),
                 Term::Trap(m) => return Err(self.trap(m)),
+                Term::Exit(code) => {
+                    let Val::Int(Ty::I32, c) = slots[*code as usize] else {
+                        return Err(Stop::Fault("exit code is not i32".into()));
+                    };
+                    return Err(Stop::Exit(c as i32));
+                }
                 Term::TrapLocated {
                     kind,
                     file,

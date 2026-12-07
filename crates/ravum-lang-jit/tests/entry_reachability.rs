@@ -1,7 +1,7 @@
 //! `lower_for` / `compile_source_for`: only what the entry reaches must be
-//! covered by the IR. An uncovered construct elsewhere (here `process::exit`,
-//! which the IR still refuses; `env::args` lowers to a host operation since
-//! UI-D30) does not
+//! covered by the IR. An uncovered construct elsewhere (here `thread::spawn`,
+//! which the IR still refuses by design, decision D1b; `env::args` and
+//! `process::exit` lower since UI-D30 and IR 1.22) does not
 //! block an entry that never calls it; an entry that does reach an uncovered
 //! construct is refused, naming the function; the strict `compile_source`
 //! keeps refusing the whole program.
@@ -11,7 +11,7 @@ use ravum_lang_ir::{compile_source, compile_source_for, CompileError};
 use ravum_lang_jit::{compile, DEFAULT_FUEL};
 
 const SOURCE: &str = r#"
-use std::process;
+use std::thread;
 use std::io;
 fn total(n: i64) -> i64 {
     let mut s: i64 = 0;
@@ -22,7 +22,11 @@ fn total(n: i64) -> i64 {
 }
 fn helper(i: i64) -> i64 { i * 2 }
 fn compute() -> i64 { total(10) }
-fn argc() -> usize { process::exit(3) }
+fn work(x: i64) -> i64 { x }
+fn argc() -> usize {
+    let h: JoinHandle<i64> = thread::spawn(work, 1);
+    thread::join(h) as usize
+}
 fn uses_argc() -> i64 { argc() as i64 }
 fn main() {
     let n = argc();
@@ -59,11 +63,11 @@ fn an_entry_that_avoids_host_io_lowers_and_runs() {
 fn an_entry_that_reaches_host_io_is_refused_naming_the_function() {
     let w = unsupported(compile_source_for(SOURCE, &["uses_argc"]));
     assert!(
-        w.contains("std::process::exit") && w.contains("in `argc`"),
+        w.contains("std::thread::spawn") && w.contains("in `argc`"),
         "{w}"
     );
     let w = unsupported(compile_source_for(SOURCE, &["main"]));
-    assert!(w.contains("std::process::exit"), "{w}");
+    assert!(w.contains("std::thread::spawn"), "{w}");
     // Several entries: one reaching host I/O is enough to refuse.
     let w = unsupported(compile_source_for(SOURCE, &["compute", "uses_argc"]));
     assert!(w.contains("in `argc`"), "{w}");
@@ -72,7 +76,7 @@ fn an_entry_that_reaches_host_io_is_refused_naming_the_function() {
 #[test]
 fn the_strict_lowering_still_refuses_the_whole_program() {
     let w = unsupported(compile_source(SOURCE));
-    assert!(w.contains("std::process::exit"), "{w}");
+    assert!(w.contains("std::thread::spawn"), "{w}");
 }
 
 #[test]

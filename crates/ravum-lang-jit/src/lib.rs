@@ -91,6 +91,8 @@ pub(crate) const CODE_UI_PANIC: u32 = u32::MAX - 5;
 /// IR v1.20: the host broke its own table (wrong result kind), or a run
 /// without a host reached a host operation.
 pub(crate) const CODE_HOST_FAULT: u32 = u32::MAX - 6;
+/// IR v1.22: `process::exit`; the code is in `scratch`.
+pub(crate) const CODE_EXIT: u32 = u32::MAX - 7;
 pub(crate) const HEAP_PANICS: [&str; 2] = ["too many arenas in this run", "arena is full"];
 
 /// A compiled IR module, ready to run.
@@ -582,6 +584,12 @@ pub(crate) fn compile_funcs(
                         let m = Term::located_message(*kind, file, *line, *col);
                         let code = g.msg(&m);
                         g.set_code_and_return(code);
+                    }
+                    Term::Exit(code) => {
+                        let c = g.get(*code);
+                        let w = g.b.ins().uextend(types::I64, c);
+                        g.b.ins().store(MemFlags::trusted(), w, g.ctxp, 32);
+                        g.set_code_and_return(CODE_EXIT);
                     }
                     Term::TrapBounds { len, index } => {
                         let (l, i) = (g.get(*len), g.get(*index));
@@ -2499,6 +2507,7 @@ pub(crate) fn decode_outcome(ctx: &Ctx, val: Val, messages: &[String]) -> RunOut
         }
         CODE_BAD_HANDLE => RunOutcome::Fault("invalid object handle".into()),
         CODE_NO_HEAP => RunOutcome::Fault("heap use in a real-time entry".into()),
+        CODE_EXIT => RunOutcome::Exit(ctx.scratch as u32 as i32),
         CODE_HOST_FAULT => RunOutcome::Fault(format!(
             "host operation {} broke its declared signature, or no host was given",
             ctx.scratch

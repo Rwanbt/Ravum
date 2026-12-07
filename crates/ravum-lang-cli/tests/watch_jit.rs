@@ -386,11 +386,11 @@ fn watch_jit_watches_a_multi_file_package() {
     assert!(lines.last().unwrap().ends_with("value i64 37"), "{lines:?}");
 
     // Adversarial: the entry now reaches a construct the IR still refuses
-    // (`process::exit`): refused, naming the construct and the function;
+    // (`thread::spawn`, decision D1b): refused, naming the construct and the function;
     // the previous version stays active.
     let text = std::fs::read_to_string(&root).unwrap().replace(
         "fn check() -> i64 {\n    calc::square(6) + env::args().len() as i64",
-        "fn bye() -> i64 {\n    std::process::exit(3)\n}\n\nfn check() -> i64 {\n    calc::square(6) + bye()",
+        "fn work(x: i64) -> i64 {\n    x\n}\n\nfn bye() -> i64 {\n    let h: JoinHandle<i64> = std::thread::spawn(work, 1);\n    std::thread::join(h)\n}\n\nfn check() -> i64 {\n    calc::square(6) + bye()",
     );
     assert!(text.contains("bye()"), "{text}");
     std::fs::write(&root, text).unwrap();
@@ -398,7 +398,7 @@ fn watch_jit_watches_a_multi_file_package() {
     assert!(
         lines
             .iter()
-            .any(|l| l.contains("std::process::exit") && l.contains("(in `bye`)")),
+            .any(|l| l.contains("std::thread::spawn") && l.contains("(in `bye`)")),
         "{lines:?}"
     );
     let _ = child.wait();
