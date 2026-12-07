@@ -318,8 +318,9 @@ fn watch_jit_ignores_a_rewrite_with_the_same_contents() {
 
 /// A package with module files: every file of `src/` is watched, an edit in
 /// a module recompiles only the function that changed, an ill-typed edit in a
-/// module is reported at its own file, and `main`'s host I/O does not block
-/// an entry that never reaches it (only what the entry reaches is lowered).
+/// module is reported at its own file, host I/O reached by the entry runs
+/// with the standard host (UI-D30), and a construct the IR still refuses is
+/// refused naming its function while the previous version stays active.
 #[test]
 fn watch_jit_watches_a_multi_file_package() {
     let dir = package(
@@ -339,7 +340,7 @@ fn watch_jit_watches_a_multi_file_package() {
         "--entry",
         "check",
         "--max-rebuilds",
-        "4",
+        "5",
         dir.to_str().unwrap(),
     ]);
     let first = until(&rx, "check() -> value i64 37");
@@ -373,19 +374,31 @@ fn watch_jit_watches_a_multi_file_package() {
     edit(&module, "    true\n", "    5\n");
     until(&rx, "check() -> value i64 41");
 
-    // Adversarial: the entry now reaches host I/O: refused, naming the
-    // construct and the function; the previous version stays active.
+    // UI-D30: the entry now reaches host I/O (`env::args`): it runs on the
+    // JIT with the standard host (program name only: 1 argument).
     let root = dir.join("src/main.rv");
     edit(
         &root,
         "calc::square(6) + calc::offset()",
         "calc::square(6) + env::args().len() as i64",
     );
+    let lines = until(&rx, "check() -> ");
+    assert!(lines.last().unwrap().ends_with("value i64 37"), "{lines:?}");
+
+    // Adversarial: the entry now reaches a construct the IR still refuses
+    // (`process::exit`): refused, naming the construct and the function;
+    // the previous version stays active.
+    let text = std::fs::read_to_string(&root).unwrap().replace(
+        "fn check() -> i64 {\n    calc::square(6) + env::args().len() as i64",
+        "fn bye() -> i64 {\n    std::process::exit(3)\n}\n\nfn check() -> i64 {\n    calc::square(6) + bye()",
+    );
+    assert!(text.contains("bye()"), "{text}");
+    std::fs::write(&root, text).unwrap();
     let lines = until(&rx, "previous version kept");
     assert!(
         lines
             .iter()
-            .any(|l| l.contains("std::env::args") && l.contains("(in `check`)")),
+            .any(|l| l.contains("std::process::exit") && l.contains("(in `bye`)")),
         "{lines:?}"
     );
     let _ = child.wait();

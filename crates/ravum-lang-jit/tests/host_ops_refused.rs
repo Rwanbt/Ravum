@@ -1,7 +1,8 @@
 //! IR v1.20 (UI-D30), lot c: the JIT executes host operations through the
 //! run's host, with the interpreter's exact contract (table equality before
 //! the first instruction, failure as a value, a lying host is a fault). The
-//! hot-swap engine has no host yet: it still refuses such a module by name.
+//! hot-swap engine runs them in an on-demand entry with the editor's host;
+//! a real-time entry still refuses them by name (INV-05).
 
 use ravum_lang_ir::interp::{run_with_host, Host, HostVal, RunOutcome};
 use ravum_lang_ir::ir::*;
@@ -275,14 +276,62 @@ fn the_jit_refuses_to_run_without_the_right_host() {
 }
 
 #[test]
-fn the_hot_engine_still_refuses_host_operations_by_name() {
+fn the_hot_engine_runs_host_operations_in_an_on_demand_entry() {
     let m = module();
-    let err = match HotEngine::start(&m, "main") {
-        Ok(_) => panic!("the hot engine accepted host operations"),
+    let (engine, mut runner) = HotEngine::start(&m, "main").unwrap();
+    assert_eq!(engine.host_ops(), m.host.as_ref());
+    let mut host = Fake::new(&["prog", "é😀 arg", "x"]);
+    let (r, out) = runner.run_nullary_with_host(engine.messages(), engine.host_ops(), &mut host);
+    assert_eq!(r.render(), "value () ()");
+    assert_eq!(out.stdout, "3 7.5 é😀 arg");
+    // Wrong table: refused before any call.
+    let mut other = Fake::new(&["p", "a"]);
+    other.table.version = "t2".into();
+    let (r, _) = runner.run_nullary_with_host(engine.messages(), engine.host_ops(), &mut other);
+    assert!(matches!(&r, RunOutcome::Fault(s) if s.contains("host table mismatch")));
+    assert!(other.calls.is_empty());
+    // No host: the host call stops the run (fail-closed), nothing printed.
+    let (r, out) = runner.run_nullary_with_output(engine.messages());
+    assert!(
+        matches!(&r, RunOutcome::Fault(s) if s.contains("no host")),
+        "{}",
+        r.render()
+    );
+    assert_eq!(out.stdout, "");
+}
+
+#[test]
+fn a_real_time_entry_still_refuses_host_operations_by_name() {
+    // INV-05: `fn gain(x: f64) -> f64` reaching a host call never runs on
+    // the audio thread: refused at start, naming the operation.
+    let mut m = module();
+    m.functions.push(Function {
+        name: "gain".into(),
+        params: 1,
+        ret: Ty::F64,
+        locals: vec![Ty::F64, Ty::Bool, Ty::Obj, Ty::Obj],
+        blocks: vec![Block {
+            insts: vec![Inst::HostOpCall {
+                op: 0,
+                args: vec![],
+                ok: 1,
+                value: Some(2),
+                message: 3,
+            }],
+            term: Term::Return(Some(0)),
+        }],
+        stack: vec![],
+        state_param: None,
+        state_result: false,
+        migrate_param: false,
+    });
+    m.validate().unwrap();
+    let err = match HotEngine::start(&m, "gain") {
+        Ok(_) => panic!("a real-time entry accepted host operations"),
         Err(e) => format!("{e:?}"),
     };
     assert!(
-        err.contains("host operations are not supported by the JIT yet: `args` (in `main`)"),
+        err.contains("host operations are not supported by the JIT yet: `args`"),
         "{err}"
     );
 }

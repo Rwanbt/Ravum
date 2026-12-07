@@ -146,7 +146,14 @@ impl Session {
                 ));
             }
         } else {
-            let (outcome, out) = self.runner.run_nullary_with_output(self.engine.messages());
+            // UI-D30: a module calling `std::env`/`std::fs` gets the real
+            // standard host (program name = the entry), like `run` does.
+            let mut host = ravum_lang_ir::interp::StdHost::new(vec![self.entry.clone()]);
+            let (outcome, out) = self.runner.run_nullary_with_host(
+                self.engine.messages(),
+                self.engine.host_ops(),
+                &mut host,
+            );
             // The program's own output, as it printed it, then the result.
             if !out.stdout.is_empty() {
                 use std::io::Write;

@@ -245,6 +245,9 @@ pub struct HotEngine {
     /// A built version waiting for the runner's state snapshot (HR-1.7):
     /// (version, its module, the snapshot sequence number to wait past).
     migrating: Option<(Box<Version>, Module, u64)>,
+    /// IR v1.20: host operation table of the last built module (UI-D30);
+    /// the editor gives a host with exactly this table.
+    host_ops: Option<ravum_lang_ir::ir::HostTable>,
 }
 
 /// Fuel of one real-time **attempt** (V2-G10): each loop back-edge and each
@@ -307,6 +310,7 @@ impl HotEngine {
             ))
         })?;
         let mut engine = HotEngine {
+            host_ops: None,
             modules: BTreeMap::new(),
             slots: BTreeMap::new(),
             slot_sig: Vec::new(),
@@ -435,6 +439,11 @@ impl HotEngine {
     }
 
     /// Interned trap messages (index = code - 3).
+    /// IR v1.20: the host table the current code expects, if any.
+    pub fn host_ops(&self) -> Option<&ravum_lang_ir::ir::HostTable> {
+        self.host_ops.as_ref()
+    }
+
     pub fn messages(&self) -> &[String] {
         &self.messages
     }
@@ -489,7 +498,16 @@ impl HotEngine {
     fn build(&mut self, ir: &Module) -> Result<(Box<Version>, UpdateReport), Refusal> {
         let started = Instant::now();
         ir.validate().map_err(Refusal::Invalid)?;
-        crate::refuse_host_ops(ir).map_err(Refusal::Invalid)?;
+        // UI-D30: host operations only in an on-demand entry run by the
+        // editor with a host; real-time and UI host-call entries refuse them
+        // by name (INV-05: no host call on the audio thread).
+        if !matches!(self.kind, EntryKind::Nullary(_)) {
+            crate::refuse_host_ops(ir).map_err(|e| {
+                Refusal::Invalid(format!(
+                    "{e}; a real-time or UI entry never calls the host (INV-05)"
+                ))
+            })?;
+        }
         if let Some(state) = &ir.state {
             if state.has_heap_handles {
                 return Err(Refusal::EntrySignature(format!(
@@ -624,6 +642,7 @@ impl HotEngine {
             entry_slot,
             bufs: None,
         });
+        self.host_ops = ir.host.clone();
         Ok((version, report))
     }
 
@@ -1016,6 +1035,40 @@ impl RtRunner {
         ravum_lang_ir::interp::Output,
     ) {
         let mut sink = crate::exec::OutputSink::new(messages);
+        self.ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
+        let r = self.run_nullary_inner(messages);
+        self.ctx.out = 0;
+        let r = crate::finish_ui(r, &sink.out);
+        (crate::with_note(r, &sink.out), sink.out)
+    }
+
+    /// [`RtRunner::run_nullary_with_output`] with the editor's host (IR v1.20,
+    /// UI-D30). `expected` must be [`HotEngine::host_ops`]; a host whose
+    /// table differs is refused before the first instruction.
+    pub fn run_nullary_with_host(
+        &mut self,
+        messages: &[String],
+        expected: Option<&ravum_lang_ir::ir::HostTable>,
+        host: &mut (dyn ravum_lang_ir::interp::Host + Send),
+    ) -> (
+        ravum_lang_ir::interp::RunOutcome,
+        ravum_lang_ir::interp::Output,
+    ) {
+        let Some(table) = expected else {
+            return self.run_nullary_with_output(messages);
+        };
+        if host.table() != table {
+            return (
+                ravum_lang_ir::interp::RunOutcome::Fault(format!(
+                    "host table mismatch: module expects `{}`, host provides `{}`",
+                    table.version,
+                    host.table().version
+                )),
+                Default::default(),
+            );
+        }
+        let mut sink = crate::exec::OutputSink::new(messages);
+        sink.host = Some((crate::exec::erase_host(host), table.ops.clone()));
         self.ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
         let r = self.run_nullary_inner(messages);
         self.ctx.out = 0;
