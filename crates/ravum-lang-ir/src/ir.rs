@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.21";
+pub const IR_VERSION: &str = "ravum-ir-1.22";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -798,6 +798,11 @@ pub enum Term {
         len: Local,
         index: Local,
     },
+    /// IR v1.22 (STD-5, `std::process::exit`): the program ends with the
+    /// `i32` exit code in this local. Not a panic: no message, the output
+    /// written so far stays. Never allowed on the audio thread (a real-time
+    /// entry refuses it like any I/O).
+    Exit(Local),
     /// Never reached when the program was accepted by the checker.
     Unreachable,
 }
@@ -1393,6 +1398,12 @@ impl Module {
                         }
                     }
                     Term::TrapLocated { .. } => {}
+                    Term::Exit(code) => {
+                        l(*code)?;
+                        if f.locals[*code as usize] != Ty::I32 {
+                            return Err(format!("{}: exit code is not i32", f.name));
+                        }
+                    }
                     Term::TrapBounds { len, index } => {
                         for x in [*len, *index] {
                             l(x)?;
