@@ -35,8 +35,18 @@ fn exit_stops_all_three_engines_at_the_same_point() {
             .unwrap();
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert_eq!(stdout, "start\n0\n1\n2\nbye\n", "exit({code}) rustc");
-        // `ravum-lang run` forwards the program's status.
-        assert_eq!(out.status.code(), Some(posix), "exit({code}) status");
+        // `ravum-lang run` forwards the program's status (`child_exit_code`:
+        // 1..=255 as is, anything else reported as 1). STD-5.4: the OS
+        // status is platform-dependent — POSIX keeps the low 8 bits, Windows
+        // the 32-bit value (so 256 and -1 fall outside 1..=255 there).
+        let requested: i32 = code.parse().unwrap();
+        let os_status = if cfg!(unix) { posix } else { requested };
+        let expected = if os_status == 0 || (1..=255).contains(&os_status) {
+            os_status
+        } else {
+            1
+        };
+        assert_eq!(out.status.code(), Some(expected), "exit({code}) status");
 
         let ir = compile_source(&src).unwrap();
         let (i, iout) = run_with_output(&ir, "main", DEFAULT_STEPS);
