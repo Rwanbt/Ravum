@@ -3,7 +3,7 @@
 //! (`ravum-std-host-1`). The interpreter with the real `StdHost` prints the
 //! same bytes as `ravum-lang run` (rustc): arguments, environment, file
 //! written then read back, `Err` messages of a missing file and a missing
-//! variable. The JIT refuses host operations by name until its own lot.
+//! variable — and so does the JIT with the same host (lot c).
 
 use std::process::Command;
 
@@ -75,6 +75,8 @@ fn std_host_calls_print_the_same_bytes_on_rustc_and_the_interpreter() {
     let pkg = package("pkg");
     let work_rustc = pkg.join("work-rustc");
     let work_ir = pkg.join("work-ir");
+    let work_jit = pkg.join("work-jit");
+    std::fs::create_dir_all(&work_jit).unwrap();
     std::fs::create_dir_all(&work_rustc).unwrap();
     std::fs::create_dir_all(&work_ir).unwrap();
 
@@ -128,11 +130,29 @@ fn std_host_calls_print_the_same_bytes_on_rustc_and_the_interpreter() {
         std::fs::read_to_string(work_ir.join("out.txt")).unwrap(),
         "é😀\nline2"
     );
+    // Third engine: the JIT with the same standard host.
+    let mut host = StdHost::new(vec![
+        "stdhost".into(),
+        work_jit.to_str().unwrap().into(),
+        "second arg".into(),
+    ]);
+    let compiled = ravum_lang_jit::compile(&ir).unwrap();
+    let (rj, jout) = compiled.run_with_host("main", ravum_lang_jit::DEFAULT_FUEL, &mut host);
+    assert_eq!(rj.render(), "value () ()", "{}", jout.stderr);
+    assert_eq!(
+        jout.stdout.replace(work_jit.to_str().unwrap(), "<WORK>"),
+        reference,
+        "JIT"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work_jit.join("out.txt")).unwrap(),
+        "é😀\nline2"
+    );
     let _ = std::fs::remove_dir_all(&pkg);
 }
 
 #[test]
-fn a_std_host_module_never_runs_without_its_host_nor_on_the_jit() {
+fn a_std_host_module_never_runs_without_its_host_on_any_engine() {
     let ir = compile_source(SOURCE).unwrap();
     let (r, out) = run_with_output(&ir, "main", DEFAULT_STEPS);
     assert!(
@@ -141,16 +161,15 @@ fn a_std_host_module_never_runs_without_its_host_nor_on_the_jit() {
         r.render()
     );
     assert_eq!(out.stdout, "");
-    let err = match ravum_lang_jit::compile(&ir) {
-        Ok(_) => panic!("the JIT compiled host operations"),
-        Err(e) => e.to_string(),
-    };
+    let (r, out) = ravum_lang_jit::compile(&ir)
+        .unwrap()
+        .run_with_output("main", ravum_lang_jit::DEFAULT_FUEL);
     assert!(
-        err.contains(
-            "host operations are not supported by the JIT yet: `std::env::args` (in `main`)"
-        ),
-        "{err}"
+        matches!(&r, RunOutcome::Fault(s) if s.contains("no host")),
+        "{}",
+        r.render()
     );
+    assert_eq!(out.stdout, "");
 }
 
 #[test]
@@ -170,6 +189,17 @@ fn an_infallible_host_call_that_fails_stops_the_run_never_invents_a_value() {
     let ir = compile_source(SOURCE).unwrap();
     let mut host = Broken(ravum_lang_ir::ir::std_host_table());
     let (r, out) = run_with_host(&ir, "main", DEFAULT_STEPS, &mut host);
+    assert_eq!(
+        r.render(),
+        "panic: host operation `std::env::args` failed: argv unavailable"
+    );
+    assert_eq!(out.stdout, "");
+    let mut host = Broken(ravum_lang_ir::ir::std_host_table());
+    let (r, out) = ravum_lang_jit::compile(&ir).unwrap().run_with_host(
+        "main",
+        ravum_lang_jit::DEFAULT_FUEL,
+        &mut host,
+    );
     assert_eq!(
         r.render(),
         "panic: host operation `std::env::args` failed: argv unavailable"

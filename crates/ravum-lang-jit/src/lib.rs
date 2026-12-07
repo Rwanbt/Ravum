@@ -88,6 +88,9 @@ pub(crate) const CODE_VEC_OOB: u32 = u32::MAX - 3;
 pub(crate) const CODE_HEAP_PANIC: u32 = u32::MAX - 4;
 /// IR v1.14: a UI queue error; `scratch` is its stable numeric code.
 pub(crate) const CODE_UI_PANIC: u32 = u32::MAX - 5;
+/// IR v1.20: the host broke its own table (wrong result kind), or a run
+/// without a host reached a host operation.
+pub(crate) const CODE_HOST_FAULT: u32 = u32::MAX - 6;
 pub(crate) const HEAP_PANICS: [&str; 2] = ["too many arenas in this run", "arena is full"];
 
 /// A compiled IR module, ready to run.
@@ -185,6 +188,7 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     jb.symbol("rv_fmod", rv_fmod as *const u8);
     jb.symbol("rv_fmodf", rv_fmodf as *const u8);
     jb.symbol("rv_libm", rv_libm as *const u8);
+    jb.symbol("rv_host_call", exec::rv_host_call as *const u8);
     jb.symbol("rv_print", exec::rv_print as *const u8);
     jb.symbol("rv_print128", exec::rv_print128 as *const u8);
     jb.symbol("rv_heap", exec::rv_heap as *const u8);
@@ -196,9 +200,8 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     Ok(JITModule::new(jb))
 }
 
-/// IR v1.20: host operations (UI-D30) run on the reference interpreter
-/// only until the JIT path lands with its own oracle; until then the JIT
-/// refuses such a module by name instead of compiling it.
+/// IR v1.20: the hot-swap engine has no host yet (its entries run without
+/// one): it refuses a module with host operations by name.
 pub fn refuse_host_ops(ir: &Module) -> Result<(), String> {
     for f in &ir.functions {
         for b in &f.blocks {
@@ -224,7 +227,6 @@ pub fn refuse_host_ops(ir: &Module) -> Result<(), String> {
 /// Compile every function of `ir`.
 pub fn compile(ir: &Module) -> Result<Compiled, JitError> {
     ir.validate().map_err(JitError::Invalid)?;
-    refuse_host_ops(ir).map_err(JitError::Invalid)?;
     let mut module = new_jit_module()?;
     let all: Vec<usize> = (0..ir.functions.len()).collect();
     let slots: Vec<u32> = (0..ir.functions.len() as u32).collect();
@@ -312,6 +314,14 @@ pub(crate) fn compile_funcs(
         .map_err(|e| JitError::Codegen(e.to_string()))?;
 
     let ptr_ty = module.target_config().pointer_type();
+    let mut host_call_sig = module.make_signature();
+    for t in [ptr_ty, types::I32, ptr_ty, types::I32] {
+        host_call_sig.params.push(AbiParam::new(t));
+    }
+    host_call_sig.returns.push(AbiParam::new(types::I64));
+    let host_call = module
+        .declare_function("rv_host_call", Linkage::Import, &host_call_sig)
+        .map_err(|e| JitError::Codegen(e.to_string()))?;
     let mut print_sig = module.make_signature();
     for t in [ptr_ty, types::I32, types::I32, types::I64] {
         print_sig.params.push(AbiParam::new(t));
@@ -430,6 +440,7 @@ pub(crate) fn compile_funcs(
             let divrem_ref = module.declare_func_in_func(divrem, b.func);
             let wide_mul_ref = module.declare_func_in_func(wide_mul, b.func);
             let libm_ref = module.declare_func_in_func(libm, b.func);
+            let host_call_ref = module.declare_func_in_func(host_call, b.func);
             let from_float_ref = module.declare_func_in_func(from_float, b.func);
             let to_f32_ref = module.declare_func_in_func(to_f32, b.func);
             let to_f64_ref = module.declare_func_in_func(to_f64, b.func);
@@ -482,6 +493,7 @@ pub(crate) fn compile_funcs(
                 wide_mul: wide_mul_ref,
                 divrem: divrem_ref,
                 libm: libm_ref,
+                host_call: host_call_ref,
             };
             // Depth check on entry.
             let depth = g.b.ins().load(types::I32, MemFlags::trusted(), ctxp, 4);
@@ -681,6 +693,8 @@ struct Gen<'a, 'f> {
     divrem: cranelift_codegen::ir::FuncRef,
     /// IR v1.21: `rv_libm(code, a, b)`.
     libm: cranelift_codegen::ir::FuncRef,
+    /// IR v1.20: `rv_host_call(ctx, op, args, n)`.
+    host_call: cranelift_codegen::ir::FuncRef,
 }
 
 impl Gen<'_, '_> {
@@ -890,10 +904,60 @@ impl Gen<'_, '_> {
         let [fmod, fmodf, print, print128, heap, _divrem, from_float, to_f32, to_f64, _wide_mul] =
             hosts;
         match inst {
-            // Unreachable: both entry points (`compile`, the hot engine)
-            // refuse such a module before code generation
-            // (`refuse_host_ops`).
-            Inst::HostOpCall { .. } => {}
+            // IR v1.20 (UI-D30): argument words in a stack array, one call
+            // to the run's host; `scratch` = ok, `scratch2` = message.
+            Inst::HostOpCall {
+                op,
+                args,
+                ok,
+                value,
+                message,
+            } => {
+                let n = args.len();
+                let slot =
+                    self.b
+                        .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                            (8 * n.max(1)) as u32,
+                            3,
+                        ));
+                for (i, a) in args.iter().enumerate() {
+                    let t = self.local_ty(*a);
+                    let v = self.get(*a);
+                    let w = self.emit_word(t, v);
+                    self.b.ins().stack_store(w, slot, (8 * i) as i32);
+                }
+                let addr = self.b.ins().stack_addr(types::I64, slot, 0);
+                let opv = self.b.ins().iconst(types::I32, *op as i64);
+                let nv = self.b.ins().iconst(types::I32, n as i64);
+                let ctxp = self.ctxp;
+                let call = self.b.ins().call(self.host_call, &[ctxp, opv, addr, nv]);
+                let r = self.b.inst_results(call)[0];
+                let code = self
+                    .b
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), self.ctxp, 0);
+                let stop = self.stop_block();
+                let cont = self.b.create_block();
+                self.b.ins().brif(code, stop, &[code], cont, &[]);
+                self.b.switch_to_block(cont);
+                let okw = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlags::trusted(), self.ctxp, 32);
+                let okv = self.emit_unword(Ty::Bool, okw);
+                self.set(*ok, okv);
+                let msg = self
+                    .b
+                    .ins()
+                    .load(types::I64, MemFlags::trusted(), self.ctxp, 40);
+                self.set(*message, msg);
+                if let Some(d) = value {
+                    let t = self.local_ty(*d);
+                    let v = self.emit_unword(t, r);
+                    self.set(*d, v);
+                }
+            }
             Inst::Heap { dst, op, a, b } => {
                 let w = |me: &mut Self, x: &Option<u32>| match x {
                     Some(l) => {
@@ -1727,6 +1791,8 @@ pub(crate) mod exec {
     #![allow(unsafe_code)]
 
     use super::Ctx;
+    use ravum_lang_ir::interp::{Host, HostVal};
+    use ravum_lang_ir::ir::HostOpSig;
 
     /// Arm the stack guard of `ctx` from the current stack position.
     fn arm(ctx: &mut Ctx) {
@@ -1785,6 +1851,9 @@ pub(crate) mod exec {
         pub heap: ravum_lang_ir::heap::Heap,
         texts: *const String,
         n: usize,
+        /// IR v1.20: the run's host and its table, when it has one. The
+        /// pointer is valid for the whole run (`Compiled::run_with_host`).
+        pub(crate) host: Option<(*mut (dyn Host + Send), Vec<HostOpSig>)>,
     }
 
     impl OutputSink {
@@ -1794,6 +1863,69 @@ pub(crate) mod exec {
                 heap: Default::default(),
                 texts: texts.as_ptr(),
                 n: texts.len(),
+                host: None,
+            }
+        }
+
+        /// One host operation on argument words; `Ok((ok, value, message))`
+        /// or `Err(code)` to stop the run.
+        fn host_call(&mut self, op: u32, words: &[u64]) -> Result<(bool, u64, u64), u32> {
+            use ravum_lang_ir::ir::{HeapOp, HostTy};
+            let Some((host, sigs)) = self.host.as_ref() else {
+                return Err(super::CODE_HOST_FAULT);
+            };
+            let host = *host;
+            let sig = sigs.get(op as usize).ok_or(super::CODE_HOST_FAULT)?.clone();
+            if sig.params.len() != words.len() {
+                return Err(super::CODE_HOST_FAULT);
+            }
+            let bad = |_| super::CODE_BAD_HANDLE;
+            let mut vals = Vec::with_capacity(words.len());
+            for (w, kind) in words.iter().zip(&sig.params) {
+                vals.push(match kind {
+                    HostTy::Unit => HostVal::Unit,
+                    HostTy::Bool => HostVal::Bool(w & 1 == 1),
+                    HostTy::I64 => HostVal::I64(*w as i64),
+                    HostTy::U64 => HostVal::U64(*w),
+                    HostTy::F64 => HostVal::F64(f64::from_bits(*w)),
+                    HostTy::Str => HostVal::Str(self.heap.str(*w).map_err(bad)?.to_string()),
+                    HostTy::StrVec => {
+                        let n = self.heap.op(HeapOp::VecLen, *w, 0).map_err(bad)?;
+                        let mut items = Vec::with_capacity(n as usize);
+                        for i in 0..n {
+                            let h = self.heap.op(HeapOp::VecGet, *w, i).map_err(bad)?;
+                            items.push(self.heap.str(h).map_err(bad)?.to_string());
+                        }
+                        HostVal::StrVec(items)
+                    }
+                });
+            }
+            // SAFETY: `host` points at the `&mut dyn Host` that
+            // `run_with_host` borrows for the whole run; nothing else uses it
+            // while compiled code runs on this thread.
+            let answer = unsafe { (*host).call(op, vals) };
+            match answer {
+                Ok(v) if v.kind() == sig.ret => {
+                    let word = match v {
+                        HostVal::Unit => 0,
+                        HostVal::Bool(b) => b as u64,
+                        HostVal::I64(x) => x as u64,
+                        HostVal::U64(x) => x,
+                        HostVal::F64(x) => x.to_bits(),
+                        HostVal::Str(t) => self.heap.text(&t).map_err(bad)?,
+                        HostVal::StrVec(items) => {
+                            let h = self.heap.op(HeapOp::VecNew, 0, 0).map_err(bad)?;
+                            for t in items {
+                                let s = self.heap.text(&t).map_err(bad)?;
+                                self.heap.op(HeapOp::VecPush, h, s).map_err(bad)?;
+                            }
+                            h
+                        }
+                    };
+                    Ok((true, word, 0))
+                }
+                Ok(_) => Err(super::CODE_HOST_FAULT),
+                Err(text) => Ok((false, 0, self.heap.text(&text).map_err(bad)?)),
             }
         }
 
@@ -1965,6 +2097,39 @@ pub(crate) mod exec {
     /// `Ctx`, `ctx.out` is 0 or the caller's live `OutputSink`. Errors set
     /// `ctx.code` (the compiled code then stops): `trap` is the interned
     /// `index out of bounds` code; heap faults use the reserved codes.
+    /// IR v1.20: the run's host as a raw pointer stored in the sink.
+    /// SAFETY of the lifetime erasure: the pointer is only dereferenced by
+    /// `rv_host_call` while `Compiled::run_with_host` keeps `host` mutably
+    /// borrowed (the sink does not outlive that call).
+    pub(crate) fn erase_host(host: &mut (dyn Host + Send)) -> *mut (dyn Host + Send + 'static) {
+        let raw: *mut (dyn Host + Send + '_) = host;
+        unsafe { std::mem::transmute(raw) }
+    }
+
+    /// IR v1.20 (UI-D30): one host operation. Same SAFETY argument as
+    /// `rv_heap`; `args` points at `n` argument words in the caller's frame.
+    pub extern "C" fn rv_host_call(ctx: *mut Ctx, op: u32, args: *const u64, n: u32) -> u64 {
+        let ctx = unsafe { &mut *ctx };
+        if ctx.out == 0 {
+            ctx.code = super::CODE_NO_HEAP;
+            return 0;
+        }
+        let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
+        let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
+        match sink.host_call(op, words) {
+            Ok((ok, value, message)) => {
+                ctx.scratch = ok as u64;
+                ctx.scratch2 = message;
+                value
+            }
+            Err(code) => {
+                ctx.code = code;
+                ctx.scratch = op as u64;
+                0
+            }
+        }
+    }
+
     pub extern "C" fn rv_heap(ctx: *mut Ctx, op: u32, a: u64, b: u64, c: u64, trap: u32) -> u64 {
         use ravum_lang_ir::heap::HeapStop;
         let ctx = unsafe { &mut *ctx };
@@ -2165,11 +2330,55 @@ impl Compiled {
         self.run_with_output(entry, fuel).0
     }
 
+    /// [`Compiled::run_with_output`] with the application host (IR v1.20,
+    /// UI-D30). The host's table must equal the module's, else the run is
+    /// refused before the first instruction (same rule as the interpreter).
+    pub fn run_with_host(
+        &self,
+        entry: &str,
+        fuel: u64,
+        host: &mut (dyn ravum_lang_ir::interp::Host + Send),
+    ) -> (RunOutcome, ravum_lang_ir::interp::Output) {
+        let Some(want) = &self.ir.host else {
+            return self.run_inner(entry, fuel, None);
+        };
+        if host.table() != want {
+            return (
+                RunOutcome::Fault(format!(
+                    "host table mismatch: module expects `{}`, host provides `{}`",
+                    want.version,
+                    host.table().version
+                )),
+                Default::default(),
+            );
+        }
+        let raw = exec::erase_host(host);
+        self.run_inner(entry, fuel, Some((raw, want.ops.clone())))
+    }
+
     /// [`Compiled::run`], also returning what the program printed.
     pub fn run_with_output(
         &self,
         entry: &str,
         fuel: u64,
+    ) -> (RunOutcome, ravum_lang_ir::interp::Output) {
+        if self.ir.host.is_some() {
+            return (
+                RunOutcome::Fault("module needs host operations but no host was given".into()),
+                Default::default(),
+            );
+        }
+        self.run_inner(entry, fuel, None)
+    }
+
+    fn run_inner(
+        &self,
+        entry: &str,
+        fuel: u64,
+        host: Option<(
+            *mut (dyn ravum_lang_ir::interp::Host + Send),
+            Vec<ravum_lang_ir::ir::HostOpSig>,
+        )>,
     ) -> (RunOutcome, ravum_lang_ir::interp::Output) {
         let Some(id) = self.ir.func_id(entry) else {
             return (
@@ -2190,6 +2399,7 @@ impl Compiled {
             self.table[id as usize]
         } as *const u8;
         let mut sink = exec::OutputSink::new(&self.messages);
+        sink.host = host;
         let mut ctx = Ctx {
             code: 0,
             depth: 0,
@@ -2289,6 +2499,10 @@ pub(crate) fn decode_outcome(ctx: &Ctx, val: Val, messages: &[String]) -> RunOut
         }
         CODE_BAD_HANDLE => RunOutcome::Fault("invalid object handle".into()),
         CODE_NO_HEAP => RunOutcome::Fault("heap use in a real-time entry".into()),
+        CODE_HOST_FAULT => RunOutcome::Fault(format!(
+            "host operation {} broke its declared signature, or no host was given",
+            ctx.scratch
+        )),
         CODE_UI_PANIC => RunOutcome::Panic(
             ravum_lang_ir::UiError::from_code(ctx.scratch as u32)
                 .unwrap_or("ui: unknown error")
