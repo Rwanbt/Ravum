@@ -6,7 +6,8 @@
 //! named reason. A new system builtin fails this test until someone decides
 //! where it goes — it can never slip past the table silently.
 
-use ravum_lang_ir::ir::{std_host_table, HostTy};
+use ravum_lang_ir::interp::{Host, HostVal, StdHost};
+use ravum_lang_ir::ir::{std_host_table, std_host_table_v1, HostTy};
 use ravum_lang_sema::builtins::BUILTIN_FNS;
 use ravum_lang_sema::facts::Effect;
 
@@ -45,6 +46,7 @@ fn touches_system(effects: &[Effect]) -> bool {
 fn param_kind(ty: &str) -> Option<HostTy> {
     match ty {
         "&str" => Some(HostTy::Str),
+        "&Vec<i64>" => Some(HostTy::VecI64),
         "bool" => Some(HostTy::Bool),
         "i64" => Some(HostTy::I64),
         "u64" => Some(HostTy::U64),
@@ -61,6 +63,7 @@ fn ret_kind(ty: &str) -> Option<HostTy> {
         .and_then(|t| t.strip_suffix(", Error>"))
         .unwrap_or(ty);
     match inner {
+        "i128" => Some(HostTy::I128),
         "()" => Some(HostTy::Unit),
         "String" => Some(HostTy::Str),
         "Vec<String>" => Some(HostTy::StrVec),
@@ -111,8 +114,9 @@ fn every_host_op_matches_its_checker_signature() {
         );
         assert_eq!(ret_kind(sig.ret), Some(op.ret), "result of `{}`", op.name);
         assert!(
-            touches_system(sig.effects),
-            "`{}` is in the host table but declares no system effect",
+            touches_system(sig.effects)
+                || (op.name == "std::math::sum_i64" && sig.effects.is_empty()),
+            "`{}` is in the host table but is neither a system builtin nor the pure D6 operation",
             op.name
         );
     }
@@ -136,6 +140,42 @@ fn the_classification_lists_are_disjoint_and_name_existing_builtins() {
         assert!(
             !table.ops.iter().any(|op| op.name.starts_with(prefix)),
             "{prefix} is both refused and in the table"
+        );
+    }
+}
+
+#[test]
+fn d6_appends_one_operation_and_standard_hosts_dispatch_their_own_version() {
+    let v1 = std_host_table_v1();
+    let v2 = std_host_table();
+    assert_eq!(v1.version, "ravum-std-host-1");
+    assert_eq!(v2.version, "ravum-std-host-2");
+    let sum = v1.ops.len();
+    assert_eq!(sum, 6);
+    assert_eq!(v2.ops.len(), sum + 1);
+    assert_eq!(v2.ops[..sum], v1.ops);
+    assert_eq!(v2.ops[sum].name, "std::math::sum_i64");
+    assert_eq!(v2.ops[sum].params, [HostTy::VecI64]);
+    assert_eq!(v2.ops[sum].ret, HostTy::I128);
+    let mut legacy = StdHost::legacy_v1(vec!["app".into()]);
+    assert_eq!(legacy.table(), &v1);
+    assert_eq!(
+        legacy.call(0, vec![]),
+        Ok(HostVal::StrVec(vec!["app".into()]))
+    );
+    assert!(legacy
+        .call(sum as u32, vec![HostVal::VecI64(vec![])])
+        .is_err());
+    let mut host = StdHost::new(vec![]);
+    assert!(host.call(sum as u32, vec![HostVal::I64(0)]).is_err());
+    for (values, expected) in [
+        (vec![], 0),
+        (vec![i64::MIN; 3], 3 * i128::from(i64::MIN)),
+        (vec![i64::MAX; 300_000], 300_000 * i128::from(i64::MAX)),
+    ] {
+        assert_eq!(
+            host.call(sum as u32, vec![HostVal::VecI64(values)]),
+            Ok(HostVal::I128(expected))
         );
     }
 }

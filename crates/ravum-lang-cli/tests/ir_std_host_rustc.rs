@@ -1,6 +1,6 @@
 //! UI-D30 (decisions D1a/D1c of 2026-12-06): `std::env`, `std::fs` and
 //! `std::io::read_line` lower to typed host operations of the standard table
-//! (`ravum-std-host-1`). The interpreter with the real `StdHost` prints the
+//! (`ravum-std-host-2`). The interpreter with the real `StdHost` prints the
 //! same bytes as `ravum-lang run` (rustc): arguments, environment, file
 //! written then read back, `Err` messages of a missing file and a missing
 //! variable — and so does the JIT with the same host (lot c).
@@ -102,7 +102,7 @@ fn std_host_calls_print_the_same_bytes_on_rustc_and_the_interpreter() {
     let ir = compile_source(SOURCE).unwrap();
     assert_eq!(
         ir.host.as_ref().map(|t| t.version.as_str()),
-        Some("ravum-std-host-1")
+        Some("ravum-std-host-2")
     );
     // The test process's environment is the host's (`env::var`).
     std::env::set_var("RV_HOST_PROBE", "valeur é");
