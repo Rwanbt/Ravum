@@ -237,6 +237,13 @@ pub(super) fn builtin_method_stores_refs(path: &str) -> bool {
 }
 
 pub(super) fn field_type(ty: &Type, name: &str, facts: &Facts) -> Type {
+    // The builtin `Error` (STD-7.5, `struct Error { message: String }`) is
+    // not in `facts.structs`; without this its field read as `Type::Error`,
+    // i.e. Copy, so `e.message` could be moved twice (same rule as the type
+    // checker, `typeck/places.rs`).
+    if crate::builtins::is_error_type(ty) && name == "message" {
+        return Type::String;
+    }
     match ty {
         Type::Nominal { def, .. } => {
             if let Some(info) = facts.structs.get(def) {
