@@ -2366,6 +2366,30 @@ pub fn rv_assert_msg(condition: bool, message: &str, file: &str, line: u32, colu
     }
 }
 
+/// D6 (2026-12-08): `math::sum_i64`, exact (`i128` cannot overflow for
+/// fewer than 2^64 values). Large inputs are summed in parallel by scoped
+/// threads; the result does not depend on the split (integer addition).
+pub fn rv_math_sum_i64(values: &Vec<i64>) -> i128 {
+    const CHUNK: usize = 1 << 16;
+    let whole = |c: &[i64]| c.iter().map(|&x| x as i128).sum::<i128>();
+    if values.len() < 2 * CHUNK {
+        return whole(values);
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(values.len() / CHUNK)
+        .max(1);
+    let size = values.len().div_ceil(workers);
+    std::thread::scope(|s| {
+        let parts: Vec<_> = values.chunks(size).map(|c| s.spawn(move || whole(c))).collect();
+        parts
+            .into_iter()
+            .map(|p| p.join().expect("sum worker"))
+            .sum()
+    })
+}
+
 pub fn rv_assert_eq<T: std::fmt::Display + PartialEq + ?Sized>(
     left: &T,
     right: &T,

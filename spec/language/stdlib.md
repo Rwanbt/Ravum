@@ -227,6 +227,7 @@ Toutes `effects()` (pures).
 | STD-6.6 | `pow(a,b)`, `sin`, `cos`, `tan`, `exp`, `ln`, `log10` suivent l'implémentation `libm` de la plateforme : **précision non garantie**, non correctement arrondis, dépendants du CPU/OS. Ils sont **exclus des tests bit-exacts** (Q-STD-4) ; les cas de conformance n'assertent que des valeurs exactement représentables ou des tolérances explicites. | MUST |
 | STD-6.7 | Ne sont **pas** fournies : `asin`, `acos`, `atan`, `atan2`, `log2`, `powi`, `hypot`, `sinh`, `cosh`, `tanh`, `cbrt`, `trunc`, `signum`, `copysign`, `is_nan`, `is_finite`, `is_infinite`, `NAN`, `INFINITY`, `PI`, `E`. `NaN` s'obtient par `0.0/0.0`, `+inf` par `1.0/0.0`. | MUST |
 | STD-6.8 | Les fonctions trigonométriques et exponentielles existent donc dès Core 1.0, mais **sans garantie de précision** : un résultat dépendant de la `libm` ne doit jamais être asserté bit-à-bit. Les cas DSP déterministes (`+`, `*`) restent la référence des tests. | MUST |
+| STD-6.9 | `sum_i64(values: &Vec<i64>) -> i128` (décision D6 du 2026-12-08) : somme **exacte** des valeurs, pure, sans dépassement possible (moins de 2⁶⁴ valeurs `i64` tiennent dans un `i128`) ; vide → `0`. Le runtime de publication peut la paralléliser ; le moteur de développement la calcule séquentiellement (aucun thread dans l'IR, D1b) ; le résultat est identique par construction. | MUST |
 
 ```rv
 // POSITIF
