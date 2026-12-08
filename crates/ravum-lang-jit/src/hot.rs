@@ -508,7 +508,11 @@ impl HotEngine {
                 ))
             })?;
         }
-        if let Some(state) = &ir.state {
+        // Only entries that keep a host-owned `State` buffer across calls
+        // (DSP, UI host calls) need it handle-free; an on-demand entry
+        // (`main`, `check`) never sees that buffer, even if the module
+        // declares a `State` for another mode.
+        if let Some(state) = ir.state.as_ref().filter(|_| self.kind.has_host_state()) {
             if state.has_heap_handles {
                 return Err(Refusal::EntrySignature(format!(
                     "{}: host-owned `State` contains a run-heap handle",
