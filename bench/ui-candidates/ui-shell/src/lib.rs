@@ -103,10 +103,19 @@ fn walk(ui: &Ui, d: &Desc, p: &mut Path, clip: Rect, level: usize, out: &mut Vec
     // donc pas diverger.
     if let Some(r) = ui.visual(p) {
         if let Some(vis) = intersect(r, clip) {
+            if let Some((dx, blur)) = d.style.look.shadow {
+                out.push(Op::Shadow {
+                    rect: vis,
+                    dx,
+                    blur,
+                    opacity: d.style.look.opacity,
+                    radius: d.style.look.radius(&r),
+                });
+            }
             match &d.text {
                 Some(t) => {
                     let shaped = ui.painted_text(d).unwrap_or_else(|| t.clone());
-                    let (tw, _) = (ui.measure())(t);
+                    let (tw, _) = (ui.measure())(&shaped);
                     let slide = match d.style.look.text_align {
                         Align::Start => 0.0,
                         Align::Center => ((r.w - tw) / 2.0).max(0.0),
@@ -127,15 +136,6 @@ fn walk(ui: &Ui, d: &Desc, p: &mut Path, clip: Rect, level: usize, out: &mut Vec
                     opacity: d.style.look.opacity,
                     radius: d.style.look.radius(&r),
                 }),
-            }
-            if let Some((dx, blur)) = d.style.look.shadow {
-                out.push(Op::Shadow {
-                    rect: vis,
-                    dx,
-                    blur,
-                    opacity: d.style.look.opacity,
-                    radius: d.style.look.radius(&r),
-                });
             }
             if let Some((color, width)) = d.style.look.border {
                 if width > 0.0 {
@@ -1030,7 +1030,9 @@ mod text_and_shadow_tests {
         );
         let ops = paint(&ui.0);
         let shadow = ops.iter().position(|o| matches!(o, Op::Shadow { .. }));
-        let fill = ops.iter().position(|o| matches!(o, Op::Fill { .. }));
+        let fill = ops
+            .iter()
+            .position(|o| matches!(o, Op::Text { text, .. } if text == "x"));
         assert!(shadow.is_some() && fill.is_some());
         assert!(shadow < fill, "the shadow is painted under the box");
         let plain = ui_with("x", Style::default());
@@ -1098,6 +1100,9 @@ mod visibility_tests {
         .with(vec![child]);
         let root = Desc::new(0, Style::default()).with(vec![group]);
         let ui = Ui::new(root, (200.0, 100.0)).unwrap();
-        assert!(paint(&ui).is_empty(), "nothing under a hidden node paints");
+        assert!(
+            matches!(paint(&ui).as_slice(), [Op::Fill { level: 0, .. }]),
+            "only the visible root paints; nothing under a hidden node paints"
+        );
     }
 }
