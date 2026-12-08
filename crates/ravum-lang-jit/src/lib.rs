@@ -912,8 +912,10 @@ impl Gen<'_, '_> {
         let [fmod, fmodf, print, print128, heap, _divrem, from_float, to_f32, to_f64, _wide_mul] =
             hosts;
         match inst {
-            // IR v1.20 (UI-D30): argument words in a stack array, one call
-            // to the run's host; `scratch` = ok, `scratch2` = message.
+            // One call to the run's host. Arguments occupy one word each,
+            // except i128 (low then high). After dispatch the first stack
+            // word holds the high result word; the C return is the low word.
+            // `scratch` = ok, `scratch2` = message.
             Inst::HostOpCall {
                 op,
                 args,
@@ -921,7 +923,10 @@ impl Gen<'_, '_> {
                 value,
                 message,
             } => {
-                let n = args.len();
+                let n: usize = args
+                    .iter()
+                    .map(|&a| if self.local_ty(a) == Ty::I128 { 2 } else { 1 })
+                    .sum();
                 let slot =
                     self.b
                         .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
@@ -929,11 +934,20 @@ impl Gen<'_, '_> {
                             (8 * n.max(1)) as u32,
                             3,
                         ));
-                for (i, a) in args.iter().enumerate() {
+                let mut offset = 0;
+                for a in args {
                     let t = self.local_ty(*a);
                     let v = self.get(*a);
-                    let w = self.emit_word(t, v);
-                    self.b.ins().stack_store(w, slot, (8 * i) as i32);
+                    if t == Ty::I128 {
+                        let (lo, hi) = self.b.ins().isplit(v);
+                        self.b.ins().stack_store(lo, slot, offset);
+                        self.b.ins().stack_store(hi, slot, offset + 8);
+                        offset += 16;
+                    } else {
+                        let w = self.emit_word(t, v);
+                        self.b.ins().stack_store(w, slot, offset);
+                        offset += 8;
+                    }
                 }
                 let addr = self.b.ins().stack_addr(types::I64, slot, 0);
                 let opv = self.b.ins().iconst(types::I32, *op as i64);
@@ -962,7 +976,12 @@ impl Gen<'_, '_> {
                 self.set(*message, msg);
                 if let Some(d) = value {
                     let t = self.local_ty(*d);
-                    let v = self.emit_unword(t, r);
+                    let v = if t == Ty::I128 {
+                        let hi = self.b.ins().stack_load(types::I64, slot, 0);
+                        self.b.ins().iconcat(r, hi)
+                    } else {
+                        self.emit_unword(t, r)
+                    };
                     self.set(*d, v);
                 }
             }
@@ -1875,33 +1894,43 @@ pub(crate) mod exec {
             }
         }
 
-        /// One host operation on argument words; `Ok((ok, value, message))`
+        /// One host operation on argument words; `Ok((ok, low, high, message))`
         /// or `Err(code)` to stop the run.
-        fn host_call(&mut self, op: u32, words: &[u64]) -> Result<(bool, u64, u64), u32> {
+        fn host_call(&mut self, op: u32, words: &[u64]) -> Result<(bool, u64, u64, u64), u32> {
             use ravum_lang_ir::ir::{HeapOp, HostTy};
             let Some((host, sigs)) = self.host.as_ref() else {
                 return Err(super::CODE_HOST_FAULT);
             };
             let host = *host;
             let sig = sigs.get(op as usize).ok_or(super::CODE_HOST_FAULT)?.clone();
-            if sig.params.len() != words.len() {
+            let word_count: usize = sig
+                .params
+                .iter()
+                .map(|kind| if *kind == HostTy::I128 { 2 } else { 1 })
+                .sum();
+            if word_count != words.len() {
                 return Err(super::CODE_HOST_FAULT);
             }
             let bad = |_| super::CODE_BAD_HANDLE;
-            let mut vals = Vec::with_capacity(words.len());
-            for (w, kind) in words.iter().zip(&sig.params) {
+            let mut vals = Vec::with_capacity(sig.params.len());
+            let mut words = words.iter().copied();
+            let mut next = || words.next().ok_or(super::CODE_HOST_FAULT);
+            for kind in &sig.params {
+                let w = next()?;
                 vals.push(match kind {
                     HostTy::Unit => HostVal::Unit,
                     HostTy::Bool => HostVal::Bool(w & 1 == 1),
-                    HostTy::I64 => HostVal::I64(*w as i64),
-                    HostTy::U64 => HostVal::U64(*w),
-                    HostTy::F64 => HostVal::F64(f64::from_bits(*w)),
-                    HostTy::Str => HostVal::Str(self.heap.str(*w).map_err(bad)?.to_string()),
+                    HostTy::I64 => HostVal::I64(w as i64),
+                    HostTy::I128 => HostVal::I128(((next()? as i128) << 64) | w as i128),
+                    HostTy::VecI64 => HostVal::VecI64(self.heap.vec_i64(w).map_err(bad)?),
+                    HostTy::U64 => HostVal::U64(w),
+                    HostTy::F64 => HostVal::F64(f64::from_bits(w)),
+                    HostTy::Str => HostVal::Str(self.heap.str(w).map_err(bad)?.to_string()),
                     HostTy::StrVec => {
-                        let n = self.heap.op(HeapOp::VecLen, *w, 0).map_err(bad)?;
+                        let n = self.heap.op(HeapOp::VecLen, w, 0).map_err(bad)?;
                         let mut items = Vec::with_capacity(n as usize);
                         for i in 0..n {
-                            let h = self.heap.op(HeapOp::VecGet, *w, i).map_err(bad)?;
+                            let h = self.heap.op(HeapOp::VecGet, w, i).map_err(bad)?;
                             items.push(self.heap.str(h).map_err(bad)?.to_string());
                         }
                         HostVal::StrVec(items)
@@ -1914,10 +1943,22 @@ pub(crate) mod exec {
             let answer = unsafe { (*host).call(op, vals) };
             match answer {
                 Ok(v) if v.kind() == sig.ret => {
+                    let mut high = 0;
                     let word = match v {
                         HostVal::Unit => 0,
                         HostVal::Bool(b) => b as u64,
                         HostVal::I64(x) => x as u64,
+                        HostVal::I128(x) => {
+                            high = (x >> 64) as u64;
+                            x as u64
+                        }
+                        HostVal::VecI64(items) => {
+                            let h = self.heap.op(HeapOp::VecNew, 0, 0).map_err(bad)?;
+                            for x in items {
+                                self.heap.op(HeapOp::VecPush, h, x as u64).map_err(bad)?;
+                            }
+                            h
+                        }
                         HostVal::U64(x) => x,
                         HostVal::F64(x) => x.to_bits(),
                         HostVal::Str(t) => self.heap.text(&t).map_err(bad)?,
@@ -1930,10 +1971,10 @@ pub(crate) mod exec {
                             h
                         }
                     };
-                    Ok((true, word, 0))
+                    Ok((true, word, high, 0))
                 }
                 Ok(_) => Err(super::CODE_HOST_FAULT),
-                Err(text) => Ok((false, 0, self.heap.text(&text).map_err(bad)?)),
+                Err(text) => Ok((false, 0, 0, self.heap.text(&text).map_err(bad)?)),
             }
         }
 
@@ -2115,17 +2156,25 @@ pub(crate) mod exec {
     }
 
     /// IR v1.20 (UI-D30): one host operation. Same SAFETY argument as
-    /// `rv_heap`; `args` points at `n` argument words in the caller's frame.
-    pub extern "C" fn rv_host_call(ctx: *mut Ctx, op: u32, args: *const u64, n: u32) -> u64 {
+    /// `rv_heap`; `args` points at `n` initialized argument words in a
+    /// writable caller stack slot with capacity `max(n, 1)`.
+    pub extern "C" fn rv_host_call(ctx: *mut Ctx, op: u32, args: *mut u64, n: u32) -> u64 {
         let ctx = unsafe { &mut *ctx };
         if ctx.out == 0 {
             ctx.code = super::CODE_NO_HEAP;
             return 0;
         }
         let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
-        let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
-        match sink.host_call(op, words) {
-            Ok((ok, value, message)) => {
+        let answer = {
+            // SAFETY: the live caller slot contains these argument words.
+            let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
+            sink.host_call(op, words)
+        };
+        match answer {
+            Ok((ok, value, high, message)) => {
+                // SAFETY: the argument borrow has ended, and even a nullary
+                // call reserves one aligned writable word in that slot.
+                unsafe { args.write(high) };
                 ctx.scratch = ok as u64;
                 ctx.scratch2 = message;
                 value

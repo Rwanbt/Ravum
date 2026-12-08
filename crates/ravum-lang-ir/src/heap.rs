@@ -190,6 +190,22 @@ impl Heap {
         }
     }
 
+    /// Snapshot a vector of scalar words for a typed host operation. The
+    /// lowering supplies the element type; the heap checks the object kind.
+    pub fn vec_i64(&self, h: u64) -> Result<Vec<i64>, HeapStop> {
+        match self.get(h)? {
+            Object::Vec(words) => {
+                let mut values = Vec::new();
+                values
+                    .try_reserve_exact(words.len())
+                    .map_err(|_| HeapStop::Fault("host vector allocation failed"))?;
+                values.extend(words.iter().map(|&word| word as i64));
+                Ok(values)
+            }
+            _ => Err(HeapStop::Fault("not a vector")),
+        }
+    }
+
     /// Return the scalar's raw bits and a message handle (zero on success).
     /// Invalid handles and heap exhaustion are runtime faults, not parse errors.
     pub fn str_parse(&mut self, h: u64, ty: crate::ir::Ty) -> Result<(u64, u64), HeapStop> {
