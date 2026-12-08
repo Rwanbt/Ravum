@@ -26,9 +26,14 @@ ravum-lang watch --backend jit --entry check --max-rebuilds 6 .
 ravum-lang build .            # après chaque édition, pour la comparaison
 ```
 
-Machine : Ryzen 7 2700, 16 vCPU, Linux, `rustc 1.95.0` ; charge 1 min ≈ 2,9
-(au repos selon D8). Compilateur Ravum en **debug**, donc les deux temps sont
-majorés de la même manière ; une mesure release reste à faire.
+Révisions : Ravum `3efc9b51494113961e0b3f5ce47bed2d4491122b` (intégration
+locale de #304 et #306), copie de `ledger` issue de
+`2506c892cfbba8b04038eb5b4b9ef7bf010e0f63`.
+
+Machine : Ryzen 7 2700, 16 vCPU, Linux, `rustc 1.95.0`. Charge à une minute
+observée en fin de campagne : 2,87 ; pas de relevé avant/après pour chaque
+mesure. Les temps proviennent d'un compilateur Ravum **debug** : ils ne
+préjugent ni des temps en release ni de leur rapport.
 
 ## Défauts de Ravum trouvés en chemin (corrigés, PR séparées)
 
