@@ -19,7 +19,20 @@ for p in adrs:
     if "PROPOSED" not in data:
         errors.append(f"Missing PROPOSED marker: {p}")
     if re.search(r"\*\*Statut\*\*\s*:\s*`ACCEPTED`", data):
-        errors.append(f"Unexpected automatically accepted ADR: {p}")
+        # An agent never accepts an ADR. `ACCEPTED` is only valid when the
+        # status line links an owner decision record that exists and itself
+        # records the ratification of this ADR by the owner.
+        adr_id = p.name[:7]
+        status = re.search(r"\*\*Statut\*\*\s*:\s*`ACCEPTED`[^\n]*", data).group(0)
+        link = re.search(r"\]\((\.\./decision/DECISIONS-\d{4}-\d{2}-\d{2}\.md)\)", status)
+        record = (p.parent / link.group(1)).resolve() if link else None
+        ratified = False
+        if record and record.is_file():
+            for line in record.read_text(encoding="utf-8").splitlines():
+                if adr_id in line and re.search(r"\*\*Ratifié\*\*", line):
+                    ratified = True
+        if not ratified:
+            errors.append(f"Unexpected automatically accepted ADR: {p}")
 for path in [
     "README.md","CONTRIBUTING.md","docs/roadmap/MVP.md",
     "docs/architecture/PROJECT_INVARIANTS.md",
@@ -38,5 +51,5 @@ if errors:
     for e in errors:
         print(" -",e)
     sys.exit(1)
-print("Documentation-only check PASS: 42 proposed ADRs and required files present.")
+print("Documentation-only check PASS: 42 ADRs (PROPOSED, or ACCEPTED with an owner decision record) and required files present.")
 print("NOT A COMPILER, PROOF, HOT-SWAP, AUDIO OR E2E QUALIFICATION.")

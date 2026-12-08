@@ -155,8 +155,8 @@ patch), vérifié sur **machine au repos** ; une mesure sous charge est publiée
 | chargée ou inconnue (avant **ou** après) | `2` | **informative** : ni réussite ni échec |
 
 Critère « au repos » : charge ≤ **0,25 × CPU logiques** (4,0 sur la machine
-de référence à 16 vCPU). **Ce nombre est un choix d'application de l'agent, à
-confirmer par le responsable** ; les seuils de temps, eux, n'ont pas bougé. Un
+de référence à 16 vCPU). Ce nombre, choisi par l'agent, a été **confirmé par le
+responsable le 2026-12-08** ([D8](../decision/DECISIONS-2026-12-08.md)) ; les seuils de temps, eux, n'ont pas bougé. Un
 état illisible (plateforme sans `/proc/loadavg`) n'est jamais « au repos »
 (fail-closed) : sur Windows/macOS le banc ne rend que des mesures
 informatives tant qu'une lecture de charge n'y est pas ajoutée.
