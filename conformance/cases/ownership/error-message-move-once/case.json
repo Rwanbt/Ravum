@@ -1,0 +1,6 @@
+{
+  "id": "ownership/error-message-move-once",
+  "mode": "run-pass",
+  "stdout_contains": "not a number\n",
+  "notes": "STD-13.1 / OWN-2: moving `e.message` once is accepted, including in a function nobody calls; the debug compiler used to refuse to generate such a program (`ownership facts disagree with the backend`) because the checker classified the field as Copy."
+}

@@ -1,0 +1,8 @@
+{
+  "id": "ownership/error-message-double-move",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-OWN-DOUBLE-MOVE"
+  ],
+  "notes": "STD-13.1 / OWN-2: the field `message` of the prelude `Error` is a `String` and moves like the field of any struct. The ownership checker used to read it as an unknown type, i.e. Copy, and accepted moving it twice."
+}

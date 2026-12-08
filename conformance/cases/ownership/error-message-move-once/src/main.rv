@@ -1,0 +1,26 @@
+use std::io;
+
+fn parse(text: &str) -> Result<i64, Error> {
+    if text == "bad" {
+        return Err(Error::new("not a number"));
+    }
+    Ok(1)
+}
+
+// Never called: its body must still be checked and generated soundly.
+fn unused(text: &str) -> String {
+    match parse(text) {
+        Ok(_n) => String::from("accepted"),
+        Err(e) => e.message,
+    }
+}
+
+fn main() -> () effects(io, alloc) {
+    match parse("bad") {
+        Ok(_n) => io::println("accepted"),
+        Err(e) => {
+            let m = e.message;
+            io::println(m.as_str());
+        }
+    }
+}
