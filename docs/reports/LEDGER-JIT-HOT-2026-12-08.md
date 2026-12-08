@@ -44,12 +44,29 @@ préjugent ni des temps en release ni de leur rapport.
   `check`) était refusée parce que le `State` du mode `step` contient un
   `Vec<String>` (#306).
 
+## Campagne complémentaire : état borné conservé
+
+Sur `dev` à `ee209a581d6fb83f9c9c3b6c3081a056e3dfc7c9`, un harnais local
+`ledger_state_local` utilise `HotEngine` et une entrée non temps réel `HostCall`
+sur la même révision de Ledger, hors `dev`. L’état encode dans trois `u64` la
+séquence de lignes (jusqu’à neuf identifiants de quatre bits, limités aux lignes
+du journal d’exemple), sa longueur et le compteur de refus saturant. Le journal
+reconstruit passe par les fonctions normales de parsing, calcul et rendu.
+
+Six éditions de `money::format` recompilent chacune une fonction et en
+réutilisent 57. Le délai écriture → adoption mesuré dans le harnais est de
+164,1–204,0 ms (il n'inclut pas la détection par le watcher CLI). Les trois
+mots d’état restent identiques. Une source incomplète et un changement de
+schéma sans migration laissent la génération saine, l’état et la sortie
+intacts. Le harnais vérifie aussi le rapport attendu octet pour octet,
+le rejet d'une ligne invalide, la limite de capacité et annuler/réajouter.
+Il s'agit d'une observation locale, sans qualification temps réel.
+
 ## Limites
 
-- L'état conservé à travers les versions n'est pas exercé ici : l'entrée
-  `check()` n'a pas d'état (le mode `step`, à état `Vec<String>`, reste réservé
-  à `watch --reload`, car un état hôte contenant des objets du tas est refusé
-  par conception).
+- L’entrée `check()` de la première campagne est sans état. La seconde
+  préserve un état borné expérimental ; elle ne prend pas en charge l’état
+  original `Vec<String>` de `step`, toujours refusé par le JIT à chaud.
 - `watch --backend jit` ne transmet pas d'arguments au programme : `main` ne
   reçoit que son nom (d'où l'entrée `check()`).
 - L'analyse incrémentale re-vérifie 44 corps sur 56 pour une édition dans
