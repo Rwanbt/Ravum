@@ -252,6 +252,36 @@ fn heap_bearing_host_state_is_refused() {
 }
 
 #[test]
+fn an_on_demand_entry_runs_even_if_the_state_of_another_mode_holds_heap_handles() {
+    // `apps/ledger` declares `struct State { lines: Vec<String> }` for its
+    // `step` mode; its `main` never sees a host-owned buffer, so it must run
+    // (and be hot-swapped) on the JIT. The heap-bearing state stays refused
+    // for an entry that does keep it (`heap_bearing_host_state_is_refused`).
+    let source = "use std::io;\n\
+        struct State { last: String }\n\
+        fn init() -> State { return State { last: String::from(\"seed\") }; }\n\
+        fn run(_state: &mut State, op: u64, key: u64, value: f32) -> () {}\n\
+        fn main() -> () effects(io) { io::println(\"v1\"); }\n";
+    let ir = compile_source(source).unwrap();
+    assert!(ir.state.as_ref().unwrap().has_heap_handles);
+    let (mut engine, mut runner) = HotEngine::start(&ir, "main").unwrap();
+    let (r, out) = runner.run_nullary_with_output(engine.messages());
+    assert_eq!(r, RunOutcome::Value(Val::Unit));
+    assert_eq!(out.stdout, "v1\n");
+    // A hot edit of `main` is accepted too.
+    let v2 = compile_source(&source.replace("v1", "v2")).unwrap();
+    engine.update(&v2).unwrap();
+    runner.poll();
+    let (_, out) = runner.run_nullary_with_output(engine.messages());
+    assert_eq!(out.stdout, "v2\n");
+    // The entry that keeps the state is still refused.
+    assert!(matches!(
+        HotEngine::start(&ir, "run"),
+        Err(Refusal::EntrySignature(message)) if message.contains("run-heap handle")
+    ));
+}
+
+#[test]
 fn host_call_migration_preserves_the_host_state() {
     let v1 = compile_source(&program("return 1.0;")).unwrap();
     let (mut engine, mut runner) = HotEngine::start(&v1, "host_call").unwrap();
