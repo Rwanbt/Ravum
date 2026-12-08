@@ -116,6 +116,7 @@ pub(super) fn builtin_free(path: &str) -> Option<FreeBuiltin> {
         "Map::new" => FreeBuiltin::RustPath("crate::Map::new"),
         "Arena::new" => FreeBuiltin::RustPath("crate::Arena::new"),
         "string::join" | "std::string::join" => FreeBuiltin::RustPath("crate::rv_text_join"),
+        "math::sum_i64" | "std::math::sum_i64" => FreeBuiltin::RustPath("crate::rv_math_sum_i64"),
         "Vec::with_capacity" | "vec::with_capacity" => FreeBuiltin::RustPath("Vec::with_capacity"),
         "String::new" | "string::new" => FreeBuiltin::RustPath("String::new"),
         "string::parse_i64" | "parse_i64" | "str::parse_i64" => FreeBuiltin::ParseI64,

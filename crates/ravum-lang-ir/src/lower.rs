@@ -6269,6 +6269,62 @@ impl<'a> FnLower<'a> {
                 self.heap(Some(dst), HeapOp::StrJoin, Some(v), Some(sep));
                 Ok(dst)
             }
+            // D6 (2026-12-08): `math::sum_i64(&v)` — sequential exact sum in
+            // the IR (no thread, D1b); same value as the parallel publication.
+            Some(CallTarget::BuiltinFn { path }) if path == "std::math::sum_i64" => {
+                let [v] = args else {
+                    return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                };
+                let h = self.text_handle(v)?;
+                let n = self.new_local(Ty::Usize);
+                self.heap(Some(n), HeapOp::VecLen, Some(h), None);
+                let acc = self.int_const(Ty::I128, 0)?;
+                let i = self.int_const(Ty::Usize, 0)?;
+                let one = self.int_const(Ty::Usize, 1)?;
+                let (head, body, done) = (self.new_block(), self.new_block(), self.new_block());
+                self.set_term(Term::Jump(head));
+                self.switch_to(head);
+                let more = self.new_local(Ty::Bool);
+                self.emit(Inst::Bin {
+                    dst: more,
+                    op: BinOp::Lt,
+                    ty: Ty::Usize,
+                    lhs: i,
+                    rhs: n,
+                });
+                self.set_term(Term::Branch {
+                    cond: more,
+                    then_to: body,
+                    else_to: done,
+                });
+                self.switch_to(body);
+                let x = self.new_local(Ty::I64);
+                self.heap(Some(x), HeapOp::VecGet, Some(h), Some(i));
+                let wide = self.new_local(Ty::I128);
+                self.emit(Inst::Cast {
+                    dst: wide,
+                    from: Ty::I64,
+                    to: Ty::I128,
+                    src: x,
+                });
+                self.emit(Inst::Bin {
+                    dst: acc,
+                    op: BinOp::Add,
+                    ty: Ty::I128,
+                    lhs: acc,
+                    rhs: wide,
+                });
+                self.emit(Inst::Bin {
+                    dst: i,
+                    op: BinOp::Add,
+                    ty: Ty::Usize,
+                    lhs: i,
+                    rhs: one,
+                });
+                self.set_term(Term::Jump(head));
+                self.switch_to(done);
+                Ok(acc)
+            }
             Some(CallTarget::BuiltinFn { path }) if path.starts_with("std::math::") => {
                 let name = &path["std::math::".len()..];
                 let un = match name {

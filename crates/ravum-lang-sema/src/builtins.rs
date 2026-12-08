@@ -770,6 +770,16 @@ pub static BUILTIN_FNS: &[BuiltinFnSig] = &[
         ret: "String",
         effects: ALLOC,
     },
+    // D6 (2026-12-08): exact sum of `i64` values as `i128` (cannot
+    // overflow); the publication runtime may parallelise it, the IR sums
+    // sequentially (no thread in the IR, D1b). Pure.
+    BuiltinFnSig {
+        path: "std::math::sum_i64",
+        generics: &[],
+        params: &["&Vec<i64>"],
+        ret: "i128",
+        effects: PURE,
+    },
     BuiltinFnSig {
         path: "std::math::abs",
         generics: &[],
