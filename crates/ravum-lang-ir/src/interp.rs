@@ -157,6 +157,8 @@ pub enum HostVal {
     F64(f64),
     Str(String),
     StrVec(Vec<String>),
+    VecI64(Vec<i64>),
+    I128(i128),
 }
 
 impl HostVal {
@@ -169,6 +171,8 @@ impl HostVal {
             HostVal::F64(_) => HostTy::F64,
             HostVal::Str(_) => HostTy::Str,
             HostVal::StrVec(_) => HostTy::StrVec,
+            HostVal::VecI64(_) => HostTy::VecI64,
+            HostVal::I128(_) => HostTy::I128,
         }
     }
 }
@@ -700,6 +704,8 @@ impl<'m> Machine<'m> {
                 (HostTy::I64, Val::Int(Ty::I64, x)) => HostVal::I64(x as i64),
                 (HostTy::U64, Val::Int(Ty::U64, x)) => HostVal::U64(x as u64),
                 (HostTy::F64, Val::F64(x)) => HostVal::F64(x),
+                (HostTy::I128, Val::Int(Ty::I128, x)) => HostVal::I128(x),
+                (HostTy::VecI64, _) => HostVal::VecI64(self.heap.vec_i64(w()?).map_err(heap_stop)?),
                 (HostTy::Str, _) => {
                     HostVal::Str(self.heap.str(w()?).map_err(heap_stop)?.to_string())
                 }
@@ -731,6 +737,15 @@ impl<'m> Machine<'m> {
                         HostVal::I64(x) => Val::Int(Ty::I64, x as i128),
                         HostVal::U64(x) => Val::Int(Ty::U64, x as i128),
                         HostVal::F64(x) => Val::F64(x),
+                        HostVal::I128(x) => Val::Int(Ty::I128, x),
+                        HostVal::VecI64(items) => Val::Int(
+                            Ty::Obj,
+                            self.heap
+                                .alloc(crate::heap::Object::Vec(
+                                    items.into_iter().map(|x| x as u64).collect(),
+                                ))
+                                .map_err(heap_stop)? as i128,
+                        ),
                         HostVal::Str(t) => {
                             Val::Int(Ty::Obj, self.heap.text(&t).map_err(heap_stop)? as i128)
                         }
@@ -1348,6 +1363,14 @@ impl StdHost {
             args,
         }
     }
+
+    /// Supply the original standard table to a module lowered against v1.
+    pub fn legacy_v1(args: Vec<String>) -> Self {
+        Self {
+            table: std_host_table_v1(),
+            args,
+        }
+    }
 }
 
 impl Host for StdHost {
@@ -1392,7 +1415,46 @@ impl Host for StdHost {
                     Err(e) => Err(format!("cannot read standard input: {e}")),
                 }
             }
+            ("std::math::sum_i64", [HostVal::VecI64(values)]) => {
+                exact_sum_i64(values).map(HostVal::I128)
+            }
             _ => Err(format!("bad call of host operation `{name}`")),
         }
     }
+}
+
+/// Every partial sum fits: even the extremal `i64`s repeated fewer than
+/// 2^64 times have a sum within `i128`. Scheduling cannot affect the result.
+fn exact_sum_i64(values: &[i64]) -> Result<i128, String> {
+    const CHUNK: usize = 1 << 16;
+    let sum = |part: &[i64]| part.iter().map(|&x| i128::from(x)).sum::<i128>();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(values.len() / CHUNK);
+    if workers < 2 {
+        return Ok(sum(values));
+    }
+    std::thread::scope(|scope| {
+        let mut parts = Vec::with_capacity(workers);
+        let mut total = 0;
+        let mut error = None;
+        for chunk in values.chunks(values.len().div_ceil(workers)) {
+            match std::thread::Builder::new().spawn_scoped(scope, move || sum(chunk)) {
+                Ok(part) => parts.push(part),
+                Err(e) => {
+                    error = Some(format!("cannot spawn sum worker: {e}"));
+                    break;
+                }
+            }
+        }
+        for part in parts {
+            match part.join() {
+                Ok(part) => total += part,
+                Err(_) => {
+                    error = Some("sum worker failed".into());
+                }
+            }
+        }
+        error.map_or(Ok(total), Err)
+    })
 }

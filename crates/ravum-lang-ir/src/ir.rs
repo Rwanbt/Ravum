@@ -432,6 +432,9 @@ pub enum HostTy {
     Str,
     /// A heap `Vec<String>`, passed by contents.
     StrVec,
+    /// A heap `Vec<i64>`, passed by contents.
+    VecI64,
+    I128,
 }
 
 impl HostTy {
@@ -443,7 +446,8 @@ impl HostTy {
             HostTy::I64 => Ty::I64,
             HostTy::U64 => Ty::U64,
             HostTy::F64 => Ty::F64,
-            HostTy::Str | HostTy::StrVec => Ty::Obj,
+            HostTy::Str | HostTy::StrVec | HostTy::VecI64 => Ty::Obj,
+            HostTy::I128 => Ty::I128,
         }
     }
 }
@@ -459,19 +463,30 @@ pub struct HostOpSig {
 }
 
 /// Version of [`std_host_table`].
-pub const STD_HOST_VERSION: &str = "ravum-std-host-1";
+pub const STD_HOST_VERSION: &str = "ravum-std-host-2";
 
-/// The standard host table the lowering of `std::env`, `std::fs` and
-/// `std::io::read_line` targets (UI-D30 D1a/D1c: one table, versioned with
-/// the host). Indices are part of the wire format: append only.
+/// The current standard host table (UI-D30 and D6). Indices are part of
+/// the wire format: append only. The table version is checked exactly.
 pub fn std_host_table() -> HostTable {
+    let mut table = std_host_table_v1();
+    table.version = STD_HOST_VERSION.into();
+    table.ops.push(HostOpSig {
+        name: "std::math::sum_i64".into(),
+        params: vec![HostTy::VecI64],
+        ret: HostTy::I128,
+    });
+    table
+}
+
+/// Original standard table, for explicitly running existing v1 modules.
+pub fn std_host_table_v1() -> HostTable {
     let op = |name: &str, params: Vec<HostTy>, ret: HostTy| HostOpSig {
         name: name.into(),
         params,
         ret,
     };
     HostTable {
-        version: STD_HOST_VERSION.into(),
+        version: "ravum-std-host-1".into(),
         ops: vec![
             op("std::env::args", vec![], HostTy::StrVec),
             op("std::env::var", vec![HostTy::Str], HostTy::Str),
