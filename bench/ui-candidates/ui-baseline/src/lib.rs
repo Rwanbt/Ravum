@@ -257,7 +257,7 @@ pub fn same_machine_note() -> &'static str {
 /// Décision D4 du responsable (2026-12-06) : les seuils UI-D9 se vérifient
 /// sur une **machine au repos** ; une mesure sous charge est publiée à titre
 /// informatif, jamais comptée comme réussite ou échec. Critère d'application
-/// (choisi par l'agent, à confirmer par le responsable) : charge moyenne sur
+/// (confirmé par le responsable le 2026-12-08, D8) : charge moyenne sur
 /// 1 minute ≤ `REST_LOAD_PER_CPU` × nombre de CPU logiques, avant **et**
 /// après la mesure.
 pub const REST_LOAD_PER_CPU: f64 = 0.25;
