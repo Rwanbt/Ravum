@@ -1,0 +1,9 @@
+fn f(s: String) -> usize
+    requires s.len() > 0
+{
+    s.len()
+}
+
+fn main() {
+    let _n = f(String::from("a"));
+}

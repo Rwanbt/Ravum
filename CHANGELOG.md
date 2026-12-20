@@ -8,6 +8,16 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- Agent skill `skills/ravum/`: `SKILL.md` documents the source → diagnostic →
+  correction loop for Core 1.0, and `references/errors.md` is a generated
+  **Vu / Cause / Écrire** table (18 rows) built by `tools/gen_error_table.py`
+  from the canonical registry `spec/language/diagnostics.md` §3 and the curated
+  fixes `references/error_fixes.json`. Every row carries a `seen.rv` that must
+  emit its code and a `write.rv` that must pass `check` with zero diagnostics,
+  compiled by `crates/ravum-lang-cli/tests/skill_error_examples.rs`. Freshness
+  is enforced in CI: `tools/tests/test_error_table.py` (gate-contracts job)
+  fails when the committed table drifts from the registry, and
+  `python tools/gen_error_table.py --check` does the same locally.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
   call, so the publication, the interpreter and the JIT print the identical

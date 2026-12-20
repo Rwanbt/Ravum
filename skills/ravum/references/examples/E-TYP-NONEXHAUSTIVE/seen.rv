@@ -1,0 +1,14 @@
+enum Color {
+    Red,
+    Green,
+}
+
+fn code(c: Color) -> i32 {
+    match c {
+        Color::Red => 1,
+    }
+}
+
+fn main() {
+    let _x = code(Color::Green);
+}

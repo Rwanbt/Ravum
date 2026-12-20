@@ -1,0 +1,5 @@
+fn main() {
+    let a: i32 = 1;
+    let b: i64 = 2;
+    let _c = a as i64 + b;
+}

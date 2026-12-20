@@ -1,0 +1,6 @@
+fn first(v: &Vec<String>) -> &String {
+    &v[0]
+}
+
+fn main() {
+}
