@@ -244,7 +244,12 @@ pub fn map_ty(t: &Type) -> R<Ty> {
         Type::Unit | Type::Never => Ty::Unit,
         // IR v1.3: heap objects, and borrows of them, are handles.
         Type::String | Type::Vec(_) => Ty::Obj,
-        Type::Ref { inner, .. } if matches!(**inner, Type::String | Type::Str | Type::Vec(_)) => {
+        Type::Ref { inner, .. }
+            if matches!(
+                **inner,
+                Type::String | Type::Str | Type::Vec(_) | Type::Slice(_)
+            ) =>
+        {
             Ty::Obj
         }
         Type::Ref { .. }
@@ -2544,7 +2549,7 @@ impl<'a> FnLower<'a> {
     fn is_vec(&self, e: &Expr) -> R<bool> {
         Ok(match self.type_of(e)? {
             Type::Vec(_) => true,
-            Type::Ref { inner, .. } => matches!(*inner, Type::Vec(_)),
+            Type::Ref { inner, .. } => matches!(*inner, Type::Vec(_) | Type::Slice(_)),
             _ => false,
         })
     }
@@ -2554,7 +2559,7 @@ impl<'a> FnLower<'a> {
         let t = match self.type_of(e)? {
             Type::Vec(t) => *t,
             Type::Ref { inner, .. } => match *inner {
-                Type::Vec(t) => *t,
+                Type::Vec(t) | Type::Slice(t) => *t,
                 _ => return Err(LowerError::MissingFact("element of a non-vector".into())),
             },
             _ => return Err(LowerError::MissingFact("element of a non-vector".into())),
@@ -5765,6 +5770,9 @@ impl<'a> FnLower<'a> {
                     | "Vec::is_empty"
                     | "Vec::clone"
                     | "Vec::pop"
+                    | "Vec::as_slice"
+                    | "slice::len"
+                    | "slice::is_empty"
                     | "Clone::clone"
                     | "Clone::copy"
             )
@@ -5821,14 +5829,15 @@ impl<'a> FnLower<'a> {
                 self.unit()
             }
 
-            ("Vec::len", []) => len(self, HeapOp::VecLen),
+            ("Vec::as_slice", []) => h,
+            ("Vec::len" | "slice::len", []) => len(self, HeapOp::VecLen),
             // STD-10.3: drop every element in place; no allocation.
             ("Vec::clear", []) => {
                 self.heap(None, HeapOp::VecClear, Some(h), None);
                 self.unit()
             }
-            ("String::is_empty" | "str::is_empty" | "Vec::is_empty", []) => {
-                let op = if path == "Vec::is_empty" {
+            ("String::is_empty" | "str::is_empty" | "Vec::is_empty" | "slice::is_empty", []) => {
+                let op = if matches!(path, "Vec::is_empty" | "slice::is_empty") {
                     HeapOp::VecLen
                 } else {
                     HeapOp::StrLen
