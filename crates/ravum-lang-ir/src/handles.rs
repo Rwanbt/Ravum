@@ -19,7 +19,7 @@
 use crate::ir::Opaque;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 
 /// A failure that ends the run (not an `Err` the program sees).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,23 @@ struct ChannelState {
     receiver: bool,
 }
 
+// A local peer can have data in transit even when fill_buf would block.
+// Keep its generation-checked identity, not just its reusable socket address.
+#[derive(Clone, Copy, Default)]
+enum Peer {
+    #[default]
+    External,
+    Pending(u64),
+    Connected(u64),
+}
+
+#[derive(Default)]
+struct Traffic {
+    peer: Peer,
+    written: u128,
+    consumed: u128,
+}
+
 enum Object {
     Channel(usize),
     Sender(usize),
@@ -45,6 +62,7 @@ enum Object {
     Listener(TcpListener),
     Stream {
         reader: BufReader<TcpStream>,
+        traffic: Traffic,
         /// The line read by `read_line_ready`, taken by `read_line_take`.
         line: Option<String>,
     },
@@ -67,6 +85,12 @@ struct Slot {
     object: Option<Object>,
 }
 
+impl Slot {
+    fn word(&self, index: usize, kind: Opaque) -> u64 {
+        kind.tag() << 56 | u64::from(self.generation) << 32 | index as u64
+    }
+}
+
 /// The host-owned objects of one run. Dropping it releases them all.
 #[derive(Default)]
 pub struct Handles {
@@ -84,7 +108,7 @@ fn net_error(what: &str, e: std::io::Error) -> String {
 
 impl Handles {
     fn insert(&mut self, object: Object) -> Result<u64, Fault> {
-        let tag = object.kind().tag();
+        let kind = object.kind();
         let index = match self.free.pop() {
             Some(i) => i,
             None => {
@@ -99,7 +123,7 @@ impl Handles {
         };
         let slot = &mut self.slots[index as usize];
         slot.object = Some(object);
-        Ok(tag << 56 | u64::from(slot.generation) << 32 | u64::from(index))
+        Ok(slot.word(index as usize, kind))
     }
 
     /// The slot index of a live handle of exactly kind `kind`.
@@ -249,9 +273,13 @@ impl Handles {
         }
     }
 
-    fn stream(socket: TcpStream) -> Object {
+    fn stream(socket: TcpStream, peer: Peer) -> Object {
         Object::Stream {
             reader: BufReader::new(socket),
+            traffic: Traffic {
+                peer,
+                ..Traffic::default()
+            },
             line: None,
         }
     }
@@ -264,47 +292,80 @@ impl Handles {
             _ => unreachable!("kind checked"),
         };
         match accepted {
-            Ok((s, _)) => Ok(Ok(self.insert(Self::stream(s))?)),
+            Ok((s, remote)) => {
+                let local = s.local_addr().ok();
+                let client = self.slots.iter().enumerate().find_map(|(i, slot)| {
+                    let Object::Stream {
+                        reader, traffic, ..
+                    } = slot.object.as_ref()?
+                    else {
+                        return None;
+                    };
+                    (!matches!(traffic.peer, Peer::Connected(_))
+                        && reader.get_ref().local_addr().ok() == Some(remote)
+                        && local.is_some()
+                        && reader.get_ref().peer_addr().ok() == local)
+                        .then(|| slot.word(i, Opaque::TcpStream))
+                });
+                let peer = client.map(Peer::Connected).unwrap_or_default();
+                let server = self.insert(Self::stream(s, peer))?;
+                if let Some(client) = client {
+                    if let Object::Stream { traffic, .. } = self.get(Opaque::TcpStream, client)? {
+                        traffic.peer = Peer::Connected(server);
+                    }
+                }
+                Ok(Ok(server))
+            }
             Err(e) => Ok(Err(net_error("cannot accept a connection", e))),
         }
     }
 
     pub fn connect(&mut self, addr: &str) -> Answer<u64> {
         match TcpStream::connect(addr) {
-            Ok(s) => Ok(Ok(self.insert(Self::stream(s))?)),
+            Ok(s) => {
+                let remote = s.peer_addr().ok();
+                let peer = self.slots.iter().enumerate().find_map(|(i, slot)| {
+                    let Object::Listener(l) = slot.object.as_ref()? else {
+                        return None;
+                    };
+                    let local = l.local_addr().ok()?;
+                    (Some(local) == remote)
+                        .then(|| Peer::Pending(slot.word(i, Opaque::TcpListener)))
+                });
+                Ok(Ok(self.insert(Self::stream(s, peer.unwrap_or_default()))?))
+            }
             Err(e) => Ok(Err(net_error(&format!("cannot connect to `{addr}`"), e))),
         }
     }
 
-    /// Whether the other end of `peer` (our remote address) is held by this
-    /// run: an unaccepted connection to one of our listeners, or one of our
-    /// streams.
-    fn peer_is_ours(&self, me: usize, local: Option<SocketAddr>, peer: Option<SocketAddr>) -> bool {
-        let (Some(local), Some(peer)) = (local, peer) else {
-            return false;
-        };
-        self.slots.iter().enumerate().any(|(i, s)| match &s.object {
-            Some(Object::Listener(l)) => l.local_addr().ok() == Some(peer),
-            Some(Object::Stream { reader, .. }) if i != me => {
-                let o = reader.get_ref();
-                o.local_addr().ok() == Some(peer) && o.peer_addr().ok() == Some(local)
+    // Only a live, idle peer in this single-threaded run proves deadlock.
+    // After drop, the kernel may still deliver buffered data or FIN.
+    fn local_wait_is_stalled(&self, peer: Peer, consumed: u128) -> bool {
+        match peer {
+            Peer::External => false,
+            Peer::Pending(l) => self.index(Opaque::TcpListener, l).is_ok(),
+            Peer::Connected(handle) => {
+                let Ok(i) = self.index(Opaque::TcpStream, handle) else {
+                    return false;
+                };
+                matches!(&self.slots[i].object, Some(Object::Stream { traffic, .. })
+                    if traffic.written == consumed)
             }
-            _ => false,
-        })
+        }
     }
 
-    /// Make sure `fill_buf` will not wait forever: when nothing is buffered
-    /// or readable now and the peer belongs to this run, nothing could ever
-    /// write — a fault.
     fn guard_wait(&mut self, index: usize, operation: &str) -> Result<Result<(), String>, Fault> {
-        let Some(Object::Stream { reader, .. }) = &mut self.slots[index].object else {
+        let Some(Object::Stream {
+            reader, traffic, ..
+        }) = &mut self.slots[index].object
+        else {
             unreachable!("kind checked")
         };
         if !reader.buffer().is_empty() {
             return Ok(Ok(()));
         }
         let socket = reader.get_ref();
-        let (local, peer) = (socket.local_addr().ok(), socket.peer_addr().ok());
+        let (peer, consumed) = (traffic.peer, traffic.consumed);
         if let Err(e) = socket.set_nonblocking(true) {
             return Ok(Err(net_error("cannot read from the connection", e)));
         }
@@ -317,7 +378,7 @@ impl Handles {
         match available {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if self.peer_is_ours(index, local, peer) {
+                if self.local_wait_is_stalled(peer, consumed) {
                     return Err(Fault(format!(
                         "deadlock: `{operation}` would wait forever: the other end of the \
                          connection belongs to this program and nothing else runs in it \
@@ -339,7 +400,10 @@ impl Handles {
             if let Err(e) = self.guard_wait(i, "net::read_line")? {
                 return Ok(Err(e));
             }
-            let Some(Object::Stream { reader, .. }) = &mut self.slots[i].object else {
+            let Some(Object::Stream {
+                reader, traffic, ..
+            }) = &mut self.slots[i].object
+            else {
                 unreachable!("kind checked")
             };
             let chunk = match reader.fill_buf() {
@@ -354,12 +418,14 @@ impl Handles {
                 Some(n) => {
                     bytes.extend_from_slice(&chunk[..=n]);
                     reader.consume(n + 1);
+                    traffic.consumed += (n + 1) as u128;
                     break;
                 }
                 None => {
                     let n = chunk.len();
                     bytes.extend_from_slice(chunk);
                     reader.consume(n);
+                    traffic.consumed += n as u128;
                 }
             }
         }
@@ -399,7 +465,10 @@ impl Handles {
             if let Err(e) = self.guard_wait(i, "net::read_exact")? {
                 return Ok(Err(e));
             }
-            let Some(Object::Stream { reader, .. }) = &mut self.slots[i].object else {
+            let Some(Object::Stream {
+                reader, traffic, ..
+            }) = &mut self.slots[i].object
+            else {
                 unreachable!("kind checked")
             };
             let chunk = match reader.fill_buf() {
@@ -418,6 +487,7 @@ impl Handles {
             let n = chunk.len().min(count - bytes.len());
             bytes.extend_from_slice(&chunk[..n]);
             reader.consume(n);
+            traffic.consumed += n as u128;
         }
         match String::from_utf8(bytes) {
             Ok(t) => Ok(Ok(t)),
@@ -427,14 +497,63 @@ impl Handles {
 
     pub fn write_str(&mut self, stream: u64, text: &str) -> Answer<()> {
         match self.get(Opaque::TcpStream, stream)? {
-            Object::Stream { reader, .. } => {
+            Object::Stream {
+                reader, traffic, ..
+            } => {
                 let socket = reader.get_mut();
+                let mut bytes = text.as_bytes();
+                while !bytes.is_empty() {
+                    match socket.write(bytes) {
+                        Ok(0) => {
+                            return Ok(Err(net_error(
+                                "cannot write to the connection",
+                                std::io::ErrorKind::WriteZero.into(),
+                            )))
+                        }
+                        Ok(n) => {
+                            traffic.written += n as u128;
+                            bytes = &bytes[n..];
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Ok(Err(net_error("cannot write to the connection", e))),
+                    }
+                }
                 Ok(socket
-                    .write_all(text.as_bytes())
-                    .and_then(|_| socket.flush())
+                    .flush()
                     .map_err(|e| net_error("cannot write to the connection", e)))
             }
             _ => unreachable!("kind checked"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_wait_accounts_for_in_flight_bytes_and_fin() {
+        let mut h = Handles::default();
+        let listener = h.listen("127.0.0.1:0").unwrap().unwrap();
+        let port = h.local_port(listener).unwrap();
+        let client = h.connect(&format!("127.0.0.1:{port}")).unwrap().unwrap();
+        assert!(h.read_exact(client, 1).unwrap_err().0.contains("deadlock"));
+        let server = h.accept(listener).unwrap().unwrap();
+        h.write_str(server, "é\nx").unwrap().unwrap();
+
+        // Simulate WouldBlock independently of the OS delivery schedule.
+        let peer = Peer::Connected(server);
+        assert!(!h.local_wait_is_stalled(peer, 0));
+        assert!(h.read_line_ready(client).unwrap().unwrap());
+        assert_eq!(h.read_line_take(client).unwrap(), "é");
+        assert!(!h.local_wait_is_stalled(peer, 3));
+        assert_eq!(h.read_exact(client, 1).unwrap().unwrap(), "x");
+        assert!(h.local_wait_is_stalled(peer, 4));
+        assert!(h.read_exact(client, 1).unwrap_err().0.contains("deadlock"));
+
+        h.release(Opaque::TcpStream, server).unwrap();
+        let _reuse_slot = h.connect(&format!("127.0.0.1:{port}")).unwrap().unwrap();
+        assert!(!h.local_wait_is_stalled(peer, 4));
+        assert!(!h.read_line_ready(client).unwrap().unwrap());
     }
 }

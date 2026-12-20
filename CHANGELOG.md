@@ -7,6 +7,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Fixed
+- Loopback TCP reads in the development host distinguish pending bytes and
+  connection close from a single-threaded deadlock, including on delayed
+  delivery. A live local peer with no outstanding bytes still faults.
+
 ### Added
 - IR slice support for `Vec::as_slice()` keeps the borrowed vector handle
   shared across function calls; `slice::len`, `slice::is_empty` and indexing
