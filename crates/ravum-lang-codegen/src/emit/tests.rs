@@ -16,6 +16,39 @@ fn span() -> Span {
     Span::new(0, 0, 3)
 }
 
+#[test]
+fn ffi_type_classification_is_closed_and_directional() {
+    let c_handle = STy::Nominal {
+        def: ravum_lang_sema::builtins::PRELUDE_CHANDLE_DEF,
+        name: "CHandle".to_string(),
+        args: Vec::new(),
+    };
+    assert_eq!(ffi_param_kind(&STy::I32), Some(FfiKind::Scalar));
+    assert_eq!(ffi_return_kind(&STy::Unit), Some(FfiKind::Scalar));
+    assert_eq!(ffi_param_kind(&c_handle), Some(FfiKind::Handle));
+    assert_eq!(ffi_return_kind(&c_handle), Some(FfiKind::Handle));
+    assert_eq!(
+        ffi_param_kind(&STy::Ref {
+            mutable: false,
+            inner: Box::new(STy::Str),
+        }),
+        Some(FfiKind::Text)
+    );
+    assert_eq!(
+        ffi_return_kind(&STy::Option(Box::new(STy::String))),
+        Some(FfiKind::OptString)
+    );
+    assert_eq!(ffi_param_kind(&STy::I128), None);
+    assert_eq!(ffi_return_kind(&STy::String), None);
+    assert_eq!(
+        ffi_return_kind(&STy::Ref {
+            mutable: false,
+            inner: Box::new(STy::Str),
+        }),
+        None
+    );
+}
+
 // -- minimal hand-built AST/Facts ----------------------------------------
 
 struct Builder {

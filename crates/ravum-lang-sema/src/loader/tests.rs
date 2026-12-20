@@ -48,6 +48,15 @@ fn codes(diags: &DiagnosticBag) -> Vec<String> {
     diags.iter().map(|d| d.code.clone()).collect()
 }
 
+#[test]
+fn public_loader_kinds_have_stable_names() {
+    assert_eq!(NativeKind::Static.name(), "static");
+    assert_eq!(NativeKind::Dylib.name(), "dylib");
+    assert_eq!(CrateKind::Bin.name(), "bin");
+    assert_eq!(CrateKind::Lib.name(), "lib");
+    assert_eq!(CrateKind::File.name(), "file");
+}
+
 // --- SHA-256 ---------------------------------------------------------
 
 #[test]

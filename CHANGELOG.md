@@ -8,6 +8,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- T10 coverage tests pin the loader's public crate/native kind names and the
+  code generator's directional, closed FFI type classification, including
+  rejected return/parameter combinations and non-ABI-safe types.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
   call, so the publication, the interpreter and the JIT print the identical
