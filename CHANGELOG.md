@@ -8,6 +8,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- IR v1.23 adds typed opaque host handles for `std::sync` channels and
+  blocking TCP, backed by generation-checked host slots that are not
+  reindexed. The interpreter and JIT reject absent hosts, real-time calls,
+  forged/released or wrong-kind handles, and waits that cannot complete in
+  the single-threaded IR. `Future` and `std::thread::spawn` remain refused by
+  name. Local census at `609cdc4`: 141/163 lowered; after this change:
+  143/163 on the same corpus. T14 and T15 remain `PARTIAL`.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
   call, so the publication, the interpreter and the JIT print the identical

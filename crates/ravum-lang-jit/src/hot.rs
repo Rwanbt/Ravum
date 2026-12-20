@@ -1087,6 +1087,14 @@ impl RtRunner {
         self.ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
         let r = self.run_nullary_inner(messages);
         self.ctx.out = 0;
+        // IR v1.23: a host fault (a released or confused handle, a wait that
+        // could never end) carries the host's message, as on `Compiled`.
+        let r = match (r, sink.host_fault.take()) {
+            (ravum_lang_ir::interp::RunOutcome::Fault(_), Some(m)) => {
+                ravum_lang_ir::interp::RunOutcome::Fault(m)
+            }
+            (r, _) => r,
+        };
         let r = crate::finish_ui(r, &sink.out);
         (crate::with_note(r, &sink.out), sink.out)
     }
