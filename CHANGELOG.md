@@ -8,6 +8,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- A deterministic, bounded random `.rv` multi-module pruning oracle for the
+  CLI: it blanks rejected source lines, then compares rustc, the IR interpreter
+  and JIT, tracking engine refusals separately from crashes and divergences.
+  Six fixed seeds run as a CI smoke; the 2,000-program campaign remains an
+  explicit local measurement and does not claim exhaustive conformance.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
   call, so the publication, the interpreter and the JIT print the identical
