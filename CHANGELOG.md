@@ -7,6 +7,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Fixed
+- Loopback TCP reads in the development host distinguish pending bytes and
+  connection close from a single-threaded deadlock, including on delayed
+  delivery. A live local peer with no outstanding bytes still faults.
+
 ### Added
 - IR v1.23 adds typed opaque host handles for `std::sync` channels and
   blocking TCP, backed by generation-checked host slots that are not
