@@ -114,7 +114,11 @@ fn check(tc: &Toolchain, dir: &Path) -> Check {
             continue;
         }
         let code = d["code"].as_str().unwrap_or("?").to_string();
-        if code.starts_with("E-INTERNAL") || code.starts_with("ICE") {
+        if code
+            .split_once('-')
+            .is_some_and(|(level, kind)| level == "E" && kind.starts_with("INTERNAL"))
+            || code.starts_with("ICE")
+        {
             return Check::Crash(format!(
                 "check internal diagnostic {code}: {}",
                 d["message"]
