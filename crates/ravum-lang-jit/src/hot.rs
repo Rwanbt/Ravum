@@ -299,6 +299,15 @@ fn signature(f: &Function) -> (Vec<Ty>, Ty) {
 impl HotEngine {
     /// Compile `ir` (generation 1) and return the engine and its runner.
     pub fn start(ir: &Module, entry: &str) -> Result<(HotEngine, RtRunner), Refusal> {
+        Self::start_if(ir, entry, || true)
+    }
+
+    /// Check freshness on the editor thread after codegen, before committing generation one.
+    pub fn start_if(
+        ir: &Module,
+        entry: &str,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<(HotEngine, RtRunner), Refusal> {
         let id = ir
             .func_id(entry)
             .ok_or_else(|| Refusal::EntryMissing(entry.into()))?;
@@ -342,7 +351,7 @@ impl HotEngine {
         } else {
             1
         };
-        let version = engine.build(ir)?.0;
+        let version = engine.build(ir, fresh)?.0;
         // Allocated here, on the editor side, never on the real-time thread.
         let mut state = vec![0u64; words].into_boxed_slice();
         let backup = vec![0u64; words].into_boxed_slice();
@@ -462,6 +471,16 @@ impl HotEngine {
 
     /// Compile what changed in `ir` and publish it for the next safepoint.
     pub fn update(&mut self, ir: &Module) -> Result<UpdateReport, Refusal> {
+        self.update_if(ir, || true)
+    }
+
+    /// Like update, but discard stale code before changing tables or requesting migration.
+    /// The predicate runs on the editor thread, never on the runner.
+    pub fn update_if(
+        &mut self,
+        ir: &Module,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<UpdateReport, Refusal> {
         let id = ir
             .func_id(&self.entry)
             .ok_or_else(|| Refusal::EntryMissing(self.entry.clone()))?;
@@ -472,7 +491,7 @@ impl HotEngine {
             let new = require_state(ir, &self.entry)?.digest.clone();
             let old = self.state_digest.clone().unwrap_or_default();
             if new != old {
-                return self.begin_migration(ir, old, new);
+                return self.begin_migration(ir, old, new, fresh);
             }
         }
         if self.migrating.is_some() {
@@ -480,7 +499,7 @@ impl HotEngine {
                 "a state migration is in progress; retry after it is published".into(),
             ));
         }
-        let (mut version, report) = self.build(ir)?;
+        let (mut version, report) = self.build(ir, fresh)?;
         if let Some(old) = raw::take(&self.mailbox.pending) {
             // A published migration the runner has not adopted yet: its state
             // buffers belong to the next same-schema version too.
@@ -495,7 +514,11 @@ impl HotEngine {
     }
 
     /// Compile the changed functions and build the next table (not published).
-    fn build(&mut self, ir: &Module) -> Result<(Box<Version>, UpdateReport), Refusal> {
+    fn build(
+        &mut self,
+        ir: &Module,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<(Box<Version>, UpdateReport), Refusal> {
         let started = Instant::now();
         ir.validate().map_err(Refusal::Invalid)?;
         // UI-D30: host operations only in an on-demand entry run by the
@@ -600,7 +623,8 @@ impl HotEngine {
         table.resize(slots.len(), 0);
         host_table.resize(slots.len(), 0);
         owner.resize(slots.len(), 0);
-        if !which.is_empty() {
+        let message_count = self.messages.len();
+        let compiled = if !which.is_empty() {
             let mut module = new_jit_module()?;
             let (ids, wide_host) = compile_funcs(
                 &mut module,
@@ -618,6 +642,20 @@ impl HotEngine {
             for (i, fid) in wide_host {
                 host_table[slot_of[i] as usize] = module.get_finalized_function(fid) as usize;
             }
+            Some(module)
+        } else {
+            None
+        };
+        if !fresh() {
+            if let Some(module) = compiled {
+                raw::free_module(module);
+            }
+            for message in self.messages.drain(message_count..) {
+                self.msg_ids.remove(&message);
+            }
+            return Err(Refusal::Invalid("source changed during compilation".into()));
+        }
+        if let Some(module) = compiled {
             self.modules.insert(generation, module);
         }
         // Commit.
@@ -669,6 +707,7 @@ impl HotEngine {
         ir: &Module,
         old: String,
         new: String,
+        fresh: impl FnOnce() -> bool,
     ) -> Result<UpdateReport, Refusal> {
         let from = ir.migrate_from.as_ref().map(|m| m.digest.clone());
         if from.as_deref() != Some(old.as_str()) || ir.func_id("migrate").is_none() {
@@ -704,7 +743,7 @@ impl HotEngine {
                 "state larger than {MAX_SNAPSHOT_WORDS} words cannot be migrated"
             )));
         }
-        let (version, mut report) = self.build(ir)?;
+        let (version, mut report) = self.build(ir, fresh)?;
         let seq = self.mailbox.snapshot_seq.load(SeqCst);
         self.mailbox.snapshot_request.store(true, SeqCst);
         self.migrating = Some((version, ir.clone(), seq));
