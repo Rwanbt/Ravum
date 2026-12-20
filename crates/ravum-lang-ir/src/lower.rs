@@ -875,6 +875,7 @@ struct LoopCtx {
     /// OWN-6.8 / P2: length of `loop_wb` when this loop was entered; a
     /// `break` or `continue` of this loop writes back the entries from here.
     wb_base: usize,
+    owner_base: usize,
 }
 
 /// Start of an aggregate part in the element's heap word vector.
@@ -977,7 +978,7 @@ struct FnLower<'a> {
     state_result: bool,
     migrate_param: bool,
     /// IR v1.23: the owners of host handles (drop flag, slot, type), in
-    /// declaration order: the parameters and the function body's top-level
+    /// declaration order: the parameters and active match bindings and top-level
     /// `let`s. Each one still flagged is dropped at every return, as Rust
     /// drops it; a move clears its flag.
     owners: Vec<(Local, Local, Type)>,
@@ -1105,11 +1106,12 @@ impl<'a> FnLower<'a> {
     }
 
     /// Drop every owner still flagged, last declared first (Rust's order).
-    fn drop_owners(&mut self) -> R<()> {
+    fn drop_since(&mut self, base: usize) -> R<()> {
         if self.dead {
             return Ok(());
         }
-        for (flag, slot, t) in self.owners.clone().into_iter().rev() {
+        for index in (base..self.owners.len()).rev() {
+            let (flag, slot, t) = self.owners[index].clone();
             let (yes, join) = (self.new_block(), self.new_block());
             self.set_term(Term::Branch {
                 cond: flag,
@@ -1839,7 +1841,7 @@ impl<'a> FnLower<'a> {
         // Every pending `for x in &mut v` copy is stored back first.
         self.flush_wb(0)?;
         // IR v1.23: the handles this function still owns are released.
-        self.drop_owners()?;
+        self.drop_since(0)?;
         self.check_ensures(v)?;
         if let Some((def, recv)) = self.inv_receiver {
             if !self.dead {
@@ -2660,7 +2662,12 @@ impl<'a> FnLower<'a> {
 
     fn block(&mut self, b: &AstBlock) -> R<Local> {
         self.depth += 1;
+        let base = self.owners.len();
         let r = self.block_here(b);
+        if self.depth > 1 {
+            self.drop_since(base)?;
+            self.owners.truncate(base);
+        }
         self.depth -= 1;
         r
     }
@@ -2690,9 +2697,8 @@ impl<'a> FnLower<'a> {
                         return unsupported("`let` binding a reference");
                     }
                     let owning = self.handle_shape(&ty)? != HandleShape::None;
-                    if owning && self.depth != 1 {
-                        // Rust drops it at the end of this inner scope; the
-                        // IR drops owners only when the function returns.
+                    if owning && self.depth != 1 && !matches!(init.kind, ExprKind::Path(_)) {
+                        // Only moves from existing owners are supported here.
                         return unsupported(format!(
                             "opaque runtime handle `{ty}` bound in an inner scope"
                         ));
@@ -3060,6 +3066,7 @@ impl<'a> FnLower<'a> {
                 self.loops.push(LoopCtx {
                     break_to: exit,
                     continue_to: head,
+                    owner_base: self.owners.len(),
                     wb_base: self.loop_wb.len(),
                 });
                 self.block(body)?;
@@ -3078,6 +3085,7 @@ impl<'a> FnLower<'a> {
                 self.loops.push(LoopCtx {
                     break_to: exit,
                     continue_to: head,
+                    owner_base: self.owners.len(),
                     wb_base: self.loop_wb.len(),
                 });
                 self.block(body)?;
@@ -3088,22 +3096,24 @@ impl<'a> FnLower<'a> {
             }
             ExprKind::For { pat, iter, body } => self.for_range(pat, iter, body),
             ExprKind::Break => {
-                let (to, base) = self
+                let (to, base, owners) = self
                     .loops
                     .last()
-                    .map(|l| (l.break_to, l.wb_base))
+                    .map(|l| (l.break_to, l.wb_base, l.owner_base))
                     .ok_or_else(|| LowerError::MissingFact("loop of `break`".into()))?;
                 self.flush_wb(base)?;
+                self.drop_since(owners)?;
                 self.terminate(Term::Jump(to));
                 Ok(self.unit())
             }
             ExprKind::Continue => {
-                let (to, base) = self
+                let (to, base, owners) = self
                     .loops
                     .last()
-                    .map(|l| (l.continue_to, l.wb_base))
+                    .map(|l| (l.continue_to, l.wb_base, l.owner_base))
                     .ok_or_else(|| LowerError::MissingFact("loop of `continue`".into()))?;
                 self.flush_wb(base)?;
+                self.drop_since(owners)?;
                 self.terminate(Term::Jump(to));
                 Ok(self.unit())
             }
@@ -3265,18 +3275,44 @@ impl<'a> FnLower<'a> {
             );
         }
         let wb_before = self.loop_wb.len();
-        let place = match self.place(scrutinee)? {
-            Place::Reg(l) => Place::Reg(l),
-            Place::Mem { addr, off, ty } => Place::Mem { addr, off, ty },
-            p @ Place::VecElem { .. } => {
-                let v = self.read(p)?;
-                Place::Reg(v)
+        // A temporary has no previous owner. Named scrutinees can remain
+        // live after a non-moving pattern and need separate move analysis.
+        let temporary = if self.handle_shape(&st)? != HandleShape::None {
+            if !matches!(scrutinee.kind, ExprKind::Call { .. })
+                || self.handle_shape(&t)? != HandleShape::None
+            {
+                return unsupported(
+                    "opaque runtime handle in a non-temporary or escaping match pattern",
+                );
             }
-            Place::VecAgg { o, base, ty } => Place::Mem {
-                addr: self.vec_materialize(o, base, &ty)?,
-                off: 0,
-                ty,
-            },
+            Some(self.moved_value(scrutinee)?)
+        } else {
+            None
+        };
+        let place = if let Some(addr) = temporary {
+            if Layouts::is_agg(&st) {
+                Place::Mem {
+                    addr,
+                    off: 0,
+                    ty: st.clone(),
+                }
+            } else {
+                Place::Reg(addr)
+            }
+        } else {
+            match self.place(scrutinee)? {
+                Place::Reg(l) => Place::Reg(l),
+                Place::Mem { addr, off, ty } => Place::Mem { addr, off, ty },
+                p @ Place::VecElem { .. } => {
+                    let v = self.read(p)?;
+                    Place::Reg(v)
+                }
+                Place::VecAgg { o, base, ty } => Place::Mem {
+                    addr: self.vec_materialize(o, base, &ty)?,
+                    off: 0,
+                    ty,
+                },
+            }
         };
         // P3: a `get_mut` view in the scrutinee lives for the whole match.
         for w in &mut self.loop_wb[wb_before..] {
@@ -3286,9 +3322,18 @@ impl<'a> FnLower<'a> {
         for arm in arms {
             let next = self.new_block();
             self.pat_test(&arm.pat, &place, &st, next)?;
+            let base = self.owners.len();
             self.pat_bind(&arm.pat, &place, &st)?;
+            // A wildcard leaves the resource in the scrutinee until arm exit.
+            if let Some(slot) = temporary {
+                if self.owners.len() == base {
+                    self.own(slot, &st)?;
+                }
+            }
             let v = self.expr(&arm.body)?;
             self.join_value(result, v, &t, agg)?;
+            self.drop_since(base)?;
+            self.owners.truncate(base);
             self.set_term(Term::Jump(join));
             self.switch_to(next);
         }
@@ -3498,7 +3543,9 @@ impl<'a> FnLower<'a> {
 
     /// Bind the variables of a pattern that matched the value at `p`.
     fn pat_bind(&mut self, pat: &ast::Pat, p: &Place, t: &Type) -> R<()> {
-        if matches!(pat.kind, PatKind::Binding { .. }) && self.handle_shape(t)? != HandleShape::None
+        if self.bind_ref.is_some()
+            && matches!(pat.kind, PatKind::Binding { .. })
+            && self.handle_shape(t)? != HandleShape::None
         {
             return unsupported(format!(
                 "opaque runtime handle `{t}` bound by a pattern (inner scope)"
@@ -3538,6 +3585,7 @@ impl<'a> FnLower<'a> {
                     self.emit(Inst::Copy { dst: slot, src: v });
                     slot
                 };
+                self.own(slot, t)?;
                 self.vars
                     .insert((pat.span, name.name.clone()), (slot, t.clone()));
                 Ok(())
@@ -3932,6 +3980,7 @@ impl<'a> FnLower<'a> {
         self.loops.push(LoopCtx {
             break_to: exit,
             continue_to: step,
+            owner_base: self.owners.len(),
             wb_base: self.loop_wb.len(),
         });
         self.block(body)?;
@@ -4008,6 +4057,7 @@ impl<'a> FnLower<'a> {
         self.loops.push(LoopCtx {
             break_to: exit,
             continue_to: step,
+            owner_base: self.owners.len(),
             wb_base: self.loop_wb.len(),
         });
         self.block(body)?;
@@ -4637,6 +4687,7 @@ impl<'a> FnLower<'a> {
         self.loops.push(LoopCtx {
             break_to: exit,
             continue_to: step,
+            owner_base: self.owners.len(),
             wb_base: base,
         });
         self.block(body)?;
@@ -4774,6 +4825,7 @@ impl<'a> FnLower<'a> {
         self.loops.push(LoopCtx {
             break_to: exit,
             continue_to: step,
+            owner_base: self.owners.len(),
             wb_base: base,
         });
         self.block(body)?;
