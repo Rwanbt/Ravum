@@ -677,7 +677,8 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     // reason). Their slot holds a trapping stub until reachability decides.
     let mut uncovered: BTreeMap<FuncId, (String, LowerError)> = BTreeMap::new();
     for (i, (item, f)) in plain.iter().enumerate() {
-        match FnLower::new(checked, &layouts, &table, item, f, Subst::new()).and_then(|l| l.run(f))
+        match FnLower::new(checked, &layouts, &table, item, f, Instance::default())
+            .and_then(|l| l.run(f))
         {
             Ok(func) => functions.push(func),
             Err(e @ LowerError::Unsupported(_)) if entries.is_some() => {
@@ -691,13 +692,15 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     let mut done = 0;
     loop {
         let next = table.borrow().queue.get(done).cloned();
-        let Some((item_id, subst)) = next else { break };
+        let Some((item_id, instance)) = next else {
+            break;
+        };
         done += 1;
         if done > MAX_INSTANCES {
             return unsupported(format!("more than {MAX_INSTANCES} generic instances"));
         }
         let (item, f) = by_id[&item_id];
-        functions.push(FnLower::new(checked, &layouts, &table, item, f, subst)?.run(f)?);
+        functions.push(FnLower::new(checked, &layouts, &table, item, f, instance)?.run(f)?);
     }
     // STD (stdlib.md §13 table): `main() -> Result<(), Error>` returning
     // `Err(e)` prints `error: <message>` on stderr. Its body takes a hidden
@@ -825,7 +828,7 @@ struct FnTable {
     plain: BTreeMap<NodeId, FuncId>,
     generic: std::collections::BTreeSet<NodeId>,
     instances: BTreeMap<(NodeId, String), FuncId>,
-    queue: Vec<(NodeId, Subst)>,
+    queue: Vec<(NodeId, Instance)>,
     next: FuncId,
     /// RFC-INVARIANTS-1: struct → its synthetic invariant methods (in
     /// clause order), and method item → the struct of its `impl`.
@@ -833,16 +836,35 @@ struct FnTable {
     method_owner: BTreeMap<NodeId, NodeId>,
 }
 
+// TYP-13.1: specialize borrowed slice parameters by backing array.
+// The actual ABI stays Ptr for arrays and Obj for Vec; the length lives in
+// the instance, never in an untyped pointer or a copied heap object.
+#[derive(Clone, Debug, Default)]
+struct Instance {
+    subst: Subst,
+    arrays: BTreeMap<usize, usize>,
+}
+
+fn shared_inner(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Ref {
+            mutable: false,
+            inner,
+        } => Some(inner),
+        _ => None,
+    }
+}
+
 impl FnTable {
-    fn instance(&mut self, item: NodeId, subst: &Subst) -> FuncId {
-        let key = (item, format!("{subst:?}"));
+    fn instance(&mut self, item: NodeId, instance: Instance) -> FuncId {
+        let key = (item, format!("{instance:?}"));
         if let Some(id) = self.instances.get(&key) {
             return *id;
         }
         let id = self.next;
         self.next += 1;
         self.instances.insert(key, id);
-        self.queue.push((item, subst.clone()));
+        self.queue.push((item, instance));
         id
     }
 }
@@ -1383,8 +1405,9 @@ impl<'a> FnLower<'a> {
         ids: &'a std::cell::RefCell<FnTable>,
         item: &'a ast::Item,
         f: &FnItem,
-        subst: Subst,
+        instance: Instance,
     ) -> R<Self> {
+        let Instance { subst, arrays } = instance;
         if (0..f.generics.len()).any(|i| !subst.contains_key(&i)) {
             return unsupported("generic function without its type arguments");
         }
@@ -1394,8 +1417,20 @@ impl<'a> FnLower<'a> {
             })?;
         let mut sig = sig0.clone();
         sig.ret = substitute(&sig.ret, &subst);
-        for p in &mut sig.params {
+        for (i, p) in sig.params.iter_mut().enumerate() {
             p.ty = substitute(&p.ty, &subst);
+            if let Some(&len) = arrays.get(&i) {
+                let Some(Type::Slice(elem)) = shared_inner(&p.ty) else {
+                    return unsupported("array specialization of a non-slice parameter");
+                };
+                p.ty = Type::Ref {
+                    mutable: false,
+                    inner: Box::new(Type::Array {
+                        elem: elem.clone(),
+                        len,
+                    }),
+                };
+            }
         }
         let sig = &sig;
         // A method: the receiver is the first parameter (`self` by value, or
@@ -1413,6 +1448,9 @@ impl<'a> FnLower<'a> {
         if !subst.is_empty() {
             let args: Vec<String> = subst.values().map(|t| t.to_string()).collect();
             name = format!("{name}<{}>", args.join(", "));
+        }
+        for (index, len) in arrays {
+            name.push_str(&format!("$slice{index}_{len}"));
         }
         let mut me = FnLower {
             checked,
@@ -1872,12 +1910,22 @@ impl<'a> FnLower<'a> {
     }
 
     fn type_of(&self, e: &Expr) -> R<Type> {
-        self.checked
+        let ty = self
+            .checked
             .facts
             .expr_types
             .get(&e.id)
             .map(|t| substitute(t, &self.subst))
-            .ok_or_else(|| LowerError::MissingFact(format!("type of expression at {:?}", e.span)))
+            .ok_or_else(|| {
+                LowerError::MissingFact(format!("type of expression at {:?}", e.span))
+            })?;
+        // A forwarded slice keeps the concrete backing of its binding.
+        if matches!(&ty, Type::Ref { inner, .. } if matches!(**inner, Type::Slice(_))) {
+            if let ExprKind::Path(path) = &e.kind {
+                return Ok(self.var_of_path(path)?.1);
+            }
+        }
+        Ok(ty)
     }
 
     /// Id of the function `item` called by `e` with arguments `args` (and a
@@ -1885,13 +1933,17 @@ impl<'a> FnLower<'a> {
     /// whose type arguments match the call's types.
     fn func_for_call(&self, e: &Expr, item: NodeId, arg_types: &[Type]) -> R<FuncId> {
         let t = self.ids.borrow();
-        if let Some(id) = t.plain.get(&item) {
-            return Ok(*id);
-        }
-        if !t.generic.contains(&item) {
-            return Err(LowerError::Unsupported(
-                "call to a function outside the root module".into(),
-            ));
+        let plain = t.plain.get(&item).copied();
+        // Preserve the cheap lookup for ordinary non-generic calls.
+        if let Some(id) = plain {
+            if !arg_types
+                .iter()
+                .any(|a| matches!(shared_inner(a), Some(Type::Array { .. })))
+            {
+                return Ok(id);
+            }
+        } else if !t.generic.contains(&item) {
+            return unsupported("call to a function outside the root module");
         }
         drop(t);
         let sig = self
@@ -1899,11 +1951,32 @@ impl<'a> FnLower<'a> {
             .facts
             .fn_sigs
             .get(&item)
-            .ok_or_else(|| LowerError::MissingFact("generic signature".into()))?;
+            .ok_or_else(|| LowerError::MissingFact("function signature".into()))?;
+        let mut arrays = BTreeMap::new();
         let mut s = Subst::new();
         let mut ok = sig.params.len() == arg_types.len();
-        for (p, a) in sig.params.iter().zip(arg_types) {
-            ok &= crate::mono::bind(&p.ty, a, &mut s);
+        for (i, (p, a)) in sig.params.iter().zip(arg_types).enumerate() {
+            if let (Some(Type::Slice(t)), Some(Type::Array { elem, len })) =
+                (shared_inner(&p.ty), shared_inner(a))
+            {
+                if !crate::mono::bind(t, elem, &mut s) {
+                    return unsupported("array element incompatible with slice parameter");
+                }
+                arrays.insert(i, *len);
+                continue;
+            }
+            if plain.is_none() {
+                ok &= crate::mono::bind(&p.ty, a, &mut s);
+            }
+        }
+        if let Some(id) = plain {
+            return Ok(if arrays.is_empty() {
+                id
+            } else {
+                self.ids
+                    .borrow_mut()
+                    .instance(item, Instance { subst: s, arrays })
+            });
         }
         ok &= crate::mono::bind(&sig.ret, &self.type_of(e)?, &mut s);
         let complete =
@@ -1911,7 +1984,10 @@ impl<'a> FnLower<'a> {
         if !ok || !complete {
             return unsupported("generic call whose type arguments cannot be inferred");
         }
-        Ok(self.ids.borrow_mut().instance(item, &s))
+        Ok(self
+            .ids
+            .borrow_mut()
+            .instance(item, Instance { subst: s, arrays }))
     }
 
     fn ty_of(&self, e: &Expr) -> R<Ty> {
@@ -5779,6 +5855,17 @@ impl<'a> FnLower<'a> {
             || TEXT_METHODS.contains(&path);
         if !known {
             return Ok(None);
+        }
+        if matches!(path, "slice::len" | "slice::is_empty") && args.is_empty() {
+            if let Some(Type::Array { len, .. }) = shared_inner(&self.type_of(recv)?) {
+                self.expr(recv)?;
+                return if path == "slice::len" {
+                    self.int_const(Ty::Usize, *len as i128).map(Some)
+                } else {
+                    self.const_value(Ty::Bool, &ConstValue::Bool(*len == 0))
+                        .map(Some)
+                };
+            }
         }
         if scalar_text {
             let (ty, h) = self.scalar_through_refs(recv)?;

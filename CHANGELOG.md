@@ -11,8 +11,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - IR slice support for `Vec::as_slice()` keeps the borrowed vector handle
   shared across function calls; `slice::len`, `slice::is_empty` and indexing
   use the existing checked heap operations in the interpreter and JIT. T14
-  census: 143/163 → 145/163. Array-to-slice coercion remains outside this lot;
-  T14/T15 stay `PARTIAL`.
+  census: 143/163 → 145/163.
+- Fixed arrays now pass to borrowed slice parameters without copying.
+  Specialization preserves array bounds through calls, including the offline
+  DSP example (146/163). T14/T15 stay `PARTIAL`.
 - IR v1.23 adds typed opaque host handles for `std::sync` channels and
   blocking TCP, backed by generation-checked host slots that are not
   reindexed. The interpreter and JIT reject absent hosts, real-time calls,
