@@ -8,6 +8,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- `ravum-lang build` publishes a **build verdict** `<artifact>.verdict.json`
+  (`schema_version` 1) next to the manifest, written atomically: build
+  identity, toolchain, backend, effect profile, `extern` functions as
+  *unverified assumptions*, `unsafe` sites, and `requires`/`ensures`/
+  `invariant` contracts as `runtime-checked`. Deterministic (no timestamp,
+  relative paths); the status is never `proved`. See
+  `docs/guide/BUILD-VERDICT.md`.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
   call, so the publication, the interpreter and the JIT print the identical

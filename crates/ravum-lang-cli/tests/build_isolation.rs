@@ -397,6 +397,7 @@ fn two_concurrent_builds_of_the_same_package_succeed() {
     let entries = published_bin_entries(&pkg);
     let expected = vec![
         format!("{}.build.json", artifact_file(&pkg, "iso-concurrent")),
+        format!("{}.verdict.json", artifact_file(&pkg, "iso-concurrent")),
         artifact_file(&pkg, "iso-concurrent"),
     ];
     let mut expected = expected;
