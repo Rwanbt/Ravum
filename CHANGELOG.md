@@ -7,6 +7,15 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Performance
+- `ravum-lang-incr` package check: the incremental path is no longer slower
+  than a full re-check. Unchanged files reuse their previous fingerprint
+  instead of being fingerprinted again, and `Facts::merge_reused` tests node
+  membership by binary search over merged reused ranges instead of a linear
+  scan per node (quadratic). 36k lines: `check_package` p50 653 → 71 ms,
+  LSP `didChange` p95 753 → 167 ms; 5k: 75.6 → 46.2 ms. Equivalence oracles
+  unchanged and green. Report `docs/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
+
 ### Added
 - P0-A language latency bench: `ravum-lang-lsp` example `edit_latency` and
   `scripts/lang-edit-latency.sh` measure p50/p95 of a function-body edit via

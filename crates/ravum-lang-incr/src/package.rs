@@ -217,6 +217,26 @@ fn changed_names(
     Some(out)
 }
 
+/// Sorted, disjoint union of inclusive node ranges.
+fn merged_ranges(ranges: impl Iterator<Item = (NodeId, NodeId)>) -> Vec<(NodeId, NodeId)> {
+    let mut v: Vec<(NodeId, NodeId)> = ranges.collect();
+    v.sort_unstable();
+    let mut out: Vec<(NodeId, NodeId)> = Vec::with_capacity(v.len());
+    for (lo, hi) in v {
+        match out.last_mut() {
+            Some(last) if lo <= last.1.saturating_add(1) => last.1 = last.1.max(hi),
+            _ => out.push((lo, hi)),
+        }
+    }
+    out
+}
+
+/// Whether `n` lies in one of the sorted, disjoint `ranges` (binary search).
+fn in_ranges(ranges: &[(NodeId, NodeId)], n: NodeId) -> bool {
+    let i = ranges.partition_point(|(lo, _)| *lo <= n);
+    i > 0 && n <= ranges[i - 1].1
+}
+
 fn inside(outer: Span, s: Span) -> bool {
     outer.file == s.file && outer.start <= s.start && s.end <= outer.end
 }
@@ -241,9 +261,16 @@ pub fn check_package(
         .iter()
         .filter_map(|f| sources.file(*f).map(|sf| (*f, sf.text.to_string())))
         .collect();
+    // A fingerprint depends on the text only: an unchanged file keeps the
+    // previous one instead of being fingerprinted again.
     let fingerprints: BTreeMap<u32, FileFingerprints> = texts
         .iter()
-        .map(|(f, t)| (*f, fingerprint_source(t)))
+        .map(|(f, t)| {
+            let old = prev
+                .filter(|p| p.texts.get(f) == Some(t))
+                .and_then(|p| p.fingerprints.get(f));
+            (*f, old.cloned().unwrap_or_else(|| fingerprint_source(t)))
+        })
         .collect();
 
     let mut full: Option<String> = None;
@@ -396,10 +423,8 @@ pub fn check_package(
     if let (Some(c), Some(p)) = (checked.as_mut(), prev) {
         if !reuse.is_empty() {
             let old = p.facts.as_ref().expect("reuse implies previous facts");
-            let ranges: Vec<(NodeId, NodeId)> =
-                reuse.keys().map(|id| range_of(*id, &ids)).collect();
-            c.facts
-                .merge_reused(old, |n| ranges.iter().any(|(lo, hi)| n >= *lo && n <= *hi));
+            let ranges = merged_ranges(reuse.keys().map(|id| range_of(*id, &ids)));
+            c.facts.merge_reused(old, |n| in_ranges(&ranges, n));
         }
         c.facts.reuse_bodies.clear();
     }
@@ -458,4 +483,23 @@ pub fn check_package(
         state,
         stats,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_are_merged_and_searched_like_a_linear_scan() {
+        let raw = [(10, 12), (0, 3), (4, 5), (20, 20), (11, 15), (30, 40)];
+        let ranges = merged_ranges(raw.iter().copied());
+        assert_eq!(ranges, vec![(0, 5), (10, 15), (20, 20), (30, 40)]);
+        for n in 0..50 {
+            let linear = raw.iter().any(|(lo, hi)| n >= *lo && n <= *hi);
+            assert_eq!(in_ranges(&ranges, n), linear, "node {n}");
+        }
+        assert!(!in_ranges(&[], 0));
+        let top = merged_ranges([(NodeId::MAX - 1, NodeId::MAX)].into_iter());
+        assert!(in_ranges(&top, NodeId::MAX) && !in_ranges(&top, 0));
+    }
 }
