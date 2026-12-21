@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ravum_lang_sema::check::check_reusing;
+use ravum_lang_sema::check::check_reusing_owned;
 use ravum_lang_sema::facts::{CallTarget, EffectSet, Facts, MethodTarget, Resolution, ReusedBody};
 use ravum_lang_sema::syntax::ast::{Item, ItemKind, NodeId, Program};
 use ravum_lang_sema::syntax::diag::{Diagnostic, Severity};
@@ -53,8 +53,13 @@ struct FnCache {
 pub struct PackageState {
     texts: BTreeMap<u32, String>,
     fingerprints: BTreeMap<u32, FileFingerprints>,
-    /// The previous complete facts (only after a check without error).
+    /// The previous complete facts, when this state keeps them
+    /// ([`check_package`]); [`check_package_with_facts`] leaves them to the
+    /// caller.
     facts: Option<Facts>,
+    /// Size stamp of the complete facts of this check, `None` after an
+    /// error. Facts handed back by a caller must match it (fail-closed).
+    stamp: Option<FactsStamp>,
     fns: BTreeMap<NodeId, FnCache>,
 }
 
@@ -65,6 +70,17 @@ pub struct PackageStats {
     /// Of `reused_bodies`, those of an edited file (before its first change).
     pub reused_in_edited_files: usize,
     pub full: Option<String>,
+}
+
+type FactsStamp = [usize; 4];
+
+fn stamp(f: &Facts) -> FactsStamp {
+    [
+        f.expr_types.len(),
+        f.resolutions.len(),
+        f.own.bindings.len(),
+        f.fn_sigs.len(),
+    ]
 }
 
 /// Function items (any nesting) with their file and span, and every item id
@@ -232,6 +248,7 @@ fn merged_ranges(ranges: impl Iterator<Item = (NodeId, NodeId)>) -> Vec<(NodeId,
 }
 
 /// Whether `n` lies in one of the sorted, disjoint `ranges` (binary search).
+#[cfg(test)]
 fn in_ranges(ranges: &[(NodeId, NodeId)], n: NodeId) -> bool {
     let i = ranges.partition_point(|(lo, _)| *lo <= n);
     i > 0 && n <= ranges[i - 1].1
@@ -248,6 +265,27 @@ pub fn check_package(
     sources: &SourceMap,
     options: &CheckOptions,
 ) -> (CheckResult, PackageState, PackageStats) {
+    let old = prev.and_then(|p| p.facts.clone());
+    let (result, mut state, stats, _) =
+        check_package_with_facts(prev, old, program.clone(), sources, options);
+    state.facts = result.checked.as_ref().map(|c| c.facts.clone());
+    (result, state, stats)
+}
+
+/// [`check_package`] where the caller keeps the facts (P0-A): `prev_facts`
+/// are the facts of the check that produced `prev`, moved in, and the
+/// returned state does not copy the new ones. Facts whose size stamp does
+/// not match `prev` are refused and the check is complete. The program is
+/// moved in (no copy of the AST) and handed back when the result has no
+/// `CheckedProgram` to hold it.
+pub fn check_package_with_facts(
+    prev: Option<&PackageState>,
+    prev_facts: Option<Facts>,
+    program: Program,
+    sources: &SourceMap,
+    options: &CheckOptions,
+) -> (CheckResult, PackageState, PackageStats, Option<Program>) {
+    let prev_facts = prev_facts.filter(|f| prev.and_then(|p| p.stamp) == Some(stamp(f)));
     let mut fns = Vec::new();
     let mut ids = BTreeMap::new();
     let mut all_items = Vec::new();
@@ -277,7 +315,8 @@ pub fn check_package(
     let mut reuse: BTreeMap<NodeId, ReusedBody> = BTreeMap::new();
     match prev {
         None => full = Some("first check".into()),
-        Some(p) if p.facts.is_none() => full = Some("previous check had errors".into()),
+        Some(p) if p.stamp.is_none() => full = Some("previous check had errors".into()),
+        Some(_) if prev_facts.is_none() => full = Some("previous facts unavailable".into()),
         Some(p) => {
             let unchanged: BTreeSet<u32> = texts
                 .iter()
@@ -371,8 +410,10 @@ pub fn check_package(
     }
 
     let spans: BTreeMap<NodeId, Span> = fns.iter().copied().collect();
-    let run = |reuse: BTreeMap<NodeId, ReusedBody>| check_reusing(program, sources, options, reuse);
-    let (mut result, mut df) = run(reuse.clone());
+    let run = |program: Program, reuse: BTreeMap<NodeId, ReusedBody>| {
+        check_reusing_owned(program, sources, options, reuse)
+    };
+    let (mut result, mut df, mut back) = run(program, reuse.clone());
     let outside = |r: &CheckResult| {
         r.diags
             .iter()
@@ -391,7 +432,12 @@ pub fn check_package(
     if !reuse.is_empty() && (outside(&result) || static_changed(&df)) {
         full = Some("package-wide stop or changed `&'static str` status".into());
         reuse.clear();
-        (result, df) = run(BTreeMap::new());
+        if let Some(program) = back
+            .take()
+            .or_else(|| result.checked.take().map(|c| c.program))
+        {
+            (result, df, back) = run(program, BTreeMap::new());
+        }
     }
 
     // Diagnostics of the reused bodies (their file is unchanged: same spans).
@@ -422,9 +468,10 @@ pub fn check_package(
     let mut checked: Option<CheckedProgram> = result.checked;
     if let (Some(c), Some(p)) = (checked.as_mut(), prev) {
         if !reuse.is_empty() {
-            let old = p.facts.as_ref().expect("reuse implies previous facts");
+            let _ = p;
+            let old = prev_facts.expect("reuse implies previous facts");
             let ranges = merged_ranges(reuse.keys().map(|id| range_of(*id, &ids)));
-            c.facts.merge_reused(old, |n| in_ranges(&ranges, n));
+            c.facts.merge_reused_owned(old, &ranges);
         }
         c.facts.reuse_bodies.clear();
     }
@@ -438,7 +485,8 @@ pub fn check_package(
     let mut state = PackageState {
         texts,
         fingerprints,
-        facts: checked.as_ref().map(|c| c.facts.clone()),
+        facts: None,
+        stamp: checked.as_ref().map(|c| stamp(&c.facts)),
         fns: BTreeMap::new(),
     };
     if let Some(c) = &checked {
@@ -482,6 +530,7 @@ pub fn check_package(
         },
         state,
         stats,
+        back,
     )
 }
 

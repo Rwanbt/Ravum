@@ -182,6 +182,8 @@ fn main() {
         let t0 = Instant::now();
         let out = server.handle(&msg);
         let t = ms(t0);
+        // Released after the reply, as `Server::run` does (not timed).
+        server.idle();
         let errors = out
             .iter()
             .filter(|m| m["method"] == "textDocument/publishDiagnostics")

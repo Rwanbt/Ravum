@@ -81,3 +81,67 @@ rapide** que la revérification complète à toutes les tailles (36k : 104,5 vs
   index LSP incrémental.
 
 Verdict : P0-A **non atteinte** à 36k lignes ; `MEASURED`, ni `PASS` ni `PROVED`.
+
+## 7. Suite du 2026-12-21 — chemin LSP (même banc, 30 mesures + 3 de chauffe)
+
+SHA de base `00de1dc` + diff de cette suite ; rustc 1.95.0 ; Linux x86-64,
+16 CPU ; D8 : charge 2,58 / 2,55 (seuil 4,0) → au repos. Corpus sur NTFS
+(`/mnt/stockage`). Contrôle sur tmpfs : le système de fichiers pèse
+environ 5 ms à 36k.
+
+Instrumentation temporaire, retirée avant commit. À 36k, médiane LSP
+d'environ 147 ms : chargement 31, vérification 83 (dont fusion 20, clone
+de l'état 11, clone de l'AST 8), index 12, destruction de l'analyse
+précédente 21.
+
+Correctifs :
+- **Destruction différée** (`Server::idle`) : l'analyse et l'état remplacés
+  sont libérés sur le même thread, après l'écriture de la réponse. Essai
+  écarté : un thread de libération dédié faisait passer le chargement de
+  30 à 92 ms (contention de l'allocateur).
+- **Index LSP paresseux** : construit au premier survol ou à la première
+  navigation, jamais pour les diagnostics.
+- **Faits transmis par valeur** (`check_package_with_facts`) : le serveur
+  transmet les faits de l'analyse précédente au lieu d'en garder une copie.
+  Une empreinte de taille refuse des faits étrangers ; dans ce cas, le
+  vérificateur repasse en contrôle complet. `Facts::merge_reused_owned`
+  retire les intervalles non réutilisés et insère les faits nouveaux dans
+  les anciens, sans reconstruction : fusion de 20 à 9 ms.
+- **AST passé par valeur** (`check_reusing_owned`) : le programme n'est plus
+  cloné par le vérificateur, et il est rendu s'il n'y a pas de
+  `CheckedProgram`.
+
+| Corpus | lsp p50 | lsp p95 (#316 → **maintenant**) | session p95 | full p95 |
+|---|---|---|---|---|
+| 1k | 4,6 | 9,4 → **4,8** | 7,7 | 5,9 |
+| 5k | 25,9 | 46,2 → **28,6** | 29,7 | 34,6 |
+| 36k | 87,0 | 167,0 → **92,9** | 110,8 | 158,2 |
+
+Équivalence :
+- `merge_reused_owned` équivaut à `merge_reused` sur 5 jeux d'intervalles
+  (test unitaire).
+- `package_cold_warm` (≥ 50 éditions, faits complets) passe par le nouveau
+  chemin : vert.
+- Nouveau test serveur `server_facts_handoff_equals_full_analysis_across_edits` :
+  `didChange` successifs, diagnostics et faits identiques à une analyse
+  complète. Deux corps sont réutilisés par édition, vérifié par trace
+  temporaire.
+- Suites sema/incr/lsp/cli : vertes, ainsi que les `--ignored` d'incr/lsp.
+  Le seul échec, `digest_refuses_reserved_windows_names_inside_nested_sources`,
+  vient de l'environnement : NTFS refuse les noms réservés de Windows. Le
+  test est vert avec `TMPDIR=/dev/shm` (344/344).
+- Clippy `-D warnings` et fmt : propres.
+- Conformance `--verify-build` : 852 PASS / 0 FAIL / 2 SKIP / 0 NOT_RUN,
+  build 328/328.
+
+Reste à 36k (environ 87 ms en médiane), d'après les mesures instrumentées :
+chargement d'environ 33 ms, dont 10 ms de clone du cache d'analyse et 5 ms
+d'empreinte SHA du paquet exigée par le lockfile. Les phases globales au
+paquet coûtent environ 20 ms : résolution 8,5, effets 5, monde 3. Les textes
+et le plan coûtent environ 10 ms.
+
+Passer sous 50 ms demande un chargement et une résolution vraiment
+incrémentaux. C'est un changement d'architecture qui n'est pas commencé ici.
+
+Verdict : P0-A **atteinte à 1k et 5k, non atteinte à 36k** (92,9 ms) ;
+`MEASURED`, ni `PASS` ni `PROVED`.

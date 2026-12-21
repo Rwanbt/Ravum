@@ -636,6 +636,178 @@ impl Facts {
     /// come from the new check, which runs those phases on every item. Every
     /// field is listed: a new field is a compile error here, not a silently
     /// stale fact.
+    /// [`Self::merge_reused`] taking `old` by value: kept entries are moved,
+    /// not cloned, and the new facts are inserted into the old maps (P0-A).
+    /// Same result; `tests::owned_merge_equals_borrowed_merge` compares them.
+    /// `ranges` are the kept nodes: sorted, disjoint, inclusive.
+    pub fn merge_reused_owned(&mut self, old: Facts, ranges: &[(NodeId, NodeId)]) {
+        // `old` is the large side: drop the nodes between the kept ranges,
+        // then let the new check's facts win. Cost: the gaps, not `old`.
+        fn gaps(ranges: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
+            let mut out = Vec::new();
+            let mut from = Some(0);
+            for &(lo, hi) in ranges {
+                if let Some(start) = from {
+                    if lo > start {
+                        out.push((start, lo - 1));
+                    }
+                }
+                from = hi.checked_add(1);
+            }
+            if let Some(start) = from {
+                out.push((start, NodeId::MAX));
+            }
+            out
+        }
+        let gaps = gaps(ranges);
+        fn merge<V>(
+            new: &mut BTreeMap<NodeId, V>,
+            mut old: BTreeMap<NodeId, V>,
+            gaps: &[(NodeId, NodeId)],
+        ) {
+            for &(lo, hi) in gaps {
+                let doomed: Vec<NodeId> = old.range(lo..=hi).map(|(k, _)| *k).collect();
+                for k in doomed {
+                    old.remove(&k);
+                }
+            }
+            // `append` rebuilds the whole map: insert a small side instead.
+            if new.len() * 16 < old.len() {
+                old.extend(std::mem::take(new));
+            } else {
+                old.append(new);
+            }
+            *new = old;
+        }
+        fn merge_set(
+            new: &mut BTreeSet<NodeId>,
+            mut old: BTreeSet<NodeId>,
+            gaps: &[(NodeId, NodeId)],
+        ) {
+            for &(lo, hi) in gaps {
+                let doomed: Vec<NodeId> = old.range(lo..=hi).copied().collect();
+                for k in doomed {
+                    old.remove(&k);
+                }
+            }
+            if new.len() * 16 < old.len() {
+                old.extend(std::mem::take(new));
+            } else {
+                old.append(new);
+            }
+            *new = old;
+        }
+        let keep = |n: NodeId| {
+            let i = ranges.partition_point(|(lo, _)| *lo <= n);
+            i > 0 && n <= ranges[i - 1].1
+        };
+        let Facts {
+            ref_matches,
+            ref_fors,
+            reuse_bodies: _,
+            direct_effects: _,
+            fn_used_imports: _,
+            call_graph: _,
+            expr_types,
+            type_nodes,
+            pat_types,
+            resolutions,
+            calls,
+            methods,
+            fn_sigs: _,
+            extern_symbols: _,
+            structs: _,
+            enums: _,
+            consts: _,
+            effects: _,
+            item_paths: _,
+            module_paths: _,
+            static_str_fns: _,
+            spawn_targets,
+            async_fns: _,
+            test_fns: _,
+            main_fn: _,
+            own,
+        } = self;
+        let Facts {
+            ref_matches: old_ref_matches,
+            ref_fors: old_ref_fors,
+            expr_types: old_expr_types,
+            type_nodes: old_type_nodes,
+            pat_types: old_pat_types,
+            resolutions: old_resolutions,
+            calls: old_calls,
+            methods: old_methods,
+            spawn_targets: old_spawn_targets,
+            own: old_own,
+            ..
+        } = old;
+        merge(expr_types, old_expr_types, &gaps);
+        merge(type_nodes, old_type_nodes, &gaps);
+        merge(pat_types, old_pat_types, &gaps);
+        merge(resolutions, old_resolutions, &gaps);
+        merge(calls, old_calls, &gaps);
+        merge(methods, old_methods, &gaps);
+        merge(spawn_targets, old_spawn_targets, &gaps);
+        merge_set(ref_matches, old_ref_matches, &gaps);
+        merge_set(ref_fors, old_ref_fors, &gaps);
+        let OwnFacts {
+            use_kind,
+            place,
+            element_reinit,
+            copy_type,
+            owned_position,
+            consumed,
+            binding_identity: _,
+            bindings: _,
+        } = own;
+        let OwnFacts {
+            use_kind: old_use_kind,
+            place: old_place,
+            element_reinit: old_element_reinit,
+            copy_type: old_copy_type,
+            owned_position: old_owned_position,
+            consumed: old_consumed,
+            binding_identity: old_binding_identity,
+            bindings: old_bindings,
+        } = old_own;
+        merge(use_kind, old_use_kind, &gaps);
+        merge(place, old_place, &gaps);
+        merge_set(element_reinit, old_element_reinit, &gaps);
+        merge_set(copy_type, old_copy_type, &gaps);
+        merge_set(owned_position, old_owned_position, &gaps);
+        merge_set(consumed, old_consumed, &gaps);
+        // Re-intern each reused identity once, moving its key (no clone).
+        let mut by_id: Vec<Option<(Span, String)>> = Vec::new();
+        for (key, id) in old_bindings {
+            let i = id.0 as usize;
+            if by_id.len() <= i {
+                by_id.resize_with(i + 1, || None);
+            }
+            by_id[i] = Some(key);
+        }
+        let mut remap: Vec<Option<BindingId>> = vec![None; by_id.len()];
+        for (node, id) in old_binding_identity {
+            if !keep(node) || own.binding_identity.contains_key(&node) {
+                continue;
+            }
+            let i = id.0 as usize;
+            let new_id = match remap.get(i).copied().flatten() {
+                Some(new_id) => new_id,
+                None => {
+                    let Some((span, name)) = by_id.get_mut(i).and_then(Option::take) else {
+                        continue;
+                    };
+                    let next = BindingId(u32::try_from(own.bindings.len()).unwrap_or(u32::MAX));
+                    let new_id = *own.bindings.entry((span, name)).or_insert(next);
+                    remap[i] = Some(new_id);
+                    new_id
+                }
+            };
+            own.binding_identity.insert(node, new_id);
+        }
+    }
+
     pub fn merge_reused(&mut self, old: &Facts, keep: impl Fn(NodeId) -> bool) {
         fn copy<V: Clone>(
             new: &mut BTreeMap<NodeId, V>,
@@ -984,6 +1156,43 @@ mod tests {
         let mut target = Facts::default();
         target.merge_reused(&orphan, KEEP_ALL);
         assert!(!target.own.binding_identity.contains_key(&NodeId::MAX));
+    }
+
+    #[test]
+    fn owned_merge_equals_borrowed_merge() {
+        let src = "fn f(a: i32) -> i32 {\n    let b: i32 = a + 1;\n    return b;\n}\n\n\
+            fn main() {\n    let v: Vec<i32> = Vec::new();\n    let n: usize = v.len();\n    let x: i32 = f(2);\n}\n";
+        let mut sources = SourceMap::new();
+        let file = sources.add("src/main.rv", src);
+        let parsed = ravum_lang_syntax::parser::parse_file(file, src);
+        let old = crate::check(&parsed.program, &sources, &CheckOptions::default())
+            .checked
+            .expect("the fixture must check")
+            .facts;
+        let keys: Vec<NodeId> = old.expr_types.keys().copied().collect();
+        let (a, b, c) = (keys[1], keys[keys.len() / 2], keys[keys.len() - 2]);
+        let cases: [Vec<(NodeId, NodeId)>; 5] = [
+            vec![(0, NodeId::MAX)],
+            vec![],
+            vec![(a, b)],
+            vec![(0, a), (b, c)],
+            vec![(a, a), (c, NodeId::MAX)],
+        ];
+        for (k, ranges) in cases.iter().enumerate() {
+            let keep = |n: NodeId| ranges.iter().any(|(lo, hi)| *lo <= n && n <= *hi);
+            let mut start = Facts::default();
+            start.expr_types.insert(keys[0], Type::Bool);
+            start.expr_types.insert(b, Type::Bool);
+            let (&bound, _) = old.own.binding_identity.iter().next().unwrap();
+            start.own.binding_identity.insert(bound, BindingId(0));
+            start.own.intern_binding(Span::dummy(), "fresh");
+            start.ref_matches.insert(NodeId::MAX);
+            let mut borrowed = start.clone();
+            borrowed.merge_reused(&old, keep);
+            let mut owned = start;
+            owned.merge_reused_owned(old.clone(), ranges);
+            assert_eq!(format!("{owned:?}"), format!("{borrowed:?}"), "case #{k}");
+        }
     }
 
     /// The record/replay profile (`DetIo`) refuses only `unsafe` and `ffi`.
