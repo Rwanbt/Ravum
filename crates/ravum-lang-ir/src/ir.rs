@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.23";
+pub const IR_VERSION: &str = "ravum-ir-1.24";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -55,15 +55,18 @@ pub enum Opaque {
     TcpListener,
     /// `TcpStream`.
     TcpStream,
+    /// A parsed HTTP request.
+    HttpRequest,
 }
 
 impl Opaque {
-    pub const ALL: [Opaque; 5] = [
+    pub const ALL: [Opaque; 6] = [
         Opaque::ChannelI64,
         Opaque::SenderI64,
         Opaque::ReceiverI64,
         Opaque::TcpListener,
         Opaque::TcpStream,
+        Opaque::HttpRequest,
     ];
     /// Source-level name, for messages.
     pub fn name(self) -> &'static str {
@@ -73,6 +76,7 @@ impl Opaque {
             Opaque::ReceiverI64 => "Receiver<i64>",
             Opaque::TcpListener => "TcpListener",
             Opaque::TcpStream => "TcpStream",
+            Opaque::HttpRequest => "HttpRequest",
         }
     }
     /// Kind tag stored in the top byte of a handle word (never 0).
@@ -83,6 +87,7 @@ impl Opaque {
             Opaque::ReceiverI64 => 0xA3,
             Opaque::TcpListener => 0xA4,
             Opaque::TcpStream => 0xA5,
+            Opaque::HttpRequest => 0xA6,
         }
     }
 }
@@ -519,14 +524,46 @@ pub struct HostOpSig {
 }
 
 /// Version of [`std_host_table`].
-pub const STD_HOST_VERSION: &str = "ravum-std-host-3";
+pub const STD_HOST_VERSION: &str = "ravum-std-host-4";
 
 /// The current standard host table (UI-D30, D6 and DEC-1220-1). Indices are
 /// part of the wire format: append only. The table version is checked
 /// exactly.
 pub fn std_host_table() -> HostTable {
-    let mut table = std_host_table_v2();
+    use HostTy::{Handle, Str, Unit};
+    use Opaque::{HttpRequest, TcpStream};
+    let mut table = std_host_table_v3();
     table.version = STD_HOST_VERSION.into();
+    let mut add = |name: &str, kind, ret| {
+        table.ops.push(HostOpSig {
+            name: name.into(),
+            params: vec![Handle(kind)],
+            ret,
+        })
+    };
+    add(&drop_op_name(HttpRequest), HttpRequest, Unit);
+    add("std::http::read_request", TcpStream, Handle(HttpRequest));
+    for name in ["std::http::method", "std::http::path", "std::http::body"] {
+        add(name, HttpRequest, Str);
+    }
+    add("std::http::header_take", HttpRequest, Str);
+    table.ops.push(HostOpSig {
+        name: "std::http::header_ready".into(),
+        params: vec![Handle(HttpRequest), Str],
+        ret: HostTy::Bool,
+    });
+    table.ops.push(HostOpSig {
+        name: "std::http::respond".into(),
+        params: vec![Handle(TcpStream), HostTy::U64, Str, Str],
+        ret: Unit,
+    });
+    table
+}
+
+/// Frozen v3 prefix for modules built before HTTP support.
+pub fn std_host_table_v3() -> HostTable {
+    let mut table = std_host_table_v2();
+    table.version = "ravum-std-host-3".into();
     let op = |name: &str, params: Vec<HostTy>, ret: HostTy| HostOpSig {
         name: name.into(),
         params,
@@ -574,7 +611,7 @@ pub fn std_host_table() -> HostTable {
         op("std::net::write_str", vec![Handle(TcpStream), Str], Unit),
     ]);
     // 23.. dropping a handle releases its object (one operation per kind).
-    for k in Opaque::ALL {
+    for k in [ChannelI64, SenderI64, ReceiverI64, TcpListener, TcpStream] {
         table.ops.push(op(&drop_op_name(k), vec![Handle(k)], Unit));
     }
     table
