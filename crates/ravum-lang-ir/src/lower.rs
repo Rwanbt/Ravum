@@ -164,6 +164,7 @@ fn opaque_kind(t: &Type) -> Option<R<Opaque>> {
     Some(match *def {
         d if d == b::PRELUDE_TCP_LISTENER_DEF => Ok(Opaque::TcpListener),
         d if d == b::PRELUDE_HTTP_REQUEST_DEF => Ok(Opaque::HttpRequest),
+        d if d == b::PRELUDE_HTTP_RESPONSE_DEF => Ok(Opaque::HttpResponse),
         d if d == b::PRELUDE_TCP_STREAM_DEF => Ok(Opaque::TcpStream),
         d if d == b::PRELUDE_CHANNEL_DEF => channel(Opaque::ChannelI64),
         d if d == b::PRELUDE_SENDER_DEF => channel(Opaque::SenderI64),
@@ -1389,6 +1390,33 @@ impl<'a> FnLower<'a> {
                 });
                 let (ok, v, m) = self.host_op(path, vec![h, count])?;
                 self.host_result(e, path, ok, v, m)
+            }
+            "std::http::get" | "std::http::post" => {
+                arity(if path == "std::http::get" { 1 } else { 3 })?;
+                let mut vals = Vec::new();
+                for a in args {
+                    vals.push(self.text_handle(a)?);
+                }
+                let (ok, v, m) = self.host_op(path, vals)?;
+                self.host_result(e, path, ok, v, m)
+            }
+            "std::http::status" | "std::http::response_body" => {
+                arity(1)?;
+                let h = self.handle_arg(&args[0])?;
+                let (ok, v, m) = self.host_op(path, vec![h])?;
+                self.stop_unless(path, ok, m);
+                let v = v.ok_or_else(missing)?;
+                if path == "std::http::response_body" {
+                    return Ok(v);
+                }
+                let status = self.new_local(Ty::U16);
+                self.emit(Inst::Cast {
+                    dst: status,
+                    src: v,
+                    from: Ty::U64,
+                    to: Ty::U16,
+                });
+                Ok(status)
             }
             "std::http::respond" => {
                 arity(4)?;

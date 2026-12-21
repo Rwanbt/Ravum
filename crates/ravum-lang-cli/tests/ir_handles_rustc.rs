@@ -383,3 +383,49 @@ fn main() -> Result<(), Error> effects(net, alloc) {
         );
     }
 }
+
+#[test]
+fn http_client_errors_match_and_self_requests_fault() {
+    let errors = r#"use std::http;
+use std::io;
+use std::net;
+fn main() -> Result<(), Error> effects(io, net, alloc) {
+    let listener: TcpListener = net::listen("127.0.0.1:0")?;
+    let mut url: String = String::from("http://127.0.0.1:");
+    url.push_str(net::local_port(&listener).to_string().as_str());
+    url.push_str("/");
+    drop(listener);
+    let refused: Result<HttpResponse, Error> = http::get(url.as_str());
+    io::println(if refused.is_err() { "refused is Err" } else { "?" });
+    match http::post("https://127.0.0.1/", "text/plain", "x") {
+        Ok(r) => drop(r),
+        Err(e) => io::println(e.message.as_str()),
+    }
+    Ok(())
+}
+"#;
+    for (r, out) in both(errors) {
+        assert!(r.starts_with("value"), "{r}");
+        assert_eq!(
+            out,
+            "refused is Err\nhttp: https is not supported (no TLS in Core 1.0)\n"
+        );
+    }
+    let own = r#"use std::http;
+use std::net;
+fn main() -> Result<(), Error> effects(net, alloc) {
+    let listener: TcpListener = net::listen("127.0.0.1:0")?;
+    let mut url: String = String::from("http://127.0.0.1:");
+    url.push_str(net::local_port(&listener).to_string().as_str());
+    let reply: HttpResponse = http::get(url.as_str())?;
+    drop(reply);
+    Ok(())
+}
+"#;
+    for (r, _) in both(own) {
+        assert!(
+            r.starts_with("fault: host operation `std::http::get`: deadlock:"),
+            "{r}"
+        );
+    }
+}

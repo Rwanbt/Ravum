@@ -24,6 +24,34 @@ use std::net::{TcpListener, TcpStream};
 // Compile the same parser as the standalone publication runtime.
 mod http {
     use std::io::BufRead;
+    // Client sockets stay private to one request; the host table never sees them.
+    pub(super) struct TcpStream(std::cell::RefCell<std::io::BufReader<std::net::TcpStream>>);
+    fn rv_reader(s: &TcpStream) -> std::cell::RefMut<'_, std::io::BufReader<std::net::TcpStream>> {
+        s.0.borrow_mut()
+    }
+    fn rv_net_write_str_real(s: &mut TcpStream, text: &str) -> Result<(), Error> {
+        use std::io::Write;
+        let mut r = rv_reader(s);
+        let socket = r.get_mut();
+        socket
+            .write_all(text.as_bytes())
+            .and_then(|_| socket.flush())
+            .map_err(|e| rv_net_error("cannot write to the connection", e))
+    }
+    pub(super) fn send(
+        url: &str,
+        method: &str,
+        mime: &str,
+        body: &str,
+        connect: impl FnOnce(&str) -> Result<std::net::TcpStream, String>,
+    ) -> Result<HttpResponse, String> {
+        rv_http_send(url, method, mime, body, |a| {
+            connect(a)
+                .map(|s| TcpStream(std::cell::RefCell::new(std::io::BufReader::new(s))))
+                .map_err(Error)
+        })
+        .map_err(|e| e.0)
+    }
     struct Error(String);
     impl Error {
         fn new(s: &str) -> Self {
@@ -40,6 +68,12 @@ mod http {
     pub(super) fn parse(reader: &mut impl BufRead) -> Result<HttpRequest, String> {
         rv_http_parse_request(reader).map_err(|e| e.0)
     }
+}
+
+/// Value of a response accessor.
+pub enum HostValue {
+    Status(u64),
+    Text(String),
 }
 
 /// A failure that ends the run (not an `Err` the program sees).
@@ -78,6 +112,7 @@ struct Traffic {
 
 enum Object {
     Request(http::HttpRequest, Option<String>),
+    Response(http::HttpResponse),
     Channel(usize),
     Sender(usize),
     Receiver(usize),
@@ -98,6 +133,7 @@ impl Object {
             Object::Receiver(_) => Opaque::ReceiverI64,
             Object::Listener(_) => Opaque::TcpListener,
             Object::Request(..) => Opaque::HttpRequest,
+            Object::Response(_) => Opaque::HttpResponse,
             Object::Stream { .. } => Opaque::TcpStream,
         }
     }
@@ -210,7 +246,10 @@ impl Handles {
                 self.channels[c].receiver = false;
                 self.channels[c].queue.clear();
             }
-            Object::Request(..) | Object::Listener(_) | Object::Stream { .. } => {}
+            Object::Request(..)
+            | Object::Response(_)
+            | Object::Listener(_)
+            | Object::Stream { .. } => {}
         }
         Ok(())
     }
@@ -458,6 +497,46 @@ impl Handles {
         };
         *pending = http::rv_http_header(req, name);
         Ok(pending.is_some())
+    }
+
+    pub fn http_send(&mut self, url: &str, method: &str, mime: &str, body: &str) -> Answer<u64> {
+        let mut fault = None;
+        let sent = http::send(url, method, mime, body, |addr| {
+            let stream = std::net::TcpStream::connect(addr)
+                .map_err(|e| net_error(&format!("cannot connect to `{addr}`"), e))?;
+            // A queued connection to our own listener has no server running.
+            let peer = stream.peer_addr().ok();
+            if self.slots.iter().any(|slot| {
+                matches!(&slot.object,
+                Some(Object::Listener(l)) if l.local_addr().ok() == peer)
+            }) {
+                fault = Some(Fault(format!(
+                    "deadlock: `http::{}` would wait forever: the server \
+                    listener belongs to this program and nothing else runs in it",
+                    method.to_ascii_lowercase()
+                )));
+                return Err(String::new());
+            }
+            Ok(stream)
+        });
+        if let Some(f) = fault {
+            return Err(f);
+        }
+        match sent {
+            Ok(r) => self.insert(Object::Response(r)).map(Ok),
+            Err(m) => Ok(Err(m)),
+        }
+    }
+
+    pub fn response_field(&mut self, word: u64, field: &str) -> Result<HostValue, Fault> {
+        let Object::Response(r) = self.get(Opaque::HttpResponse, word)? else {
+            unreachable!("kind checked")
+        };
+        match field {
+            "std::http::status" => Ok(HostValue::Status(u64::from(http::rv_http_status(r)))),
+            "std::http::response_body" => Ok(HostValue::Text(http::rv_http_response_body(r))),
+            _ => Err(Fault(format!("unknown response field {field}"))),
+        }
     }
 
     pub fn request_field(&mut self, word: u64, field: &str) -> Result<String, Fault> {

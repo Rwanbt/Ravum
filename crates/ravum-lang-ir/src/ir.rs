@@ -57,16 +57,19 @@ pub enum Opaque {
     TcpStream,
     /// A parsed HTTP request.
     HttpRequest,
+    /// A received HTTP response.
+    HttpResponse,
 }
 
 impl Opaque {
-    pub const ALL: [Opaque; 6] = [
+    pub const ALL: [Opaque; 7] = [
         Opaque::ChannelI64,
         Opaque::SenderI64,
         Opaque::ReceiverI64,
         Opaque::TcpListener,
         Opaque::TcpStream,
         Opaque::HttpRequest,
+        Opaque::HttpResponse,
     ];
     /// Source-level name, for messages.
     pub fn name(self) -> &'static str {
@@ -77,6 +80,7 @@ impl Opaque {
             Opaque::TcpListener => "TcpListener",
             Opaque::TcpStream => "TcpStream",
             Opaque::HttpRequest => "HttpRequest",
+            Opaque::HttpResponse => "HttpResponse",
         }
     }
     /// Kind tag stored in the top byte of a handle word (never 0).
@@ -88,6 +92,7 @@ impl Opaque {
             Opaque::TcpListener => 0xA4,
             Opaque::TcpStream => 0xA5,
             Opaque::HttpRequest => 0xA6,
+            Opaque::HttpResponse => 0xA7,
         }
     }
 }
@@ -531,7 +536,7 @@ pub const STD_HOST_VERSION: &str = "ravum-std-host-4";
 /// exactly.
 pub fn std_host_table() -> HostTable {
     use HostTy::{Handle, Str, Unit};
-    use Opaque::{HttpRequest, TcpStream};
+    use Opaque::{HttpRequest, HttpResponse, TcpStream};
     let mut table = std_host_table_v3();
     table.version = STD_HOST_VERSION.into();
     let mut add = |name: &str, kind, ret| {
@@ -557,6 +562,22 @@ pub fn std_host_table() -> HostTable {
         params: vec![Handle(TcpStream), HostTy::U64, Str, Str],
         ret: Unit,
     });
+    let op = |name: &str, params, ret| HostOpSig {
+        name: name.into(),
+        params,
+        ret,
+    };
+    table.ops.extend([
+        op(
+            &drop_op_name(HttpResponse),
+            vec![Handle(HttpResponse)],
+            Unit,
+        ),
+        op("std::http::get", vec![Str], Handle(HttpResponse)),
+        op("std::http::post", vec![Str, Str, Str], Handle(HttpResponse)),
+        op("std::http::status", vec![Handle(HttpResponse)], HostTy::U64),
+        op("std::http::response_body", vec![Handle(HttpResponse)], Str),
+    ]);
     table
 }
 

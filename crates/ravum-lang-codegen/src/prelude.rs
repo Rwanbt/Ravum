@@ -858,12 +858,6 @@ fn rv_net_write_str_real(stream: &mut TcpStream, text: &str) -> Result<(), Error
     }
 }
 
-/// An HTTP/1.1 response received by `http::get` / `http::post`.
-pub struct HttpResponse {
-    status: u16,
-    body: String,
-}
-
 "##,
     include_str!("http_request.rs"),
     r##"pub fn rv_http_read_request(stream: &mut TcpStream) -> Result<HttpRequest, Error> {
@@ -895,56 +889,11 @@ pub fn rv_http_respond(
     )
 }
 
-fn rv_http_send(url: &str, method: &str, content_type: &str, body: &str) -> Result<HttpResponse, Error> {
-    if url.starts_with("https://") {
-        return Err(Error::new("http: https is not supported (no TLS in Core 1.0)"));
-    }
-    let rest = match url.strip_prefix("http://") {
-        Some(rest) => rest,
-        None => return Err(Error::new("http: the URL must start with http://")),
-    };
-    let (authority, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
-        None => (rest, "/"),
-    };
-    if authority.is_empty() || content_type.contains(['\r', '\n']) {
-        return Err(Error::new("http: invalid URL or content type"));
-    }
-    let address = if authority.contains(':') {
-        authority.to_string()
-    } else {
-        format!("{}:80", authority)
-    };
-    let mut stream = rv_net_connect_real(&address)?;
-    let request = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        method,
-        path,
-        authority,
-        content_type,
-        body.len(),
-        body
-    );
-    rv_net_write_str_real(&mut stream, &request)?;
-    let mut reader = rv_reader(&stream);
-    let line = match rv_http_line(&mut *reader)? {
-        Some(line) => line,
-        None => return Err(Error::new("http: connection closed before a response")),
-    };
-    let status: u16 = match line.split(' ').nth(1).map(|code| code.parse()) {
-        Some(Ok(status)) if line.starts_with("HTTP/1.") => status,
-        _ => return Err(Error::new("http: malformed status line")),
-    };
-    let headers = rv_http_headers(&mut *reader)?;
-    let body = rv_http_read_body(&mut *reader, &headers, true)?;
-    Ok(HttpResponse { status, body })
-}
-
 pub fn rv_http_get(url: &str) -> Result<HttpResponse, Error> {
     rv_rec::call(
         "http::get",
         &[url],
-        || rv_http_send(url, "GET", "text/plain", ""),
+        || rv_http_send(url, "GET", "text/plain", "", rv_net_connect_real),
         rv_rec::enc_response,
         rv_rec::dec_response,
     )
@@ -954,18 +903,10 @@ pub fn rv_http_post(url: &str, content_type: &str, body: &str) -> Result<HttpRes
     rv_rec::call(
         "http::post",
         &[url, content_type, body],
-        || rv_http_send(url, "POST", content_type, body),
+        || rv_http_send(url, "POST", content_type, body, rv_net_connect_real),
         rv_rec::enc_response,
         rv_rec::dec_response,
     )
-}
-
-pub fn rv_http_status(response: &HttpResponse) -> u16 {
-    response.status
-}
-
-pub fn rv_http_response_body(response: &HttpResponse) -> String {
-    response.body.clone()
 }
 
 /// A running thread (`std::thread`, RFC-E11-CONCURRENCY). Dropping a handle
@@ -1721,14 +1662,14 @@ fn rv_on_helper(
 pub fn rv_http_get_async(url: &str) -> Future<Result<HttpResponse, Error>> {
     rv_rec_async("http::get_async", &[url], || {
         let url = url.to_string();
-        rv_on_helper(move || rv_http_send(&url, "GET", "text/plain", ""))
+        rv_on_helper(move || rv_http_send(&url, "GET", "text/plain", "", rv_net_connect_real))
     }, rv_rec::enc_response, rv_rec::dec_response)
 }
 
 pub fn rv_http_post_async(url: &str, content_type: &str, body: &str) -> Future<Result<HttpResponse, Error>> {
     rv_rec_async("http::post_async", &[url, content_type, body], || {
         let (url, content_type, body) = (url.to_string(), content_type.to_string(), body.to_string());
-        rv_on_helper(move || rv_http_send(&url, "POST", &content_type, &body))
+        rv_on_helper(move || rv_http_send(&url, "POST", &content_type, &body, rv_net_connect_real))
     }, rv_rec::enc_response, rv_rec::dec_response)
 }
 

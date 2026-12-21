@@ -30,3 +30,19 @@ des connexions de test : fmt et Clippy OK ; ravum-lang-ir --lib (4/4),
 ir_handles_rustc (5/5), handle_ops (5/5). Cas négatifs : type falsifié,
 handle libéré, ligne trop longue, 101 en-têtes, corps annoncé supérieur
 à 16 Mio et Transfer-Encoding non pris en charge.
+
+## Client bloquant (STD-19.6, STD-19.7)
+
+`http::get` et `http::post` utilisent le même `rv_http_send` que la publication.
+Seule la connexion est injectée. Le client reçoit un `HttpResponse`
+(handle 0xA7) avec `status` et `response_body`. Une connexion vers un listener
+du même programme est refusée comme interblocage : aucun serveur ne
+s'exécute pendant l'attente de la réponse. Les variantes asynchrones
+restent refusées (`Future`).
+
+Tests : `ir_handles_rustc` 6/6. Ils couvrent la connexion refusée, le refus
+de HTTPS et le refus d'un appel vers soi-même. Interpréteur et JIT
+concordent. Recensement : 146 → 147/163 (`http-client-errors-are-err`).
+Suites IR/JIT/CLI/codegen : 679 succès, 10 ignorés ; conformance 852 PASS / 0 FAIL / 2 SKIP, build 328/328.
+Les serveurs externes ne sont pas couverts par les tests. Un serveur
+externe silencieux bloque le client, comme dans la publication.

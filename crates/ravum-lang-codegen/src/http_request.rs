@@ -189,3 +189,68 @@ fn rv_http_response_text(status: u16, content_type: &str, body: &str) -> Result<
         body
     ))
 }
+
+/// An HTTP/1.1 response received by `http::get` / `http::post`.
+pub struct HttpResponse {
+    status: u16,
+    body: String,
+}
+
+fn rv_http_send(
+    url: &str,
+    method: &str,
+    content_type: &str,
+    body: &str,
+    connect: impl FnOnce(&str) -> Result<TcpStream, Error>,
+) -> Result<HttpResponse, Error> {
+    if url.starts_with("https://") {
+        return Err(Error::new("http: https is not supported (no TLS in Core 1.0)"));
+    }
+    let rest = match url.strip_prefix("http://") {
+        Some(rest) => rest,
+        None => return Err(Error::new("http: the URL must start with http://")),
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || content_type.contains(['\r', '\n']) {
+        return Err(Error::new("http: invalid URL or content type"));
+    }
+    let address = if authority.contains(':') {
+        authority.to_string()
+    } else {
+        format!("{}:80", authority)
+    };
+    let mut stream = connect(&address)?;
+    let request = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        method,
+        path,
+        authority,
+        content_type,
+        body.len(),
+        body
+    );
+    rv_net_write_str_real(&mut stream, &request)?;
+    let mut reader = rv_reader(&stream);
+    let line = match rv_http_line(&mut *reader)? {
+        Some(line) => line,
+        None => return Err(Error::new("http: connection closed before a response")),
+    };
+    let status: u16 = match line.split(' ').nth(1).map(|code| code.parse()) {
+        Some(Ok(status)) if line.starts_with("HTTP/1.") => status,
+        _ => return Err(Error::new("http: malformed status line")),
+    };
+    let headers = rv_http_headers(&mut *reader)?;
+    let body = rv_http_read_body(&mut *reader, &headers, true)?;
+    Ok(HttpResponse { status, body })
+}
+
+pub fn rv_http_status(response: &HttpResponse) -> u16 {
+    response.status
+}
+
+pub fn rv_http_response_body(response: &HttpResponse) -> String {
+    response.body.clone()
+}
