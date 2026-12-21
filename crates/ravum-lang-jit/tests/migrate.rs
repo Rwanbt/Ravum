@@ -248,3 +248,32 @@ fn stale_migration_keeps_the_active_state_and_can_be_retried() {
     assert!(rt.poll());
     assert_eq!(rt.state_words().len(), 2);
 }
+
+#[test]
+fn guarded_collection_waits_for_snapshot_and_refuses_stale_candidate() {
+    let (mut engine, mut runner) =
+        HotEngine::start(&compile_source(V1).unwrap(), "process_sample").unwrap();
+    let next = compile_source(&v2(MIGRATE, "")).unwrap();
+    let old = runner.state_words().to_vec();
+    assert!(engine.update(&next).unwrap().migration_pending);
+
+    // The editor can collect before the audio side has produced a snapshot.
+    // That must not consume the freshness guard or publish anything.
+    let called = std::cell::Cell::new(false);
+    engine
+        .collect_migration_if(|| {
+            called.set(true);
+            false
+        })
+        .unwrap();
+    assert!(!called.get());
+    assert!(engine.migration_pending());
+
+    assert!(runner.poll_event().snapshot);
+    let error = engine.collect_migration_if(|| false).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("source changed during migration"));
+    assert!(!runner.poll());
+    assert_eq!(runner.state_words(), old);
+}

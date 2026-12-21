@@ -849,7 +849,10 @@ impl HotEngine {
     /// publishing the new state. Refusal leaves the active state untouched.
     pub fn collect_migration_if(&mut self, fresh: impl FnOnce() -> bool) -> Result<(), Refusal> {
         let r = self.finish_migration(fresh);
-        self.collect();
+        // Do not call collect(): it also finishes a migration, without the
+        // caller's freshness guard. The snapshot may arrive between these
+        // two operations.
+        self.collect_retired();
         r
     }
 
@@ -858,6 +861,10 @@ impl HotEngine {
     /// (see [`HotEngine::collect_migration`] to observe its refusal).
     pub fn collect(&mut self) {
         let _ = self.finish_migration(|| true);
+        self.collect_retired();
+    }
+
+    fn collect_retired(&mut self) {
         if let Some(g) = raw::reclaim(self.mailbox.retired.swap(std::ptr::null_mut(), SeqCst)) {
             let _ = g;
         }
