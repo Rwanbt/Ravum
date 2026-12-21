@@ -103,8 +103,9 @@ Correctifs :
   navigation, jamais pour les diagnostics.
 - **Faits transmis par valeur** (`check_package_with_facts`) : le serveur
   transmet les faits de l'analyse précédente au lieu d'en garder une copie.
-  Une empreinte de taille refuse des faits étrangers ; dans ce cas, le
-  vérificateur repasse en contrôle complet. `Facts::merge_reused_owned`
+  Un contrôle de taille déclenche un contrôle complet en cas de différence.
+  Il ne garantit pas la provenance des faits : le serveur doit transmettre
+  les faits du snapshot précédent du même paquet. `Facts::merge_reused_owned`
   retire les intervalles non réutilisés et insère les faits nouveaux dans
   les anciens, sans reconstruction : fusion de 20 à 9 ms.
 - **AST passé par valeur** (`check_reusing_owned`) : le programme n'est plus
@@ -145,3 +146,38 @@ incrémentaux. C'est un changement d'architecture qui n'est pas commencé ici.
 
 Verdict : P0-A **atteinte à 1k et 5k, non atteinte à 36k** (92,9 ms) ;
 `MEASURED`, ni `PASS` ni `PROVED`.
+### Suivi : mémoire et recherche d'intervalles
+
+Banc D8 au repos, 30 mesures + 3 de chauffe, `1deb697` + correctifs locaux :
+p95 LSP **4,631 / 29,386 / 94,704 ms** (1k / 5k / 36k). Cette campagne
+ne montre pas de gain de latence à 36k par rapport aux 92,931 ms précédents.
+Le serveur conserve au plus une analyse et un état remplacés avant
+libération, y compris si un intégrateur n'appelle pas `idle`.
+Voir [la proposition de chargement et résolution incrémentaux](../rfc/RFC-P0A-INCREMENTAL-LOADING-RESOLUTION.md).
+
+### Mesures et garanties du deuxième lot
+
+Sur la même base `1deb697`, avant publication, le banc D8 au repos avec
+30 mesures et 3 échauffements donne **4,045 / 27,492 / 92,136 ms** au p95
+(1k / 5k / 36k). La variation autour du résultat précédent ne change
+pas le verdict à 36k. Dans une campagne intermédiaire de 100 éditions,
+`/usr/bin/time` a relevé 277 888 Kio de RSS maximale pour l'exécutable
+complet du banc (session, contrôle complet et LSP), p95 LSP 92,296 ms,
+zéro repli complet. Ce pic ne mesure pas à lui seul la rétention du
+serveur LSP isolé.
+
+- Le cache syntaxique compare les octets et conserve la dernière version
+  par `FileId`. Les clones partagent les corps immuables des fonctions.
+- Les empreintes des fichiers inchangés et les métadonnées des corps
+  réutilisés sont partagées. Le plan ne duplique plus ses faits d'entrée.
+- La propagation d'effets parcourt les appels entrants concernés
+  lorsqu'un ensemble d'effets croît ; la récursion a un test dédié.
+- L'identité de provenance remplace le contrôle de taille pour associer
+  les faits à leur état. Un changement de profil ou d'édition impose un
+  contrôle complet. Un corps susceptible de lancer un fil est revérifié
+  pour conserver la validation des cibles ; le profil `rt` reste complet
+  tant que le contrôle des traps précède la fusion des faits réutilisés.
+
+Validation ciblée : quatre oracles paquet, deux tests incrémentaux LSP,
+neuf tests d'effets et 24 tests backend de refus. P0-A reste ouvert au
+périmètre 36k.

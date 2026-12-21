@@ -478,6 +478,7 @@ pub struct ReusedBody {
 
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
+    pub(crate) snapshot: std::sync::Arc<()>,
     /// OWN-6.8 / P1: scrutinees (expression ids) of the `match`es on a
     /// reference, whose bindings are bounded references.
     pub ref_matches: BTreeSet<NodeId>,
@@ -628,6 +629,12 @@ fn source_file_info(f: &ravum_lang_syntax::span::SourceFile) -> FileInfo {
 }
 
 impl Facts {
+    /// Identity of the check that produced these facts, preserved by clones.
+    /// Compare with `Arc::ptr_eq`; this is not a digest of the contents.
+    pub fn snapshot_identity(&self) -> std::sync::Arc<()> {
+        self.snapshot.clone()
+    }
+
     /// T13 (step 3): copy into `self` the facts of `old` about the nodes
     /// `keep` accepts (the bodies a driver reused, in files whose parse — and
     /// so whose `NodeId`s — did not change), where `self` has none.
@@ -645,18 +652,21 @@ impl Facts {
         // then let the new check's facts win. Cost: the gaps, not `old`.
         fn gaps(ranges: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
             let mut out = Vec::new();
-            let mut from = Some(0);
-            for &(lo, hi) in ranges {
-                if let Some(start) = from {
-                    if lo > start {
-                        out.push((start, lo - 1));
+            let mut from = 0;
+            for (index, &(lo, hi)) in ranges.iter().enumerate() {
+                assert!(lo <= hi && lo >= from, "ranges must be sorted and disjoint");
+                if lo > from {
+                    out.push((from, lo - 1));
+                }
+                match hi.checked_add(1) {
+                    Some(next) => from = next,
+                    None => {
+                        assert_eq!(index + 1, ranges.len(), "range after NodeId::MAX");
+                        return out;
                     }
                 }
-                from = hi.checked_add(1);
             }
-            if let Some(start) = from {
-                out.push((start, NodeId::MAX));
-            }
+            out.push((from, NodeId::MAX));
             out
         }
         let gaps = gaps(ranges);
@@ -702,6 +712,7 @@ impl Facts {
             i > 0 && n <= ranges[i - 1].1
         };
         let Facts {
+            snapshot: _,
             ref_matches,
             ref_fors,
             reuse_bodies: _,
@@ -828,6 +839,7 @@ impl Facts {
             new.extend(old.iter().copied().filter(|k| keep(*k)));
         }
         let Facts {
+            snapshot: _,
             ref_matches,
             ref_fors,
             reuse_bodies: _,
@@ -1156,6 +1168,52 @@ mod tests {
         let mut target = Facts::default();
         target.merge_reused(&orphan, KEEP_ALL);
         assert!(!target.own.binding_identity.contains_key(&NodeId::MAX));
+    }
+
+    #[test]
+    fn owned_merge_handles_snapshot_identity_and_shared_or_missing_bindings() {
+        use std::sync::Arc;
+        let mut old = Facts::default();
+        let identity = old.snapshot_identity();
+        assert!(Arc::ptr_eq(&identity, &old.clone().snapshot_identity()));
+        assert!(!Arc::ptr_eq(
+            &identity,
+            &Facts::default().snapshot_identity()
+        ));
+
+        // Declaration order differs from the assigned identity order.
+        let z = old.own.intern_binding(Span::dummy(), "z");
+        let a = old.own.intern_binding(Span::dummy(), "a");
+        old.own.binding_identity.insert(1, z);
+        old.own.binding_identity.insert(2, z);
+        old.own.binding_identity.insert(3, a);
+        old.own.binding_identity.insert(4, BindingId(100));
+
+        let mut expected = Facts::default();
+        expected.merge_reused(&old, |_| true);
+        let mut actual = Facts::default();
+        actual.merge_reused_owned(old, &[(0, NodeId::MAX)]);
+        assert_eq!(actual.own.binding_identity, expected.own.binding_identity);
+        assert_eq!(actual.own.bindings, expected.own.bindings);
+        assert!(!actual.own.binding_identity.contains_key(&4));
+        assert_eq!(
+            actual.own.binding_identity[&1],
+            actual.own.binding_identity[&2]
+        );
+    }
+
+    #[test]
+    fn owned_merge_rejects_malformed_ranges() {
+        for ranges in [
+            vec![(3, 2)],
+            vec![(2, 4), (4, 5)],
+            vec![(0, NodeId::MAX), (NodeId::MAX, NodeId::MAX)],
+        ] {
+            let result = std::panic::catch_unwind(|| {
+                Facts::default().merge_reused_owned(Facts::default(), &ranges);
+            });
+            assert!(result.is_err(), "{ranges:?}");
+        }
     }
 
     #[test]

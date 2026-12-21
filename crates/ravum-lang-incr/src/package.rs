@@ -22,9 +22,12 @@
 //! `&'static str` status changed.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ravum_lang_sema::check::check_reusing_owned;
-use ravum_lang_sema::facts::{CallTarget, EffectSet, Facts, MethodTarget, Resolution, ReusedBody};
+use ravum_lang_sema::facts::{
+    CallTarget, Effect, EffectSet, Facts, MethodTarget, Resolution, ReusedBody,
+};
 use ravum_lang_sema::syntax::ast::{Item, ItemKind, NodeId, Program};
 use ravum_lang_sema::syntax::diag::{Diagnostic, Severity};
 use ravum_lang_sema::syntax::source::SourceMap;
@@ -44,6 +47,7 @@ struct FnCache {
     callees: Vec<NodeId>,
     used_imports: Vec<String>,
     static_str: bool,
+    identifiers: Option<BTreeSet<String>>,
     /// Per file the function's facts refer to, the largest node id referred
     /// to there (T13: reuse inside an edited file needs it in the prefix).
     refs: BTreeMap<u32, NodeId>,
@@ -52,15 +56,15 @@ struct FnCache {
 /// What the next check of the same package reuses.
 pub struct PackageState {
     texts: BTreeMap<u32, String>,
-    fingerprints: BTreeMap<u32, FileFingerprints>,
+    fingerprints: BTreeMap<u32, Arc<FileFingerprints>>,
     /// The previous complete facts, when this state keeps them
     /// ([`check_package`]); [`check_package_with_facts`] leaves them to the
     /// caller.
     facts: Option<Facts>,
-    /// Size stamp of the complete facts of this check, `None` after an
-    /// error. Facts handed back by a caller must match it (fail-closed).
-    stamp: Option<FactsStamp>,
-    fns: BTreeMap<NodeId, FnCache>,
+    /// Identity of the completed check, also held by its facts.
+    snapshot: Option<Arc<()>>,
+    options: CheckOptions,
+    fns: BTreeMap<NodeId, Arc<FnCache>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,17 +74,6 @@ pub struct PackageStats {
     /// Of `reused_bodies`, those of an edited file (before its first change).
     pub reused_in_edited_files: usize,
     pub full: Option<String>,
-}
-
-type FactsStamp = [usize; 4];
-
-fn stamp(f: &Facts) -> FactsStamp {
-    [
-        f.expr_types.len(),
-        f.resolutions.len(),
-        f.own.bindings.len(),
-        f.fn_sigs.len(),
-    ]
 }
 
 /// Function items (any nesting) with their file and span, and every item id
@@ -110,7 +103,7 @@ fn range_of(id: NodeId, ids: &BTreeMap<u32, Vec<NodeId>>) -> (NodeId, NodeId) {
     let file = file_of(id);
     let lo = ids
         .get(&file)
-        .and_then(|v| v.iter().copied().filter(|x| *x < id).max())
+        .and_then(|v| v.partition_point(|x| *x < id).checked_sub(1).map(|i| v[i]))
         .map(|prev| prev + 1)
         .unwrap_or((file as u64) << 32);
     (lo, id)
@@ -285,11 +278,19 @@ pub fn check_package_with_facts(
     sources: &SourceMap,
     options: &CheckOptions,
 ) -> (CheckResult, PackageState, PackageStats, Option<Program>) {
-    let prev_facts = prev_facts.filter(|f| prev.and_then(|p| p.stamp) == Some(stamp(f)));
+    let prev_facts = prev_facts.filter(|facts| {
+        prev.and_then(|p| p.snapshot.as_ref())
+            .is_some_and(|id| Arc::ptr_eq(id, &facts.snapshot_identity()))
+    });
     let mut fns = Vec::new();
     let mut ids = BTreeMap::new();
     let mut all_items = Vec::new();
     collect(&program.root.items, &mut fns, &mut ids, &mut all_items);
+    // `collect` visits enclosing items before their children, but parser
+    // IDs are assigned in the opposite order.
+    for file_ids in ids.values_mut() {
+        file_ids.sort_unstable();
+    }
     let files: BTreeSet<u32> = fns
         .iter()
         .map(|(id, _)| file_of(*id))
@@ -301,13 +302,17 @@ pub fn check_package_with_facts(
         .collect();
     // A fingerprint depends on the text only: an unchanged file keeps the
     // previous one instead of being fingerprinted again.
-    let fingerprints: BTreeMap<u32, FileFingerprints> = texts
+    let fingerprints: BTreeMap<u32, Arc<FileFingerprints>> = texts
         .iter()
         .map(|(f, t)| {
             let old = prev
                 .filter(|p| p.texts.get(f) == Some(t))
                 .and_then(|p| p.fingerprints.get(f));
-            (*f, old.cloned().unwrap_or_else(|| fingerprint_source(t)))
+            (
+                *f,
+                old.cloned()
+                    .unwrap_or_else(|| Arc::new(fingerprint_source(t))),
+            )
         })
         .collect();
 
@@ -315,7 +320,14 @@ pub fn check_package_with_facts(
     let mut reuse: BTreeMap<NodeId, ReusedBody> = BTreeMap::new();
     match prev {
         None => full = Some("first check".into()),
-        Some(p) if p.stamp.is_none() => full = Some("previous check had errors".into()),
+        Some(p) if p.options.profile != options.profile || p.options.edition != options.edition => {
+            full = Some("check options changed".into());
+        }
+        Some(_) if options.profile == ravum_lang_sema::Profile::Rt => {
+            // Trap checking runs before the cached body facts are merged.
+            full = Some("real-time trap check requires fresh body facts".into());
+        }
+        Some(p) if p.snapshot.is_none() => full = Some("previous check had errors".into()),
         Some(_) if prev_facts.is_none() => full = Some("previous facts unavailable".into()),
         Some(p) => {
             let unchanged: BTreeSet<u32> = texts
@@ -329,7 +341,7 @@ pub fn check_package_with_facts(
                 if unchanged.contains(f) {
                     continue;
                 }
-                match changed_names(p.fingerprints.get(f), fp) {
+                match changed_names(p.fingerprints.get(f).map(Arc::as_ref), fp) {
                     Some(n) => names.extend(n),
                     None => plannable = false,
                 }
@@ -372,12 +384,16 @@ pub fn check_package_with_facts(
             if !plannable {
                 full = Some("an edited file cannot be planned".into());
             } else {
-                for (id, span) in &fns {
-                    let file = file_of(*id);
+                for (id, _) in &fns {
                     if !stable(*id) {
                         continue;
                     }
                     let Some(c) = p.fns.get(id) else { continue };
+                    // The effects pass validates spawn targets before reused
+                    // body facts are merged. Recheck potential spawners.
+                    if c.direct.contains(Effect::Thread) {
+                        continue;
+                    }
                     if !c
                         .refs
                         .iter()
@@ -386,12 +402,11 @@ pub fn check_package_with_facts(
                     {
                         continue;
                     }
-                    let idents = fingerprints[&file]
-                        .items
-                        .values()
-                        .find(|i| i.span.start == span.start && i.span.end == span.end)
-                        .map(|i| &i.refs);
-                    let Some(idents) = idents else { continue };
+                    // The stable-prefix check guarantees the old body
+                    // text, including its identifier set, did not change.
+                    let Some(idents) = &c.identifiers else {
+                        continue;
+                    };
                     if idents.iter().any(|n| names.contains(n)) {
                         continue;
                     }
@@ -409,11 +424,11 @@ pub fn check_package_with_facts(
         }
     }
 
-    let spans: BTreeMap<NodeId, Span> = fns.iter().copied().collect();
+    let mut reused: BTreeSet<NodeId> = reuse.keys().copied().collect();
     let run = |program: Program, reuse: BTreeMap<NodeId, ReusedBody>| {
         check_reusing_owned(program, sources, options, reuse)
     };
-    let (mut result, mut df, mut back) = run(program, reuse.clone());
+    let (mut result, mut df, mut back) = run(program, reuse);
     let outside = |r: &CheckResult| {
         r.diags
             .iter()
@@ -422,16 +437,16 @@ pub fn check_package_with_facts(
     let static_changed = |df: &ravum_lang_sema::check::DriverFacts| {
         prev.is_some_and(|p| {
             fns.iter().any(|(id, _)| {
-                !reuse.contains_key(id)
+                !reused.contains(id)
                     && p.fns
                         .get(id)
                         .is_some_and(|c| c.static_str != df.static_str_fns.contains(id))
             })
         })
     };
-    if !reuse.is_empty() && (outside(&result) || static_changed(&df)) {
+    if !reused.is_empty() && (outside(&result) || static_changed(&df)) {
         full = Some("package-wide stop or changed `&'static str` status".into());
-        reuse.clear();
+        reused.clear();
         if let Some(program) = back
             .take()
             .or_else(|| result.checked.take().map(|c| c.program))
@@ -443,7 +458,7 @@ pub fn check_package_with_facts(
     // Diagnostics of the reused bodies (their file is unchanged: same spans).
     let prev_fns = prev.map(|p| &p.fns);
     let mut diags = result.diags.into_vec();
-    for id in reuse.keys() {
+    for id in reused.iter() {
         diags.extend(
             prev_fns.expect("reuse implies a cache")[id]
                 .diags
@@ -467,17 +482,17 @@ pub fn check_package_with_facts(
     // Complete the facts with the reused bodies'.
     let mut checked: Option<CheckedProgram> = result.checked;
     if let (Some(c), Some(p)) = (checked.as_mut(), prev) {
-        if !reuse.is_empty() {
+        if !reused.is_empty() {
             let _ = p;
             let old = prev_facts.expect("reuse implies previous facts");
-            let ranges = merged_ranges(reuse.keys().map(|id| range_of(*id, &ids)));
+            let ranges = merged_ranges(reused.iter().map(|id| range_of(*id, &ids)));
             c.facts.merge_reused_owned(old, &ranges);
         }
         c.facts.reuse_bodies.clear();
     }
 
-    let reused_in_edited_files = reuse
-        .keys()
+    let reused_in_edited_files = reused
+        .iter()
         .filter(|id| prev.is_some_and(|p| p.texts.get(&file_of(**id)) != texts.get(&file_of(**id))))
         .count();
 
@@ -486,12 +501,16 @@ pub fn check_package_with_facts(
         texts,
         fingerprints,
         facts: None,
-        stamp: checked.as_ref().map(|c| stamp(&c.facts)),
+        snapshot: checked.as_ref().map(|c| c.facts.snapshot_identity()),
+        options: options.clone(),
         fns: BTreeMap::new(),
     };
     if let Some(c) = &checked {
         for (id, span) in &fns {
-            if let Some(old) = reuse.get(id).and(prev_fns.and_then(|m| m.get(id))) {
+            if let Some(old) = reused
+                .get(id)
+                .and_then(|id| prev_fns.and_then(|m| m.get(id)))
+            {
                 state.fns.insert(*id, old.clone());
                 continue;
             }
@@ -505,21 +524,26 @@ pub fn check_package_with_facts(
                 .collect();
             state.fns.insert(
                 *id,
-                FnCache {
+                Arc::new(FnCache {
+                    identifiers: state.fingerprints.get(&file_of(*id)).and_then(|fp| {
+                        fp.items
+                            .values()
+                            .find(|item| item.span.start == span.start && item.span.end == span.end)
+                            .map(|item| item.refs.iter().cloned().collect())
+                    }),
                     diags: mine,
                     direct: direct.clone(),
                     callees: df.call_graph.get(id).cloned().unwrap_or_default(),
                     used_imports: df.fn_used_imports.get(id).cloned().unwrap_or_default(),
                     static_str: df.static_str_fns.contains(id),
                     refs: refs_of(&c.facts, range_of(*id, &ids)),
-                },
+                }),
             );
         }
     }
-    let _ = spans;
     let stats = PackageStats {
-        checked_bodies: fns.len() - reuse.len(),
-        reused_bodies: reuse.len(),
+        checked_bodies: fns.len() - reused.len(),
+        reused_bodies: reused.len(),
         reused_in_edited_files,
         full,
     };

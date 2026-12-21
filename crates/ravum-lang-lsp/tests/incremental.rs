@@ -79,7 +79,7 @@ fn incremental_analysis_equals_full_analysis_across_edits() {
 fn server_facts_handoff_equals_full_analysis_across_edits() {
     use ravum_lang_lsp::Server;
     use serde_json::json;
-    let root: PathBuf = std::env::temp_dir().join(format!("rv-lsp-handoff-{}", std::process::id()));
+    let root: PathBuf = std::env::temp_dir().join(format!("rv lsp handoff-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(
@@ -92,9 +92,9 @@ fn server_facts_handoff_equals_full_analysis_across_edits() {
     std::fs::write(root.join("src/util.rv"), util).unwrap();
     std::fs::write(root.join("src/main.rv"), main).unwrap();
     let path = override_key(&root.join("src/main.rv"));
-    let uri = format!("file://{}", path.display());
+    let uri = ravum_lang_lsp::paths::path_to_uri(&path);
     let mut server = Server::new();
-    let root_uri = format!("file://{}", root.display());
+    let root_uri = ravum_lang_lsp::paths::path_to_uri(&root);
     server.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":root_uri,"capabilities":{}}}));
     server.handle(&json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
     server.handle(&json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"ravum","version":0,"text":main}}}));

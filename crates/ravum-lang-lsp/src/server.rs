@@ -494,6 +494,9 @@ impl Server {
 
     /// Re-analyse one package root and publish the diagnostic set.
     pub fn analyze(&mut self, root: &Path) -> Vec<Value> {
+        // Embedders may call `handle` or `analyze` without an idle callback.
+        // Keep at most the previous analysis and package state in retirement.
+        self.idle();
         let mut overrides: BTreeMap<PathBuf, String> = BTreeMap::new();
         for document in self.docs.values() {
             if document.root == root {
