@@ -444,6 +444,8 @@ fn concurrent_withdrawals_never_leak_into_the_runner() {
 
     let stop = Arc::new(AtomicBool::new(false));
     let seen = stop.clone();
+    let adoptions = Arc::new(AtomicU64::new(0));
+    let count = adoptions.clone();
     let (allocs, frees) = (RT_ALLOCS.load(SeqCst), RT_FREES.load(SeqCst));
     let audio = std::thread::spawn(move || {
         let mut adopted: Vec<u64> = Vec::with_capacity(1 << 16);
@@ -452,6 +454,7 @@ fn concurrent_withdrawals_never_leak_into_the_runner() {
             IN_RT.with(|f| f.set(true));
             if rt.poll() && adopted.len() < adopted.capacity() {
                 adopted.push(rt.generation());
+                count.fetch_add(1, SeqCst);
             }
             rt.process_sample(0.5);
             // A migrated state always carries the gain `migrate` wrote.
@@ -475,7 +478,15 @@ fn concurrent_withdrawals_never_leak_into_the_runner() {
         rng % n
     };
     let (mut withdrawn, mut accepted, mut refused) = (Vec::new(), 0, 0);
-    for _ in 0..1500 {
+    // Until both orders were really seen: how many attempts that takes
+    // depends on the timer resolution and load of the machine.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut attempts = 0;
+    while attempts < 1500 || withdrawn.len() <= 50 || adoptions.load(SeqCst) <= 50 {
+        if std::time::Instant::now() > deadline {
+            break; // the assertions below report what is missing
+        }
+        attempts += 1;
         match engine.update(&modules[step(modules.len() as u32) as usize]) {
             Ok(r) => {
                 accepted += 1;
@@ -490,6 +501,8 @@ fn concurrent_withdrawals_never_leak_into_the_runner() {
             Err(_) => {
                 refused += 1;
                 let _ = engine.collect_migration();
+                // Usually a snapshot the runner has not sent yet.
+                std::thread::sleep(Duration::from_micros(50));
             }
         }
     }
