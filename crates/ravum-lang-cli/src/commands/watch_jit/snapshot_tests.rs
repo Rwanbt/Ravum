@@ -81,6 +81,7 @@ edition = "core-1.0"
         root: root.clone(),
         cache: ParseCache::default(),
         file_ids: Default::default(),
+        loaded_paths: Default::default(),
     });
     let (mut session, mut incr) = (None, None);
     write(0);
@@ -182,4 +183,74 @@ fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain + s
     assert_eq!(runner.generation(), active);
     assert_eq!(runner.process_sample(2.0), 2.0);
     fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn dependency_edit_before_publication_rebuilds_from_the_new_snapshot() {
+    let dir = std::env::temp_dir().join(format!("watch-dependency-{}", std::process::id()));
+    let app = dir.join("app");
+    let util = dir.join("util");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(util.join("src")).unwrap();
+    let manifest = |name| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n")
+    };
+    fs::write(
+        app.join("ravum.toml"),
+        manifest("app") + "\n[dependencies]\nutil = { path = \"../util\" }\n",
+    )
+    .unwrap();
+    fs::write(util.join("ravum.toml"), manifest("util")).unwrap();
+    fs::write(
+        app.join("src/main.rv"),
+        "fn main() {}\nfn check() -> i64 { util::value() }\n",
+    )
+    .unwrap();
+    let dependency = util.join("src/lib.rv");
+    let write = |value| {
+        fs::write(
+            &dependency,
+            format!("pub fn value() -> i64 {{ {value} }}\n"),
+        )
+        .unwrap();
+    };
+    write(1);
+    let mut target = Target::Package(PackageWatch {
+        root: app,
+        cache: ParseCache::default(),
+        file_ids: Default::default(),
+        loaded_paths: Default::default(),
+    });
+    let mut seen = target.contents();
+    let (mut session, mut incr) = (None, None);
+    assert!(rebuild(
+        &mut target,
+        Some("check"),
+        &mut session,
+        &mut incr,
+        &mut seen,
+        || {}
+    ));
+    assert_eq!(observe(&mut session), (1, "value i64 1".into()));
+    assert!(seen
+        .iter()
+        .any(|(path, _)| path == &dependency.canonicalize().unwrap()));
+
+    write(2);
+    seen = target.contents();
+    let mut edit = true;
+    assert!(rebuild(
+        &mut target,
+        Some("check"),
+        &mut session,
+        &mut incr,
+        &mut seen,
+        || {
+            if std::mem::take(&mut edit) {
+                write(3);
+            }
+        }
+    ));
+    assert_eq!(observe(&mut session), (2, "value i64 3".into()));
+    fs::remove_dir_all(dir).unwrap();
 }

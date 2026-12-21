@@ -264,6 +264,7 @@ struct PackageWatch {
     root: PathBuf,
     cache: ParseCache,
     file_ids: std::collections::BTreeMap<PathBuf, FileId>,
+    loaded_paths: std::collections::BTreeSet<PathBuf>,
 }
 
 /// T13 on a package: load it (parse cache, stable file ids), check it
@@ -291,6 +292,17 @@ fn compile_package(
         file_ids: Some(w.file_ids.clone()),
     };
     let package = load_package_with_parse_cache(&w.root, &options, &mut w.cache);
+    let paths = package
+        .file_ids
+        .iter()
+        .filter_map(|(path, id)| package.sources.file(*id).map(|_| path.clone()));
+    if package.program.is_some() && !package.diags.has_errors() {
+        w.loaded_paths = paths.collect();
+    } else {
+        // Keep watching previously loaded inputs while the graph is broken.
+        w.loaded_paths.extend(paths);
+    }
+
     for (path, id) in &package.file_ids {
         w.file_ids.insert(path.clone(), *id);
     }
@@ -390,7 +402,8 @@ impl Target {
         match self {
             Target::File(f) => vec![f.clone()],
             Target::Package(w) => {
-                let mut files = vec![w.root.join("ravum.toml")];
+                let mut files = w.loaded_paths.clone();
+                files.insert(w.root.join("ravum.toml"));
                 let mut dirs = vec![w.root.join("src")];
                 while let Some(d) = dirs.pop() {
                     let Ok(rd) = std::fs::read_dir(&d) else {
@@ -398,15 +411,14 @@ impl Target {
                     };
                     for e in rd.flatten() {
                         let p = e.path();
-                        if p.is_dir() {
+                        if e.file_type().is_ok_and(|kind| kind.is_dir()) {
                             dirs.push(p);
                         } else if p.extension().is_some_and(|x| x == "rv") {
-                            files.push(p);
+                            files.insert(p);
                         }
                     }
                 }
-                files.sort();
-                files
+                files.into_iter().collect()
             }
         }
     }
@@ -602,6 +614,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
             root: path.to_path_buf(),
             cache: ParseCache::default(),
             file_ids: Default::default(),
+            loaded_paths: Default::default(),
         })
     } else {
         match source_file(path) {
