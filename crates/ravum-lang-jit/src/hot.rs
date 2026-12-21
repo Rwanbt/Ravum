@@ -758,7 +758,7 @@ impl HotEngine {
 
     /// Run `migrate` on the snapshot (editor side) and publish the version
     /// with its new state. A trap in `migrate` refuses the module (HR-1.7).
-    fn finish_migration(&mut self) -> Result<(), Refusal> {
+    fn finish_migration(&mut self, fresh: impl FnOnce() -> bool) -> Result<(), Refusal> {
         let ready = matches!(&self.migrating, Some((_, _, seq))
             if self.mailbox.snapshot_seq.load(SeqCst) > *seq);
         if !ready {
@@ -827,6 +827,9 @@ impl HotEngine {
             backup: vec![0u64; words].into_boxed_slice(),
             state,
         });
+        if !fresh() {
+            return Err(Refusal::Invalid("source changed during migration".into()));
+        }
         self.state_digest = Some(st.digest.clone());
         let stale = self.mailbox.pending.swap(Box::into_raw(version), SeqCst);
         if let Some(g) = raw::reclaim(stale) {
@@ -839,7 +842,13 @@ impl HotEngine {
     /// uses any more; finish a migration whose snapshot has arrived. Editor
     /// side only. A migration refused here (trap in `migrate`) is returned.
     pub fn collect_migration(&mut self) -> Result<(), Refusal> {
-        let r = self.finish_migration();
+        self.collect_migration_if(|| true)
+    }
+
+    /// Check freshness on the editor thread after migration, before
+    /// publishing the new state. Refusal leaves the active state untouched.
+    pub fn collect_migration_if(&mut self, fresh: impl FnOnce() -> bool) -> Result<(), Refusal> {
+        let r = self.finish_migration(fresh);
         self.collect();
         r
     }
@@ -848,7 +857,7 @@ impl HotEngine {
     /// uses any more. Editor side only. Also finishes a pending migration
     /// (see [`HotEngine::collect_migration`] to observe its refusal).
     pub fn collect(&mut self) {
-        let _ = self.finish_migration();
+        let _ = self.finish_migration(|| true);
         if let Some(g) = raw::reclaim(self.mailbox.retired.swap(std::ptr::null_mut(), SeqCst)) {
             let _ = g;
         }

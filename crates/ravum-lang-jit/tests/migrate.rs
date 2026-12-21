@@ -223,3 +223,28 @@ fn migration_on_a_real_time_thread_allocates_nothing() {
     );
     assert_eq!(RT_FREES.load(SeqCst), 0, "free on the real-time thread");
 }
+
+#[test]
+fn stale_migration_keeps_the_active_state_and_can_be_retried() {
+    let (mut engine, mut rt) =
+        HotEngine::start(&compile_source(V1).unwrap(), "process_sample").unwrap();
+    let next = compile_source(&v2(MIGRATE, "")).unwrap();
+    rt.process_sample(1.0);
+    let original = rt.state_words().to_vec();
+
+    assert!(engine.update(&next).unwrap().migration_pending);
+    assert!(rt.poll_event().snapshot);
+    let refusal = engine.collect_migration_if(|| false).unwrap_err();
+    assert!(refusal
+        .to_string()
+        .contains("source changed during migration"));
+    assert!(!engine.migration_pending());
+    assert!(!rt.poll());
+    assert_eq!(rt.state_words(), original);
+
+    assert!(engine.update(&next).unwrap().migration_pending);
+    assert!(rt.poll_event().snapshot);
+    engine.collect_migration_if(|| true).unwrap();
+    assert!(rt.poll());
+    assert_eq!(rt.state_words().len(), 2);
+}

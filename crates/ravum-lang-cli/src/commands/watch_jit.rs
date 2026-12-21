@@ -477,7 +477,7 @@ fn attempt(
     session: &mut Option<Session>,
     incr: &mut Option<ravum_lang_incr::package::PackageState>,
     snapshot: &Snapshot,
-    fresh: impl FnOnce(&Target) -> bool,
+    mut fresh: impl FnMut(&Target) -> bool,
 ) -> bool {
     let started = Instant::now();
     let compiled = match target {
@@ -565,7 +565,7 @@ fn attempt(
                 if report.migration_pending {
                     // HR-1.7, editor side: the poll above took the state
                     // snapshot; convert it with `migrate`, then adopt.
-                    if let Err(r) = s.engine.collect_migration() {
+                    if let Err(r) = s.engine.collect_migration_if(|| fresh(target)) {
                         say(&format!("[ravum] refused: {r}; previous version kept"));
                         return false;
                     }

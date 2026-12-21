@@ -124,3 +124,62 @@ edition = "core-1.0"
     assert_eq!(observe(&mut session), (2, "value i64 17".into()));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn edit_at_migration_commit_does_not_replace_the_active_generation() {
+    let file = std::env::temp_dir().join(format!("watch-migration-{}.rv", std::process::id()));
+    let initial = r#"
+struct State { gain: f32, }
+fn init() -> State { State { gain: 1.0 } }
+fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain }
+"#;
+    let migration = r#"
+struct Before { gain: f32, }
+struct State { gain: f32, extra: f32, }
+fn init() -> State { State { gain: 2.0, extra: 0.0 } }
+fn migrate(old: Before) -> State { State { gain: old.gain, extra: 1.0 } }
+fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain + state.extra }
+"#;
+    fs::write(&file, initial).unwrap();
+    let mut target = Target::File(file.clone());
+    let (mut session, mut incr) = (None, None);
+    let mut seen = target.contents();
+    assert!(rebuild(
+        &mut target,
+        None,
+        &mut session,
+        &mut incr,
+        &mut seen,
+        || {}
+    ));
+    let active = session.as_ref().unwrap().runner.generation();
+
+    fs::write(&file, migration).unwrap();
+    seen = target.contents();
+    let mut checks = 0;
+    assert!(rebuild(
+        &mut target,
+        None,
+        &mut session,
+        &mut incr,
+        &mut seen,
+        || {
+            checks += 1;
+            if checks == 2 {
+                fs::write(&file, "(").unwrap();
+            }
+        }
+    ));
+    assert_eq!(
+        checks, 2,
+        "guard ran after compilation and again after migration"
+    );
+    let runner = &mut session.as_mut().unwrap().runner;
+    assert!(
+        !runner.poll(),
+        "stale migration must never reach the mailbox"
+    );
+    assert_eq!(runner.generation(), active);
+    assert_eq!(runner.process_sample(2.0), 2.0);
+    fs::remove_file(file).unwrap();
+}
