@@ -3,10 +3,10 @@
 | Champ | Valeur |
 |---|---|
 | Identifiant | `RFC-IR-DET-SCHEDULER` (numéro d'ADR attribué seulement après acceptation) |
-| Statut | **PROPOSED**, à décider par le responsable. Ne s'applique pas avant acceptation. |
+| Statut | **ACCEPTED** par le responsable le 2026-12-21 (DEC-1221-1 à 5, [`DECISIONS-2026-12-21.md`](../decision/DECISIONS-2026-12-21.md)). Implémentation non commencée. |
 | Date | 2026-12-21 |
 | Auteur | agent de développement |
-| Remplacerait | D1b ([DECISIONS-2026-12-06](../decision/DECISIONS-2026-12-06.md)), seulement si elle est acceptée. D1a et D1c sont inchangées. |
+| Remplace | D1b ([DECISIONS-2026-12-06](../decision/DECISIONS-2026-12-06.md)), seulement si elle est acceptée. D1a et D1c sont inchangées. |
 | Portée | `ravum-lang-ir` (IR, interpréteur, hôte), `ravum-lang-jit`, table hôte standard, oracles T14/T15 |
 | Ne touche pas | la sémantique du langage (`concurrency.md`), la publication rustc, le profil `rt` |
 
@@ -130,3 +130,9 @@ sans fusion automatique.
    états ?
 3. Plafond de fils par programme pour le lot 1 (proposition : 256) ?
 4. Ordre des lots (§3) : threads d'abord, ou `Future` d'abord ?
+## 8. Décisions du responsable (2026-12-21)
+
+1. Principe accepté : D1b remplacée par IRS-1 à IRS-8 (DEC-1221-1).
+2. JIT : relais par jeton (DEC-1221-2).
+3. Plafond : 256 fils (DEC-1221-3).
+4. Ordre : threads, puis `Future` (DEC-1221-4). P0-A passe avant le lot 1 (DEC-1221-5).
