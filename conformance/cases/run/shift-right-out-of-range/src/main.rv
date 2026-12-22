@@ -1,0 +1,9 @@
+use std::io;
+
+fn shr(a: i32, n: u32) -> i32 {
+    a >> n
+}
+
+fn main() effects(io, alloc) {
+    io::println(shr(1, 40).to_string().as_str());
+}

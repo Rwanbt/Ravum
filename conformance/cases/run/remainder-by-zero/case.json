@@ -1,0 +1,7 @@
+{
+  "id": "run/remainder-by-zero",
+  "mode": "run-fail",
+  "exit_code": 1,
+  "stderr_contains": "panic: remainder by zero\n",
+  "notes": "EXPR-3.2: the exact text of a remainder by zero; rustc words it differently."
+}
