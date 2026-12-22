@@ -267,6 +267,7 @@ sûrs ou vérifiés.
 - [Démarrage avec Core 1.0 DRAFT](docs/guide/GETTING-STARTED.md)
 - [Invariants du projet](docs/architecture/PROJECT_INVARIANTS.md)
 - [Matrice des gates Core 1.0](docs/roadmap/CORE-1.0-GATE-MATRIX.md)
+- [Modèle de menace : base de confiance et trous connus](docs/security/THREAT_MODEL.md)
 - [Production readiness et plan d'écart](docs/roadmap/PRODUCTION-READINESS.md)
 - [Dernier rapport de qualification](docs/reports/GOAL-WAVE-3-REPORT.md)
 - [Index des RFC](docs/rfc/README.md)

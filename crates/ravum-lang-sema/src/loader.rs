@@ -263,17 +263,21 @@ pub struct LoadOptions {
 
 /// Per-session parse cache (language server).
 ///
-/// Keyed by `(content hash, FileId)`: a parse result embeds the `FileId` in every
-/// `NodeId` and every diagnostic span, so it may only be reused for the same
-/// `FileId`. An unchanged file whose `FileId` did not move is not parsed again.
-/// The cache is bounded — it clears itself at [`PARSE_CACHE_LIMIT`] entries (each
-/// entry holds a full AST), so a long editor session cannot grow without bound.
-/// `hits`/`misses` are exposed for tests and diagnostics.
+/// Keep the latest parse for each `FileId`. A hit requires exact source
+/// equality: the cached tree and diagnostic spans must match the new snapshot.
+/// The cache clears at [`PARSE_CACHE_LIMIT`] distinct file IDs.
 #[derive(Debug, Default)]
 pub struct ParseCache {
-    entries: BTreeMap<(u64, FileId), (Program, Vec<Diagnostic>)>,
+    entries: BTreeMap<FileId, CachedParse>,
     hits: u64,
     misses: u64,
+}
+
+#[derive(Debug)]
+struct CachedParse {
+    text: String,
+    program: Program,
+    diags: Vec<Diagnostic>,
 }
 
 /// Maximum number of parsed files kept per session.
@@ -304,35 +308,28 @@ impl ParseCache {
         self.misses
     }
 
-    fn get(&mut self, key: &(u64, FileId)) -> Option<(Program, Vec<Diagnostic>)> {
-        match self.entries.get(key) {
-            Some((program, diags)) => {
-                self.hits += 1;
-                Some((program.clone(), diags.clone()))
-            }
-            None => {
-                self.misses += 1;
-                None
-            }
+    fn get(&mut self, file: FileId, text: &str) -> Option<(Program, Vec<Diagnostic>)> {
+        if let Some(entry) = self.entries.get(&file).filter(|entry| entry.text == text) {
+            self.hits += 1;
+            return Some((entry.program.clone(), entry.diags.clone()));
         }
+        self.misses += 1;
+        None
     }
 
-    fn insert(&mut self, key: (u64, FileId), program: Program, diags: Vec<Diagnostic>) {
-        if self.entries.len() >= PARSE_CACHE_LIMIT {
+    fn insert(&mut self, file: FileId, text: String, program: Program, diags: Vec<Diagnostic>) {
+        if self.entries.len() >= PARSE_CACHE_LIMIT && !self.entries.contains_key(&file) {
             self.entries.clear();
         }
-        self.entries.insert(key, (program, diags));
+        self.entries.insert(
+            file,
+            CachedParse {
+                text,
+                program,
+                diags,
+            },
+        );
     }
-}
-
-/// FNV-1a 64 over the file text: deterministic, dependency-free cache key.
-fn content_hash(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 /// Everything the CLI needs after a successful (or failed) load.

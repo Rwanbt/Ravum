@@ -128,6 +128,7 @@ fn cl_ty(t: Ty) -> Type {
         Ty::I16 | Ty::U16 => types::I16,
         Ty::I32 | Ty::U32 => types::I32,
         Ty::I64 | Ty::U64 | Ty::Isize | Ty::Usize | Ty::Ptr | Ty::Obj => types::I64,
+        Ty::Handle(_) => types::I64,
         Ty::I128 | Ty::U128 => types::I128,
         Ty::F32 => types::F32,
         Ty::F64 => types::F64,
@@ -1881,6 +1882,9 @@ pub(crate) mod exec {
         /// IR v1.20: the run's host and its table, when it has one. The
         /// pointer is valid for the whole run (`Compiled::run_with_host`).
         pub(crate) host: Option<(*mut (dyn Host + Send), Vec<HostOpSig>)>,
+        /// IR v1.23: the message of a host fault (`Host::take_fault`),
+        /// reported instead of the generic `CODE_HOST_FAULT` text.
+        pub(crate) host_fault: Option<String>,
     }
 
     impl OutputSink {
@@ -1891,6 +1895,7 @@ pub(crate) mod exec {
                 texts: texts.as_ptr(),
                 n: texts.len(),
                 host: None,
+                host_fault: None,
             }
         }
 
@@ -1926,6 +1931,7 @@ pub(crate) mod exec {
                     HostTy::U64 => HostVal::U64(w),
                     HostTy::F64 => HostVal::F64(f64::from_bits(w)),
                     HostTy::Str => HostVal::Str(self.heap.str(w).map_err(bad)?.to_string()),
+                    HostTy::Handle(k) => HostVal::Handle(*k, w),
                     HostTy::StrVec => {
                         let n = self.heap.op(HeapOp::VecLen, w, 0).map_err(bad)?;
                         let mut items = Vec::with_capacity(n as usize);
@@ -1941,6 +1947,11 @@ pub(crate) mod exec {
             // `run_with_host` borrows for the whole run; nothing else uses it
             // while compiled code runs on this thread.
             let answer = unsafe { (*host).call(op, vals) };
+            // SAFETY: as above.
+            if let Some(fault) = unsafe { (*host).take_fault() } {
+                self.host_fault = Some(format!("host operation `{}`: {fault}", sig.name));
+                return Err(super::CODE_HOST_FAULT);
+            }
             match answer {
                 Ok(v) if v.kind() == sig.ret => {
                     let mut high = 0;
@@ -1960,6 +1971,7 @@ pub(crate) mod exec {
                             h
                         }
                         HostVal::U64(x) => x,
+                        HostVal::Handle(_, w) => w,
                         HostVal::F64(x) => x.to_bits(),
                         HostVal::Str(t) => self.heap.text(&t).map_err(bad)?,
                         HostVal::StrVec(items) => {
@@ -2469,6 +2481,10 @@ impl Compiled {
             stack_budget: 0,
         };
         let r = call_nullary(code, &mut ctx, f.ret, &self.messages);
+        let r = match (r, sink.host_fault.take()) {
+            (RunOutcome::Fault(_), Some(m)) => RunOutcome::Fault(m),
+            (r, _) => r,
+        };
         let r = finish_ui(r, &sink.out);
         (with_note(r, &sink.out), sink.out)
     }
@@ -2533,6 +2549,7 @@ pub(crate) fn call_nullary(
         }
         Ty::Ptr => return RunOutcome::Fault("an entry cannot return an address".into()),
         Ty::Obj => return RunOutcome::Fault("an entry cannot return a heap object".into()),
+        Ty::Handle(_) => return RunOutcome::Fault("an entry cannot return a host handle".into()),
     };
     decode_outcome(ctx, val, messages)
 }

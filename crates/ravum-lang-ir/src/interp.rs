@@ -159,6 +159,9 @@ pub enum HostVal {
     StrVec(Vec<String>),
     VecI64(Vec<i64>),
     I128(i128),
+    /// IR v1.23 (DEC-1220-1): an opaque handle word of this kind; only the
+    /// host that issued it interprets it.
+    Handle(Opaque, u64),
 }
 
 impl HostVal {
@@ -173,6 +176,7 @@ impl HostVal {
             HostVal::StrVec(_) => HostTy::StrVec,
             HostVal::VecI64(_) => HostTy::VecI64,
             HostVal::I128(_) => HostTy::I128,
+            HostVal::Handle(k, _) => HostTy::Handle(*k),
         }
     }
 }
@@ -183,6 +187,12 @@ impl HostVal {
 pub trait Host {
     fn table(&self) -> &HostTable;
     fn call(&mut self, op: u32, args: Vec<HostVal>) -> Result<HostVal, String>;
+    /// IR v1.23: a failure of the last call that is **not** a value for the
+    /// program (a released or confused handle, a wait that could never end):
+    /// the engine stops the run with this message, whatever `call` returned.
+    fn take_fault(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// [`run_with_output`] for a module that calls host operations. The host's
@@ -366,7 +376,7 @@ pub fn from_word(ty: Ty, w: u64) -> Result<Val, crate::heap::HeapStop> {
         Ty::F64 => Val::F64(f64::from_bits(w)),
         Ty::Bool => Val::Bool(w & 1 == 1),
         Ty::Unit => Val::Unit,
-        Ty::Ptr | Ty::Obj => Val::Int(ty, w as i128),
+        Ty::Ptr | Ty::Obj | Ty::Handle(_) => Val::Int(ty, w as i128),
         t => Val::Int(t, wrap(t, w as i128)),
     })
 }
@@ -443,6 +453,7 @@ impl<'m> Machine<'m> {
             Ty::Bool => Val::Bool(u & 1 == 1),
             Ty::Ptr => Val::Int(Ty::Ptr, u as i128),
             Ty::Obj => Val::Int(Ty::Obj, u as i128),
+            Ty::Handle(_) => Val::Int(ty, u as i128),
             Ty::Unit => Val::Unit,
             t => Val::Int(t, wrap(t, u as i128)),
         })
@@ -705,6 +716,9 @@ impl<'m> Machine<'m> {
                 (HostTy::U64, Val::Int(Ty::U64, x)) => HostVal::U64(x as u64),
                 (HostTy::F64, Val::F64(x)) => HostVal::F64(x),
                 (HostTy::I128, Val::Int(Ty::I128, x)) => HostVal::I128(x),
+                (HostTy::Handle(k), Val::Int(Ty::Handle(t), x)) if *k == t => {
+                    HostVal::Handle(t, x as u64)
+                }
                 (HostTy::VecI64, _) => HostVal::VecI64(self.heap.vec_i64(w()?).map_err(heap_stop)?),
                 (HostTy::Str, _) => {
                     HostVal::Str(self.heap.str(w()?).map_err(heap_stop)?.to_string())
@@ -728,7 +742,11 @@ impl<'m> Machine<'m> {
             .host
             .as_deref_mut()
             .ok_or_else(|| Stop::Fault("host operation without a host".into()))?;
-        match host.call(op, vals) {
+        let answer = host.call(op, vals);
+        if let Some(fault) = host.take_fault() {
+            return Err(Stop::Fault(format!("host operation `{name}`: {fault}")));
+        }
+        match answer {
             Ok(v) if v.kind() == ret => {
                 if let Some(d) = value {
                     slots[d as usize] = match v {
@@ -738,6 +756,7 @@ impl<'m> Machine<'m> {
                         HostVal::U64(x) => Val::Int(Ty::U64, x as i128),
                         HostVal::F64(x) => Val::F64(x),
                         HostVal::I128(x) => Val::Int(Ty::I128, x),
+                        HostVal::Handle(k, w) => Val::Int(Ty::Handle(k), w as i128),
                         HostVal::VecI64(items) => Val::Int(
                             Ty::Obj,
                             self.heap
@@ -1352,6 +1371,9 @@ fn float_to_int(t: Ty, x: f64) -> Val {
 pub struct StdHost {
     table: HostTable,
     args: Vec<String>,
+    /// IR v1.23: the run's channels and sockets, released with the host.
+    handles: crate::handles::Handles,
+    fault: Option<String>,
 }
 
 impl StdHost {
@@ -1361,6 +1383,24 @@ impl StdHost {
         StdHost {
             table: std_host_table(),
             args,
+            handles: Default::default(),
+            fault: None,
+        }
+    }
+
+    /// Run a module linked against the TCP-only handle table.
+    pub fn legacy_v3(args: Vec<String>) -> Self {
+        Self {
+            table: std_host_table_v3(),
+            ..Self::new(args)
+        }
+    }
+
+    /// Supply the D6 standard table to a module lowered against v2.
+    pub fn legacy_v2(args: Vec<String>) -> Self {
+        Self {
+            table: std_host_table_v2(),
+            ..Self::new(args)
         }
     }
 
@@ -1368,7 +1408,7 @@ impl StdHost {
     pub fn legacy_v1(args: Vec<String>) -> Self {
         Self {
             table: std_host_table_v1(),
-            args,
+            ..Self::new(args)
         }
     }
 }
@@ -1377,7 +1417,117 @@ impl Host for StdHost {
     fn table(&self) -> &HostTable {
         &self.table
     }
+    fn take_fault(&mut self) -> Option<String> {
+        self.fault.take()
+    }
     fn call(&mut self, op: u32, args: Vec<HostVal>) -> Result<HostVal, String> {
+        match self.handle_call(op, &args) {
+            Some(Ok(answer)) => answer,
+            Some(Err(crate::handles::Fault(m))) => {
+                self.fault = Some(m.clone());
+                Err(m)
+            }
+            None => self.plain_call(op, args),
+        }
+    }
+}
+
+impl StdHost {
+    /// IR v1.23: the operations on opaque handles; `None` for the others.
+    fn handle_call(
+        &mut self,
+        op: u32,
+        args: &[HostVal],
+    ) -> Option<Result<Result<HostVal, String>, crate::handles::Fault>> {
+        use crate::handles::Fault;
+        use HostVal::{Bool, Handle, Str, I64, U64};
+        let name = self.table.ops.get(op as usize)?.name.clone();
+        if !name.starts_with("std::sync::")
+            && !name.starts_with("std::net::")
+            && !name.starts_with("std::http::")
+            && !name.starts_with("std::drop::")
+        {
+            return None;
+        }
+        let h = &mut self.handles;
+        let k = |kind: Opaque| move |w: u64| Handle(kind, w);
+        Some(match (name.as_str(), args) {
+            ("std::sync::channel", []) => h.channel().map(k(Opaque::ChannelI64)).map(Ok),
+            ("std::sync::sender", [Handle(Opaque::ChannelI64, c)]) => {
+                h.sender(*c).map(k(Opaque::SenderI64)).map(Ok)
+            }
+            ("std::sync::clone_sender", [Handle(Opaque::SenderI64, s)]) => {
+                h.clone_sender(*s).map(k(Opaque::SenderI64)).map(Ok)
+            }
+            ("std::sync::receiver", [Handle(Opaque::ChannelI64, c)]) => {
+                h.receiver(*c).map(k(Opaque::ReceiverI64)).map(Ok)
+            }
+            ("std::sync::send", [Handle(Opaque::SenderI64, s), I64(v)]) => {
+                h.send(*s, *v).map(Bool).map(Ok)
+            }
+            ("std::sync::recv_ready", [Handle(Opaque::ReceiverI64, r)]) => {
+                h.recv_ready(*r).map(Bool).map(Ok)
+            }
+            ("std::sync::recv_take", [Handle(Opaque::ReceiverI64, r)]) => {
+                h.recv_take(*r).map(I64).map(Ok)
+            }
+            ("std::net::listen", [Str(a)]) => h.listen(a).map(|r| r.map(k(Opaque::TcpListener))),
+            ("std::net::local_port", [Handle(Opaque::TcpListener, l)]) => {
+                h.local_port(*l).map(U64).map(Ok)
+            }
+            ("std::net::accept", [Handle(Opaque::TcpListener, l)]) => {
+                h.accept(*l).map(|r| r.map(k(Opaque::TcpStream)))
+            }
+            ("std::net::connect", [Str(a)]) => h.connect(a).map(|r| r.map(k(Opaque::TcpStream))),
+            ("std::net::read_line_ready", [Handle(Opaque::TcpStream, s)]) => {
+                h.read_line_ready(*s).map(|r| r.map(Bool))
+            }
+            ("std::net::read_line_take", [Handle(Opaque::TcpStream, s)]) => {
+                h.read_line_take(*s).map(Str).map(Ok)
+            }
+            ("std::net::read_exact", [Handle(Opaque::TcpStream, s), U64(n)]) => {
+                h.read_exact(*s, *n).map(|r| r.map(Str))
+            }
+            ("std::net::write_str", [Handle(Opaque::TcpStream, s), Str(t)]) => {
+                h.write_str(*s, t).map(|r| r.map(|()| HostVal::Unit))
+            }
+            (
+                "std::http::respond",
+                [Handle(Opaque::TcpStream, s), U64(status), Str(mime), Str(body)],
+            ) => h
+                .respond(*s, *status, mime, body)
+                .map(|r| r.map(|()| HostVal::Unit)),
+            ("std::http::get", [Str(url)]) => h
+                .http_send(url, "GET", "text/plain", "")
+                .map(|r| r.map(k(Opaque::HttpResponse))),
+            ("std::http::post", [Str(url), Str(mime), Str(body)]) => h
+                .http_send(url, "POST", mime, body)
+                .map(|r| r.map(k(Opaque::HttpResponse))),
+            (field, [Handle(Opaque::HttpResponse, r)]) if field.starts_with("std::http::") => {
+                h.response_field(*r, field).map(|v| {
+                    Ok(match v {
+                        crate::handles::HostValue::Status(n) => U64(n),
+                        crate::handles::HostValue::Text(t) => Str(t),
+                    })
+                })
+            }
+            ("std::http::read_request", [Handle(Opaque::TcpStream, s)]) => {
+                h.read_request(*s).map(|r| r.map(k(Opaque::HttpRequest)))
+            }
+            ("std::http::header_ready", [Handle(Opaque::HttpRequest, r), Str(name)]) => {
+                h.header_ready(*r, name).map(Bool).map(Ok)
+            }
+            (field, [Handle(Opaque::HttpRequest, r)]) if field.starts_with("std::http::") => {
+                h.request_field(*r, field).map(Str).map(Ok)
+            }
+            (drop, [Handle(kind, w)]) if drop == crate::ir::drop_op_name(*kind) => {
+                h.release(*kind, *w).map(|()| HostVal::Unit).map(Ok)
+            }
+            _ => Err(Fault(format!("bad call of host operation `{name}`"))),
+        })
+    }
+
+    fn plain_call(&mut self, op: u32, args: Vec<HostVal>) -> Result<HostVal, String> {
         let name = self
             .table
             .ops

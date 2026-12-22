@@ -247,7 +247,8 @@ pub struct FnItem {
     pub ret: Type,
     /// `None` = effets inférés et exportés ; `Some([])` = pure déclarée.
     pub effects: Option<Vec<Ident>>,
-    pub body: Block,
+    /// Function bodies are immutable during normal analysis; cloned packages share them.
+    pub body: std::sync::Arc<Block>,
     pub is_test: bool,
     /// `async fn` (RFC-E11-CONCURRENCY phase 2): a call yields a `Future<T>`.
     pub is_async: bool,
