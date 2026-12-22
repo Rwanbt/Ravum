@@ -406,7 +406,7 @@ struct Shared<'m> {
     tasks: Vec<std::collections::VecDeque<Task>>,
     /// The task that just gave the turn back is not finished.
     yielded: bool,
-    io_waiting: bool,
+    clock: crate::scheduler::Clock,
 }
 
 struct Task {
@@ -454,6 +454,7 @@ struct Machine<'s, 'e, 'm> {
     executor: Option<u64>,
     /// `block_on` calls open in this machine.
     open: u32,
+    deadlines: crate::scheduler::Deadlines,
 }
 
 /// Raw 64-bit word of a scalar (the encoding heap vectors store). Wide
@@ -573,6 +574,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             gone: false,
             executor: None,
             open: 0,
+            deadlines: Default::default(),
         }
     }
 
@@ -629,9 +631,8 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
     }
 
     /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
-    fn task_round(&mut self) -> Result<(), Stop> {
+    fn task_round(&mut self, mut progressed: bool) -> Result<(), Stop> {
         let queued = self.sh.tasks.last().map_or(0, |q| q.len());
-        let mut progressed = false;
         for _ in 0..queued {
             let Some(mut task) = self.sh.tasks.last_mut().and_then(|q| q.pop_front()) else {
                 break;
@@ -655,7 +656,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                 progressed = true;
             }
         }
-        crate::scheduler::end_round(&mut self.sh.io_waiting, progressed);
+        self.sh.clock.end_round(progressed);
         Ok(())
     }
 
@@ -665,8 +666,19 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                 self.sh.yielded = true;
                 self.switch(|r, me| r.hand(me, executor))
             }
-            _ => self.task_round(),
+            _ => self.task_round(false),
         }
+    }
+
+    /// Wait for the next turn, unless a deadline cancels the future instead.
+    fn suspend(&mut self, on_io: bool) -> Result<(), Stop> {
+        if self.deadlines.before_wait(self.sh.clock.now) {
+            return Ok(());
+        }
+        self.sh.clock.waiting |= on_io || self.deadlines.any();
+        self.task_yield()?;
+        self.deadlines.after_wait(self.sh.clock.now);
+        Ok(())
     }
 
     fn join(&mut self, handle: Val) -> Result<Val, Stop> {
@@ -860,6 +872,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             Inst::TaskEnter => {
                 self.sh.tasks.push(Default::default());
                 self.open += 1;
+                self.deadlines.enter_executor();
             }
             Inst::TaskSpawn { func, args } => {
                 let args = args.iter().map(|a| slots[*a as usize]).collect();
@@ -872,11 +885,26 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     fiber: None,
                 });
             }
-            Inst::TaskYield => self.task_yield()?,
+            Inst::TaskYield => self.suspend(false)?,
+            Inst::TimeoutEnter { ms } => {
+                let Val::Int(_, ms) = slots[*ms as usize] else {
+                    return Err(Stop::Fault("mistyped deadline".into()));
+                };
+                self.deadlines.enter(ms as u64, self.sh.clock.now);
+            }
+            Inst::TimeoutLeave { dst } => {
+                slots[*dst as usize] = Val::Bool(self.deadlines.leave(self.sh.clock.now));
+            }
+            Inst::Cancelled { dst } => {
+                slots[*dst as usize] = Val::Bool(self.deadlines.cancelled());
+            }
             Inst::TaskLeave => {
+                // The main future just finished: that round made progress.
+                let mut main_finished = true;
                 while self.sh.tasks.last().is_some_and(|q| !q.is_empty()) {
-                    self.task_round()?;
+                    self.task_round(std::mem::take(&mut main_finished))?;
                 }
+                self.deadlines.leave_executor();
                 self.sh.tasks.pop();
                 self.open = self.open.saturating_sub(1);
             }
@@ -1076,8 +1104,11 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     return Err(Stop::Fault("pending I/O outside block_on".into()));
                 }
                 self.tick()?;
-                self.sh.io_waiting = true;
-                self.task_yield()?;
+                self.suspend(true)?;
+                if self.deadlines.cancelled() {
+                    // The call is abandoned: its outputs are never read.
+                    return Ok(());
+                }
                 continue;
             };
             let Some(fault) = host.take_fault() else {
@@ -1254,6 +1285,9 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     | Inst::Spawn { .. }
                     | Inst::Join { .. }
                     | Inst::TaskEnter
+                    | Inst::TimeoutEnter { .. }
+                    | Inst::TimeoutLeave { .. }
+                    | Inst::Cancelled { .. }
                     | Inst::TaskSpawn { .. }
                     | Inst::TaskYield
                     | Inst::TaskLeave
@@ -1313,6 +1347,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                         index: w(index)?,
                     }));
                 }
+                Term::Cancel => return Ok(Val::Unit),
                 Term::Unreachable => return Err(Stop::Fault("reached unreachable block".into())),
             }
         }

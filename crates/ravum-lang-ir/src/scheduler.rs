@@ -11,13 +11,97 @@ include!("../../ravum-lang-codegen/src/det_state.rs");
 pub const MAX_FIBERS: usize = 256;
 
 /// Fault texts, the same in the interpreter and the JIT.
-/// End of an executor round. When something waited on I/O and no task
-/// finished, sleep as the publication does: retrying at full speed would spend
-/// the step budget on the peer's latency.
-pub fn end_round(io_waiting: &mut bool, progressed: bool) {
-    if std::mem::take(io_waiting) && !progressed {
-        std::thread::sleep(std::time::Duration::from_millis(1));
+/// The virtual clock of `task::timeout` (ANET-5), in milliseconds. It moves as
+/// the publication's does under `det`: one step per executor round in which
+/// something waited and no task finished.
+#[derive(Debug, Default, Clone)]
+pub struct Clock {
+    pub now: u64,
+    pub waiting: bool,
+}
+
+impl Clock {
+    pub fn end_round(&mut self, progressed: bool) {
+        if std::mem::take(&mut self.waiting) && !progressed {
+            self.now = self.now.saturating_add(1);
+            // A virtual millisecond is never shorter than a real one, so a
+            // peer outside this program gets the time the source asks for.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
+}
+
+/// The `task::timeout` calls open in one fiber.
+#[derive(Debug, Default, Clone)]
+pub struct Deadlines {
+    /// (start, milliseconds), outermost first.
+    open: Vec<(u64, u64)>,
+    /// A nested `block_on` does not see the deadlines around it.
+    hidden: Vec<usize>,
+    /// Index of the deadline whose future is being cancelled.
+    cancelled: Option<usize>,
+}
+
+impl Deadlines {
+    pub fn enter(&mut self, ms: u64, now: u64) {
+        self.open.push((now, ms));
+    }
+
+    /// Whether the future ran out of time, so its value is discarded.
+    pub fn leave(&mut self, now: u64) -> bool {
+        let Some(last) = self.open.pop() else {
+            return false;
+        };
+        match self.cancelled {
+            Some(i) if i == self.open.len() => {
+                self.cancelled = None;
+                true
+            }
+            Some(_) => false,
+            None => expired(last, now),
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.is_some()
+    }
+
+    pub fn enter_executor(&mut self) {
+        self.hidden.push(self.open.len());
+    }
+
+    pub fn leave_executor(&mut self) {
+        self.hidden.pop();
+    }
+
+    fn base(&self) -> usize {
+        self.hidden.last().copied().unwrap_or(0)
+    }
+
+    pub fn any(&self) -> bool {
+        self.open.len() > self.base()
+    }
+
+    /// The future is about to wait: `true` if a deadline ends it instead,
+    /// the innermost first (a zero deadline polls only once).
+    pub fn before_wait(&mut self, now: u64) -> bool {
+        let base = self.base();
+        let found = (base..self.open.len())
+            .rev()
+            .find(|i| self.open[*i].1 == 0 || expired(self.open[*i], now));
+        self.cancelled = found;
+        found.is_some()
+    }
+
+    /// The future resumes: the outermost expired deadline ends it.
+    pub fn after_wait(&mut self, now: u64) {
+        let base = self.base();
+        self.cancelled = (base..self.open.len()).find(|i| expired(self.open[*i], now));
+    }
+}
+
+fn expired((start, ms): (u64, u64), now: u64) -> bool {
+    ms != 0 && now.saturating_sub(start) >= ms
 }
 
 pub const SPAWN_OUTSIDE: &str = "task::spawn outside task::block_on";
