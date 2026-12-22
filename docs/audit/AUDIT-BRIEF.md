@@ -6,6 +6,10 @@
 > livrable et le barème de sévérité ; ce brief-ci décrit le périmètre et les
 > preuves existantes.
 
+> **Modèle de menace** (base de confiance, trous connus, méthodes de test) :
+> [`../security/THREAT_MODEL.md`](../security/THREAT_MODEL.md). Calendrier :
+> audit humain externe en fin de projet ([DEC-1220-3](../decision/DECISIONS-2026-12-20.md)).
+
 > **Statut : document de cadrage, écrit par l'implémenteur.** Il n'est **pas** un
 > audit : il dit ce qu'un auditeur doit faire pour que `T4`, `T10` et `T12`
 > puissent sortir de `BLOCKED`. Il est donc à lire comme une **cible**, pas comme
