@@ -101,6 +101,8 @@ pub(crate) const CODE_EXIT: u32 = u32::MAX - 7;
 /// IR v1.25: this fiber did not get its turn back; the run ended elsewhere
 /// and nothing of it may be touched any more.
 pub(crate) const CODE_RELAY: u32 = u32::MAX - 8;
+/// IR v1.26: `task::spawn` with no running `block_on`.
+pub(crate) const CODE_SPAWN_OUTSIDE: u32 = u32::MAX - 9;
 /// Native stack of a fiber: [`STACK_BUDGET`] for compiled code and as much
 /// for the host functions below it. Reserved; only touched pages are used.
 const FIBER_STACK: usize = 2 * STACK_BUDGET;
@@ -207,6 +209,8 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     jb.symbol("rv_print128", exec::rv_print128 as *const u8);
     jb.symbol("rv_heap", exec::rv_heap as *const u8);
     jb.symbol("rv_spawn", exec::rv_spawn as *const u8);
+    jb.symbol("rv_task", exec::rv_task as *const u8);
+    jb.symbol("rv_task_spawn", exec::rv_task_spawn as *const u8);
     jb.symbol("rv_join", exec::rv_join as *const u8);
     jb.symbol("rv_i128_divrem", exec::rv_i128_divrem as *const u8);
     jb.symbol("rv_i128_mul", exec::rv_i128_mul as *const u8);
@@ -242,7 +246,17 @@ pub fn refuse_host_ops(ir: &Module) -> Result<(), String> {
 
 /// IR v1.25: the first function that starts or joins a thread.
 pub(crate) fn first_thread_use(ir: &Module) -> Option<&str> {
-    let thread = |i: &Inst| matches!(i, Inst::Spawn { .. } | Inst::Join { .. });
+    let thread = |i: &Inst| {
+        matches!(
+            i,
+            Inst::Spawn { .. }
+                | Inst::Join { .. }
+                | Inst::TaskEnter
+                | Inst::TaskSpawn { .. }
+                | Inst::TaskYield
+                | Inst::TaskLeave
+        )
+    };
     let mut fs = ir.functions.iter();
     fs.find(|f| f.blocks.iter().any(|b| b.insts.iter().any(thread)))
         .map(|f| f.name.as_str())
@@ -362,11 +376,25 @@ pub(crate) fn compile_funcs(
     let join = module
         .declare_function("rv_join", Linkage::Import, &join_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
+    let mut task_sig = module.make_signature();
+    for t in [ptr_ty, types::I32] {
+        task_sig.params.push(AbiParam::new(t));
+    }
+    let task = module
+        .declare_function("rv_task", Linkage::Import, &task_sig)
+        .map_err(|e| JitError::Codegen(e.to_string()))?;
+    let mut task_spawn_sig = module.make_signature();
+    for t in [ptr_ty, ptr_ty, ptr_ty, types::I32] {
+        task_spawn_sig.params.push(AbiParam::new(t));
+    }
+    let task_spawn = module
+        .declare_function("rv_task_spawn", Linkage::Import, &task_spawn_sig)
+        .map_err(|e| JitError::Codegen(e.to_string()))?;
     // `(words: *const u64, *mut Ctx) -> u64` adapters of spawned functions.
     let mut fiber_entries: BTreeMap<u32, FuncId> = BTreeMap::new();
     for &i in which {
         for inst in ir.functions[i].blocks.iter().flat_map(|b| &b.insts) {
-            let Inst::Spawn { func, .. } = inst else {
+            let (Inst::Spawn { func, .. } | Inst::TaskSpawn { func, .. }) = inst else {
                 continue;
             };
             if fiber_entries.contains_key(func) {
@@ -503,9 +531,11 @@ pub(crate) fn compile_funcs(
             let host_call_ref = module.declare_func_in_func(host_call, b.func);
             let spawn_ref = module.declare_func_in_func(spawn, b.func);
             let join_ref = module.declare_func_in_func(join, b.func);
+            let task_ref = module.declare_func_in_func(task, b.func);
+            let task_spawn_ref = module.declare_func_in_func(task_spawn, b.func);
             let mut fiber_refs = BTreeMap::new();
             for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-                if let Inst::Spawn { func, .. } = inst {
+                if let Inst::Spawn { func, .. } | Inst::TaskSpawn { func, .. } = inst {
                     fiber_refs.entry(*func).or_insert_with(|| {
                         module.declare_func_in_func(fiber_entries[func], b.func)
                     });
@@ -566,6 +596,8 @@ pub(crate) fn compile_funcs(
                 host_call: host_call_ref,
                 spawn: spawn_ref,
                 join: join_ref,
+                task: task_ref,
+                task_spawn: task_spawn_ref,
                 fiber_refs,
             };
             // Depth check on entry.
@@ -860,6 +892,8 @@ struct Gen<'a, 'f> {
     host_call: cranelift_codegen::ir::FuncRef,
     spawn: cranelift_codegen::ir::FuncRef,
     join: cranelift_codegen::ir::FuncRef,
+    task: cranelift_codegen::ir::FuncRef,
+    task_spawn: cranelift_codegen::ir::FuncRef,
     /// Adapters of the functions this one starts on a fiber.
     fiber_refs: BTreeMap<u32, cranelift_codegen::ir::FuncRef>,
 }
@@ -952,6 +986,12 @@ impl Gen<'_, '_> {
         }
         let addr = self.b.ins().stack_addr(types::I64, slot, 0);
         (slot, addr, n)
+    }
+
+    fn task_op(&mut self, op: u32) {
+        let op = self.b.ins().iconst(types::I32, op as i64);
+        self.b.ins().call(self.task, &[self.ctxp, op]);
+        self.stop_if_code();
     }
 
     /// Leave the function if the host call just made set a code.
@@ -1114,6 +1154,19 @@ impl Gen<'_, '_> {
                 let r = self.b.inst_results(call)[0];
                 self.stop_if_code();
                 self.set(*dst, r);
+            }
+            Inst::TaskEnter => self.task_op(exec::TASK_ENTER),
+            Inst::TaskYield => self.task_op(exec::TASK_YIELD),
+            Inst::TaskLeave => self.task_op(exec::TASK_LEAVE),
+            Inst::TaskSpawn { func, args } => {
+                let (_, words, n) = self.word_slot(args);
+                let entry = self.fiber_refs[func];
+                let entry = self.b.ins().func_addr(types::I64, entry);
+                let n = self.b.ins().iconst(types::I32, n as i64);
+                self.b
+                    .ins()
+                    .call(self.task_spawn, &[self.ctxp, entry, words, n]);
+                self.stop_if_code();
             }
             Inst::Join { dst, handle } => {
                 let h = self.get(*handle);
@@ -2012,7 +2065,7 @@ pub(crate) mod exec {
     use ravum_lang_ir::interp::{Host, HostVal};
     use ravum_lang_ir::ir::{drop_op_name, HostOpSig, Opaque};
     use ravum_lang_ir::scheduler::{self, Refusal, Relay};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::sync::{mpsc::Sender, Arc};
 
     /// Arm the stack guard of `ctx` from the current stack position.
@@ -2095,8 +2148,22 @@ pub(crate) mod exec {
         pub results: BTreeMap<u64, (u64, u64)>,
         /// Why a fiber other than the entry ended the program.
         pub stop: Option<RunOutcome>,
+        /// IR v1.26: one FIFO queue of tasks per running `block_on`.
+        pub tasks: Vec<VecDeque<Task>>,
+        /// The task that just gave the turn back is not finished.
+        pub yielded: bool,
+        /// Per fiber: the fiber that runs it, when it is a task, and the
+        /// `block_on` calls it has open.
+        pub roles: BTreeMap<u64, (Option<u64>, u32)>,
         /// The run's remaining fuel, between two turns.
         pub fuel: u64,
+    }
+
+    pub(crate) struct Task {
+        entry: usize,
+        words: Vec<u64>,
+        /// Started at its first turn.
+        fiber: Option<u64>,
     }
 
     /// A fiber to start: plain words and addresses that live as long as the
@@ -2511,27 +2578,23 @@ pub(crate) mod exec {
         fibers.as_ref().map(|f| f.relay.clone())
     }
 
-    /// IR v1.25: start `entry` (a fiber adapter of this module) on the `n`
-    /// argument words at `args`, a live slot of the caller.
-    pub extern "C" fn rv_spawn(ctx: *mut Ctx, entry: usize, args: *const u64, n: u32) -> u64 {
-        let ctx = unsafe { &mut *ctx };
-        let Some(relay) = relay_of(ctx) else {
-            ctx.code = super::CODE_HOST_FAULT;
-            return 0;
-        };
+    /// A new fiber for `entry` on `words`, not yet given a turn.
+    fn start(ctx: &mut Ctx, relay: &Relay, entry: usize, words: Vec<u64>) -> Option<u64> {
         let id = match relay.register(ctx.fiber) {
             Ok(id) => id,
-            Err(Refusal::Limit) => return fault(ctx, scheduler::limit_text()),
+            Err(Refusal::Limit) => {
+                fault(ctx, scheduler::limit_text());
+                return None;
+            }
             Err(_) => {
                 ctx.code = super::CODE_RELAY;
-                return 0;
+                return None;
             }
         };
         let launch = Launch {
             id,
             entry,
-            // SAFETY: `n` initialized words, copied before returning.
-            words: unsafe { std::slice::from_raw_parts(args, n as usize) }.to_vec(),
+            words,
             table: ctx.table,
             out: ctx.out,
         };
@@ -2543,6 +2606,22 @@ pub(crate) mod exec {
         if !sent {
             relay.stop(Refusal::WorkerStart);
         }
+        Some(id)
+    }
+
+    /// IR v1.25: start `entry` (a fiber adapter of this module) on the `n`
+    /// argument words at `args`, a live slot of the caller.
+    pub extern "C" fn rv_spawn(ctx: *mut Ctx, entry: usize, args: *const u64, n: u32) -> u64 {
+        let ctx = unsafe { &mut *ctx };
+        let Some(relay) = relay_of(ctx) else {
+            ctx.code = super::CODE_HOST_FAULT;
+            return 0;
+        };
+        // SAFETY: `n` initialized words, copied before returning.
+        let words = unsafe { std::slice::from_raw_parts(args, n as usize) }.to_vec();
+        let Some(id) = start(ctx, &relay, entry, words) else {
+            return 0;
+        };
         if switch(ctx, &relay, Relay::yield_turn).is_err() {
             return 0;
         }
@@ -2591,6 +2670,135 @@ pub(crate) mod exec {
         lo
     }
 
+    pub const TASK_ENTER: u32 = 0;
+    pub const TASK_YIELD: u32 = 1;
+    pub const TASK_LEAVE: u32 = 2;
+
+    /// The scheduler state, for the fiber holding the turn. Never kept across
+    /// a switch.
+    ///
+    /// SAFETY: see `switch`.
+    fn fibers<'a>(ctx: &Ctx) -> Option<&'a mut Fibers> {
+        unsafe { (*(ctx.out as *mut OutputSink)).fibers.as_mut() }
+    }
+
+    fn queued(ctx: &Ctx) -> usize {
+        fibers(ctx)
+            .and_then(|f| f.tasks.last())
+            .map_or(0, |q| q.len())
+    }
+
+    /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
+    fn task_round(ctx: &mut Ctx, relay: &Relay) -> bool {
+        for _ in 0..queued(ctx) {
+            let next = fibers(ctx)
+                .and_then(|f| f.tasks.last_mut())
+                .and_then(|q| q.pop_front());
+            let Some(mut task) = next else { break };
+            let id = match task.fiber {
+                Some(id) => id,
+                None => {
+                    let words = std::mem::take(&mut task.words);
+                    let me = ctx.fiber;
+                    let Some(id) = start(ctx, relay, task.entry, words) else {
+                        return false;
+                    };
+                    if let Some(f) = fibers(ctx) {
+                        f.roles.insert(id, (Some(me), 0));
+                    }
+                    id
+                }
+            };
+            task.fiber = Some(id);
+            if let Some(f) = fibers(ctx) {
+                f.yielded = false;
+                f.fuel = ctx.fuel;
+            }
+            if relay.hand(ctx.fiber, id).is_err() {
+                ctx.code = super::CODE_RELAY;
+                return false;
+            }
+            if let Some(f) = fibers(ctx) {
+                ctx.fuel = f.fuel;
+                if std::mem::take(&mut f.yielded) {
+                    if let Some(q) = f.tasks.last_mut() {
+                        q.push_back(task);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// IR v1.26: `block_on` begins or ends, or the running task yields.
+    pub extern "C" fn rv_task(ctx: *mut Ctx, op: u32) {
+        let ctx = unsafe { &mut *ctx };
+        let Some(relay) = relay_of(ctx) else {
+            ctx.code = super::CODE_HOST_FAULT;
+            return;
+        };
+        let me = ctx.fiber;
+        match op {
+            TASK_ENTER => {
+                if let Some(f) = fibers(ctx) {
+                    f.tasks.push(VecDeque::new());
+                    f.roles.entry(me).or_insert((None, 0)).1 += 1;
+                }
+            }
+            TASK_YIELD => {
+                let role = fibers(ctx).and_then(|f| f.roles.get(&me).copied());
+                match role {
+                    Some((Some(executor), 0)) => {
+                        if let Some(f) = fibers(ctx) {
+                            f.yielded = true;
+                            f.fuel = ctx.fuel;
+                        }
+                        if relay.hand(me, executor).is_err() {
+                            ctx.code = super::CODE_RELAY;
+                        } else if let Some(f) = fibers(ctx) {
+                            ctx.fuel = f.fuel;
+                        }
+                    }
+                    _ => {
+                        task_round(ctx, &relay);
+                    }
+                }
+            }
+            _ => {
+                while queued(ctx) > 0 {
+                    if !task_round(ctx, &relay) {
+                        return;
+                    }
+                }
+                if let Some(f) = fibers(ctx) {
+                    f.tasks.pop();
+                    if let Some(role) = f.roles.get_mut(&me) {
+                        role.1 = role.1.saturating_sub(1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// IR v1.26: queue a task; same arguments as `rv_spawn`.
+    pub extern "C" fn rv_task_spawn(ctx: *mut Ctx, entry: usize, args: *const u64, n: u32) {
+        let ctx = unsafe { &mut *ctx };
+        if relay_of(ctx).is_none() {
+            ctx.code = super::CODE_HOST_FAULT;
+            return;
+        }
+        // SAFETY: `n` initialized words, copied before returning.
+        let words = unsafe { std::slice::from_raw_parts(args, n as usize) }.to_vec();
+        match fibers(ctx).and_then(|f| f.tasks.last_mut()) {
+            Some(queue) => queue.push_back(Task {
+                entry,
+                words,
+                fiber: None,
+            }),
+            None => ctx.code = super::CODE_SPAWN_OUTSIDE,
+        }
+    }
+
     /// Body of a fiber's native thread.
     pub(crate) fn run_fiber(launch: Launch, relay: &Relay, messages: &[String]) {
         // A Rust panic here must not leave the others waiting for their turn.
@@ -2616,21 +2824,25 @@ pub(crate) mod exec {
                 // SAFETY: see `switch`; this fiber still holds the turn.
                 let sink = unsafe { &mut *out };
                 let fault = sink.host_fault.take();
+                let mut executor = None;
                 if let Some(f) = &mut sink.fibers {
                     f.fuel = ctx.fuel;
-                    if ctx.code == 0 {
-                        f.results.insert(launch.id, (lo, ctx.scratch));
-                    } else {
+                    executor = f.roles.remove(&launch.id).and_then(|r| r.0);
+                    if ctx.code != 0 {
                         // CONC-2.6: this ends the program, from any thread.
                         let unit = ravum_lang_ir::interp::Val::Unit;
                         let r = super::decode_outcome(&ctx, unit, messages);
                         f.stop = Some(super::with_fault(r, fault));
+                    } else if executor.is_none() {
+                        f.results.insert(launch.id, (lo, ctx.scratch));
                     }
                 }
-                if ctx.code == 0 {
-                    let _ = relay.finish(launch.id);
-                } else {
+                if ctx.code != 0 {
                     relay.cancel();
+                } else if let Some(to) = executor {
+                    let _ = relay.retire(launch.id, to);
+                } else {
+                    let _ = relay.finish(launch.id);
                 }
             }
         }
@@ -2929,6 +3141,9 @@ impl Compiled {
                 launch: launch.clone(),
                 results: BTreeMap::new(),
                 stop: None,
+                tasks: Vec::new(),
+                yielded: false,
+                roles: BTreeMap::new(),
                 fuel,
             });
         }
@@ -3105,6 +3320,7 @@ pub(crate) fn decode_outcome(ctx: &Ctx, val: Val, messages: &[String]) -> RunOut
         CODE_BAD_HANDLE => RunOutcome::Fault("invalid object handle".into()),
         CODE_NO_HEAP => RunOutcome::Fault("heap use in a real-time entry".into()),
         CODE_EXIT => RunOutcome::Exit(ctx.scratch as u32 as i32),
+        CODE_SPAWN_OUTSIDE => RunOutcome::Panic(ravum_lang_ir::scheduler::SPAWN_OUTSIDE.into()),
         CODE_RELAY => RunOutcome::Fault("the scheduler stopped the run".into()),
         CODE_HOST_FAULT => RunOutcome::Fault(format!(
             "host operation {} broke its declared signature, or no host was given",

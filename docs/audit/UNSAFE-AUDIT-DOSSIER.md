@@ -16,7 +16,7 @@
 | **P1** | #8 | `crates/ravum-lang-jit/src/hot.rs` `mod raw::{take, reclaim}` (~l. 990–1007) | `Box::from_raw` sur des pointeurs passés par `AtomicPtr` entre thread éditeur et thread temps réel |
 | **P1** | #9 | idem `raw::free_module` (~l. 1010) | `JITModule::free_memory` : libération de code machine pendant que le thread temps réel tourne |
 | P2 | #7d | `lib.rs` `exec::{rv_print, rv_heap, OutputSink::text}` (~l. 1210–1310) | fonctions hôtes appelées par le code compilé : `&mut *ctx`, `&mut *(ctx.out as *mut OutputSink)`, `*texts.add(i)` |
-| **P1** | #7g (2026-12-22) | `lib.rs` `exec::{switch, fault, relay_of, rv_spawn, rv_join, run_fiber}`, boucle d'attente de `rv_host_call` | plusieurs threads OS accèdent tour à tour au même `OutputSink` ; `call1` sur un adaptateur de fil |
+| **P1** | #7g (2026-12-22) | `lib.rs` `exec::{switch, fault, relay_of, start, rv_spawn, rv_join, fibers, task_round, rv_task, rv_task_spawn, run_fiber}`, boucle d'attente de `rv_host_call` | plusieurs threads OS accèdent tour à tour au même `OutputSink` ; `call1` sur un adaptateur de fil |
 | P2 | #7e, #7f | `lib.rs` `exec::{rv_i128_mul, rv_host_call}` | emprunts de `ctx`, arguments lus et mot haut écrit dans le slot de l'appelant |
 | P3 | #1–#6 | `crates/ravum-lang-cli/src/commands/watch.rs` `mod signal` | `SetConsoleCtrlHandler` / `signal(2)` (gestion de Ctrl-C) |
 | hors code | code **généré** par Cranelift | — | repose sur la validation de l'IR, le vérificateur Cranelift et l'oracle différentiel (voir §4) |

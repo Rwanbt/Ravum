@@ -595,7 +595,7 @@ impl HotEngine {
         // IRS-6: replacing code under suspended threads is not covered yet.
         if let Some(f) = crate::first_thread_use(ir) {
             return Err(Refusal::Invalid(format!(
-                "threads are not supported under hot swap yet (IRS-6), in `{f}`"
+                "threads and tasks are not supported under hot swap yet (IRS-6), in `{f}`"
             )));
         }
         // UI-D30: host operations only in an on-demand entry run by the

@@ -11,6 +11,7 @@ include!("../../ravum-lang-codegen/src/det_state.rs");
 pub const MAX_FIBERS: usize = 256;
 
 /// Fault texts, the same in the interpreter and the JIT.
+pub const SPAWN_OUTSIDE: &str = "task::spawn outside task::block_on";
 pub const JOIN_CONSUMED: &str = "use of a consumed `JoinHandle`";
 pub fn limit_text() -> String {
     format!(
@@ -142,6 +143,29 @@ impl Relay {
         Self::require_turn(&run, id)?;
         self.pick(&mut run);
         self.wait(run, id)
+    }
+
+    /// Give the turn to `to` and wait to be given it back (the FIFO task
+    /// executor, which chooses by itself and draws nothing from the seed).
+    pub fn hand(&self, id: u64, to: u64) -> Result<(), Refusal> {
+        let mut run = self.lock();
+        Self::require_turn(&run, id)?;
+        if !run.state.runnable.contains(&to) {
+            return Err(Refusal::InvalidFiber);
+        }
+        run.state.current = to;
+        self.turn_of(to).notify_all();
+        self.wait(run, id)
+    }
+
+    /// A finished task: forget it and give the turn to its executor.
+    pub fn retire(&self, id: u64, to: u64) -> Result<(), Refusal> {
+        let mut run = self.lock();
+        Self::require_turn(&run, id)?;
+        run.state.runnable.remove(&id);
+        run.state.current = to;
+        self.turn_of(to).notify_all();
+        Ok(())
     }
 
     /// Park until a send, close or thread exit permits another attempt.
