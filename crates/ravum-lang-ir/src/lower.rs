@@ -152,6 +152,7 @@ fn map_kv(t: &Type) -> Option<(Type, Type)> {
 enum FutureUse {
     Stored,
     Await,
+    Timeout,
     BlockOn,
     Spawn,
 }
@@ -754,7 +755,12 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             .any(|f| f.blocks.iter().any(|b| b.insts.iter().any(p)))
     };
     let threads = any(&|i| matches!(i, Inst::Spawn { .. }));
-    let tasks = any(&|i| matches!(i, Inst::TaskEnter | Inst::TaskSpawn { .. }));
+    let tasks = any(&|i| {
+        matches!(
+            i,
+            Inst::TaskEnter | Inst::TaskSpawn { .. } | Inst::TimeoutEnter { .. }
+        )
+    });
     if tasks {
         // Waits of threads, channels and sockets are not tasks' waits.
         let table = crate::ir::std_host_table();
@@ -1069,6 +1075,10 @@ struct FnLower<'a> {
     consuming: bool,
     /// How the call being lowered consumes the future it may create.
     future: FutureUse,
+    /// The module uses `task::timeout`: every wait can be cancelled.
+    timeouts: bool,
+    /// A handle left its owner in this statement and no call has taken it.
+    moved: bool,
     /// Parameters owning a handle, registered by `run` once every parameter
     /// slot exists (a drop flag is an ordinary local after them).
     param_owners: Vec<(Local, Type)>,
@@ -1180,7 +1190,33 @@ impl<'a> FnLower<'a> {
                 dst: flag,
                 value: Const::Bool(false),
             });
+            self.moved = true;
         }
+        Ok(())
+    }
+
+    /// After a point where the fiber waited: leave the function, releasing
+    /// what it owns as a `return` would, if a deadline cancelled its future.
+    fn check_cancel(&mut self) -> R<()> {
+        if !self.timeouts || self.dead {
+            return Ok(());
+        }
+        if self.moved {
+            return unsupported("a wait after a host handle moved, with `task::timeout`");
+        }
+        let cancelled = self.new_local(Ty::Bool);
+        self.emit(Inst::Cancelled { dst: cancelled });
+        let (stop, go) = (self.new_block(), self.new_block());
+        self.set_term(Term::Branch {
+            cond: cancelled,
+            then_to: stop,
+            else_to: go,
+        });
+        self.switch_to(stop);
+        self.flush_wb(0)?;
+        self.drop_since(0)?;
+        self.set_term(Term::Cancel);
+        self.switch_to(go);
         Ok(())
     }
 
@@ -1293,6 +1329,9 @@ impl<'a> FnLower<'a> {
             value,
             message,
         });
+        if name.ends_with("_async") {
+            self.check_cancel()?;
+        }
         Ok((ok, value, message))
     }
 
@@ -1725,6 +1764,10 @@ impl<'a> FnLower<'a> {
             depth: 0,
             consuming: false,
             future: FutureUse::Stored,
+            timeouts: checked.facts.calls.values().any(
+                |c| matches!(c, CallTarget::BuiltinFn { path } if path == "std::task::timeout"),
+            ),
+            moved: false,
             param_owners: Vec::new(),
         };
         me.mark_host_state(f, sig);
@@ -2902,6 +2945,7 @@ impl<'a> FnLower<'a> {
 
     fn block_here(&mut self, b: &AstBlock) -> R<Local> {
         for s in &b.stmts {
+            let outer = std::mem::take(&mut self.moved);
             match &s.kind {
                 StmtKind::Let(l) => {
                     let PatKind::Binding { name, .. } = &l.pat.kind else {
@@ -2982,6 +3026,7 @@ impl<'a> FnLower<'a> {
                 }
             }
             self.end_stmt_views()?;
+            self.moved = outer;
         }
         match &b.tail {
             // The function's result moves out of the body.
@@ -6789,9 +6834,37 @@ impl<'a> FnLower<'a> {
         match self.checked.facts.calls.get(&inner.id) {
             Some(CallTarget::BuiltinFn { path }) if path == "std::task::yield_now" => {
                 self.emit(Inst::TaskYield);
+                self.check_cancel()?;
                 Ok(self.unit())
             }
             Some(CallTarget::UserFn { .. }) => self.consume_future(inner, FutureUse::Await),
+            Some(CallTarget::BuiltinFn { path }) if path == "std::task::timeout" => {
+                let ExprKind::Call { args, .. } = &inner.kind else {
+                    return unsupported("indirect `task::timeout`");
+                };
+                let [ms, future] = args.as_slice() else {
+                    return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                };
+                let t = self.type_of(e)?;
+                if self.handle_shape(&t)? != HandleShape::None {
+                    return unsupported("`task::timeout` of a host handle");
+                }
+                let ms = self.expr(ms)?;
+                self.emit(Inst::TimeoutEnter { ms });
+                let value = self.consume_future(future, FutureUse::Timeout)?;
+                let expired = self.new_local(Ty::Bool);
+                self.emit(Inst::TimeoutLeave { dst: expired });
+                // An enclosing deadline may be the one that expired.
+                self.check_cancel()?;
+                let present = self.new_local(Ty::Bool);
+                self.emit(Inst::Un {
+                    dst: present,
+                    op: UnOp::Not,
+                    ty: Ty::Bool,
+                    src: expired,
+                });
+                self.option_of(&t, present, value)
+            }
             Some(CallTarget::BuiltinFn { path })
                 if matches!(
                     path.as_str(),
@@ -6864,6 +6937,7 @@ impl<'a> FnLower<'a> {
                 // aggregate is copied at once, so later arguments cannot
                 // change it.
                 self.wb_marks.push(self.writebacks.len());
+                let moved = self.moved;
                 for a in args {
                     let at = self.type_of(a)?;
                     let v = self.moved_value(a)?;
@@ -6879,6 +6953,7 @@ impl<'a> FnLower<'a> {
                     }
                     self.emit(Inst::TaskSpawn { func, args: vals });
                     self.store_back()?;
+                    self.moved = moved;
                     return Ok(self.unit());
                 }
                 if how == FutureUse::BlockOn {
@@ -6891,6 +6966,10 @@ impl<'a> FnLower<'a> {
                         args: vals,
                     });
                     self.store_back()?;
+                    self.moved = moved;
+                    if how == FutureUse::Await {
+                        self.check_cancel()?;
+                    }
                     return Ok(out);
                 }
                 let dst = self.new_local(map_ty(&rt)?);
@@ -6900,6 +6979,10 @@ impl<'a> FnLower<'a> {
                     args: vals,
                 });
                 self.store_back()?;
+                self.moved = moved;
+                if how == FutureUse::Await {
+                    self.check_cancel()?;
+                }
                 Ok(dst)
             }
             // IR v1.17 (UI-D29): `assert(cond)` stops with the located trap
@@ -7672,6 +7755,7 @@ fn prune_unreachable(mut blocks: Vec<Block>) -> Vec<Block> {
             | Term::TrapLocated { .. }
             | Term::TrapBounds { .. }
             | Term::Exit(_)
+            | Term::Cancel
             | Term::Unreachable => {}
         }
     }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.26";
+pub const IR_VERSION: &str = "ravum-ir-1.27";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -813,6 +813,18 @@ pub enum Inst {
         value: Option<Local>,
         message: Local,
     },
+    /// IR v1.27: `task::timeout` starts a deadline of `ms` (`u64`).
+    TimeoutEnter {
+        ms: Local,
+    },
+    /// IR v1.27: the deadline ends; `dst`: its future ran out of time.
+    TimeoutLeave {
+        dst: Local,
+    },
+    /// IR v1.27: whether a deadline is cancelling this fiber's future.
+    Cancelled {
+        dst: Local,
+    },
     /// IR v1.26: `task::block_on` begins (a new FIFO queue of tasks).
     TaskEnter,
     /// IR v1.26: queue the task `func(args)` on the innermost `block_on`.
@@ -981,6 +993,9 @@ impl Inst {
             | Inst::Spawn { .. }
             | Inst::Join { .. }
             | Inst::TaskEnter
+            | Inst::TimeoutEnter { .. }
+            | Inst::TimeoutLeave { .. }
+            | Inst::Cancelled { .. }
             | Inst::TaskSpawn { .. }
             | Inst::TaskYield
             | Inst::TaskLeave
@@ -1071,6 +1086,9 @@ pub enum Term {
     /// written so far stays. Never allowed on the audio thread (a real-time
     /// entry refuses it like any I/O).
     Exit(Local),
+    /// IR v1.27: leave a cancelled future. No value: the caller reads
+    /// `Cancelled` before it could read one.
+    Cancel,
     /// Never reached when the program was accepted by the checker.
     Unreachable,
 }
@@ -1337,6 +1355,20 @@ impl Module {
                                     "{}: mistyped spawn of {}",
                                     f.name, callee.name
                                 ));
+                            }
+                        }
+                        Inst::TimeoutEnter { ms: l }
+                        | Inst::TimeoutLeave { dst: l }
+                        | Inst::Cancelled { dst: l } => {
+                            let want = if matches!(i, Inst::TimeoutEnter { .. }) {
+                                Ty::U64
+                            } else {
+                                Ty::Bool
+                            };
+                            if !self.host.as_ref().is_some_and(|h| h.scheduler)
+                                || f.locals.get(*l as usize) != Some(&want)
+                            {
+                                return Err(format!("{}: mistyped deadline", f.name));
                             }
                         }
                         Inst::TaskEnter | Inst::TaskYield | Inst::TaskLeave => {
@@ -1792,6 +1824,11 @@ impl Module {
                                 "{}: unit return from a non-unit function",
                                 f.name
                             ));
+                        }
+                    }
+                    Term::Cancel => {
+                        if !self.host.as_ref().is_some_and(|h| h.scheduler) {
+                            return Err(format!("{}: cancel without a scheduler", f.name));
                         }
                     }
                     Term::Trap(_) | Term::Unreachable => {}

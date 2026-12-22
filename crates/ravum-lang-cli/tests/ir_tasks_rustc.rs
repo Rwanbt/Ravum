@@ -8,6 +8,10 @@ use ravum_lang_ir::compile_source;
 use ravum_lang_ir::interp::{run_with_host_seeded, StdHost, DEFAULT_STEPS};
 
 fn package(tag: &str, source: &str) -> (i32, String, String) {
+    package_with(tag, source, &[])
+}
+
+fn package_with(tag: &str, source: &str, options: &[&str]) -> (i32, String, String) {
     let dir = std::env::temp_dir().join(format!("rv-tasks-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -19,6 +23,7 @@ fn package(tag: &str, source: &str) -> (i32, String, String) {
     std::fs::write(dir.join("src/main.rv"), source).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
         .arg("run")
+        .args(options)
         .arg(&dir)
         .output()
         .unwrap();
@@ -199,10 +204,6 @@ fn what_the_first_half_does_not_cover_is_refused_by_name() {
         e.contains("consumed where it is created") || e.contains("Future"),
         "{e}"
     );
-    let e = refused(&format!(
-        "{head}async fn run() -> () effects(async, alloc, nondet) {{\n    drop(task::timeout(5u64, w()).await);\n}}\nfn main() -> () effects(async, alloc, nondet) {{\n    task::block_on(run());\n}}\n"
-    ));
-    assert!(e.contains("timeout"), "{e}");
     let ir = compile_source(&format!(
         "{head}fn main() -> () effects(async) {{\n    task::block_on(w());\n}}\n"
     ))
@@ -316,6 +317,217 @@ fn main() -> () effects(net, async, alloc) { task::block_on(run()); }
             .run_with_host_seeded("main", 1000, &mut host(), 0);
     assert_eq!(a.render(), b.render());
     assert!(matches!(a, ravum_lang_ir::interp::RunOutcome::Diverge));
+}
+
+/// The publication under `--profile det` and both engines: same bytes, so the
+/// same number of rounds passed on the virtual clock.
+fn same_as_det(tag: &str, source: &str) -> String {
+    let (code, stdout, stderr) = package_with(tag, source, &["--profile", "det"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (r, text) = engines(source);
+    assert!(r.starts_with("value"), "{r}");
+    assert_eq!(text, stdout);
+    text
+}
+
+#[test]
+fn the_corpus_timeout_program_matches() {
+    let source = include_str!("../../../conformance/cases/run/l7b-task-timeout/src/main.rv");
+    assert_eq!(
+        same_as_publication("timeout", source),
+        "silent: timed out\n42\n"
+    );
+}
+
+/// Zero, expiring, nested and sufficient deadlines over tasks that only yield.
+#[test]
+fn deadlines_expire_after_the_same_rounds() {
+    let source = r#"use std::io;
+use std::task;
+
+async fn count(tag: String, rounds: i64) -> i64 effects(io, alloc, async) {
+    for i in 0..rounds {
+        let mut line: String = tag.clone();
+        line.push_str(&i.to_string());
+        io::println(&line);
+        task::yield_now().await;
+    }
+    rounds
+}
+
+fn show(v: Option<i64>) -> () effects(io, alloc) {
+    match v {
+        Some(n) => io::println(&n.to_string()),
+        None => io::println("late"),
+    }
+}
+
+async fn inner(ms: u64) -> i64 effects(io, alloc, async, nondet) {
+    show(task::timeout(ms, count(String::from("in "), 9)).await);
+    io::println("inner goes on");
+    7
+}
+
+async fn run() -> () effects(io, alloc, async, nondet) {
+    task::spawn(beside());
+    show(task::timeout(0u64, count(String::from("zero "), 3)).await);
+    show(task::timeout(4u64, count(String::from("four "), 9)).await);
+    show(task::timeout(50u64, count(String::from("fifty "), 2)).await);
+    show(task::timeout(50u64, inner(3u64)).await);
+    show(task::timeout(3u64, inner(50u64)).await);
+    show(task::timeout(3u64, inner(0u64)).await);
+}
+
+async fn beside() -> () effects(io, alloc, async) {
+    let n: i64 = count(String::from("beside "), 20).await;
+}
+
+fn main() -> () effects(io, alloc, async, nondet) {
+    task::block_on(run());
+}
+"#;
+    let text = same_as_det("rounds", source);
+    assert!(text.contains("late\n"), "{text}");
+}
+
+/// A cancelled future releases what it owns, as Rust drops it: the peer of the
+/// socket it held sees the end of the stream.
+#[test]
+fn a_cancelled_future_closes_its_socket() {
+    let source = r#"use std::io;
+use std::net;
+use std::task;
+
+async fn hold(stream: TcpStream) -> i64 effects(net, async, alloc) {
+    let mut s: TcpStream = stream;
+    match net::read_line_async(&mut s).await {
+        Ok(line) => 1,
+        Err(e) => 2,
+    }
+}
+
+async fn outer(stream: TcpStream) -> i64 effects(net, async, alloc, io) {
+    let n: i64 = hold(stream).await;
+    io::println("unreachable");
+    n
+}
+
+async fn run() -> () effects(net, async, alloc, io, nondet) {
+    match net::listen("127.0.0.1:0") {
+        Ok(listener) => {
+            let mut addr: String = String::from("127.0.0.1:");
+            addr.push_str(&net::local_port(&listener).to_string());
+            match net::connect_async(&addr).await {
+                Ok(stream) => {
+                    let mut client: TcpStream = stream;
+                    match net::accept_async(&listener).await {
+                        Ok(server) => {
+                            match task::timeout(5u64, outer(server)).await {
+                                Some(n) => io::println("completed"),
+                                None => io::println("timed out"),
+                            }
+                        }
+                        Err(e) => {}
+                    }
+                    match net::read_line_async(&mut client).await {
+                        Ok(Some(line)) => io::println(&line),
+                        Ok(None) => io::println("closed"),
+                        Err(e) => io::println("read failed"),
+                    }
+                }
+                Err(e) => {}
+            }
+        }
+        Err(e) => {}
+    }
+}
+
+fn main() -> () effects(net, async, alloc, io, nondet) {
+    task::block_on(run());
+}
+"#;
+    assert_eq!(same_as_publication("cancel", source), "timed out\nclosed\n");
+}
+
+/// A nested `block_on` is not cancelled from outside it, and a result that is
+/// not one word comes back intact.
+#[test]
+fn deadlines_stop_at_a_nested_executor_and_carry_aggregates() {
+    let source = r#"use std::io;
+use std::task;
+
+struct Pair { a: i64, b: String }
+
+async fn spin(rounds: i64) -> () effects(async, alloc) {
+    for i in 0..rounds {
+        task::yield_now().await;
+    }
+}
+
+fn blocking(rounds: i64) -> () effects(async, alloc, io) {
+    task::block_on(spin(rounds));
+    io::println("nested done");
+}
+
+async fn nested() -> String effects(async, alloc, io) {
+    blocking(10);
+    String::from("not cancelled inside")
+}
+
+async fn pair(rounds: i64) -> Pair effects(async, alloc) {
+    spin(rounds).await;
+    Pair { a: rounds, b: String::from("pair") }
+}
+
+async fn run() -> () effects(io, alloc, async, nondet) {
+    match task::timeout(2u64, nested()).await {
+        Some(s) => io::println(&s),
+        None => io::println("late"),
+    }
+    for limit in 1i64..6i64 {
+        match task::timeout(3u64, pair(limit)).await {
+            Some(p) => {
+                io::println(&p.b);
+                io::println(&p.a.to_string());
+            }
+            None => io::println("late"),
+        }
+    }
+}
+
+fn main() -> () effects(io, alloc, async, nondet) {
+    task::block_on(run());
+}
+"#;
+    same_as_det("nestedtimeout", source);
+}
+
+#[test]
+fn a_move_that_a_cancellation_could_lose_is_refused() {
+    let source = r#"use std::net;
+use std::task;
+
+async fn later() -> i64 effects(async) {
+    task::yield_now().await;
+    1
+}
+
+fn take(listener: TcpListener, n: i64) -> () effects(net) {}
+
+async fn run() -> () effects(net, async, alloc, nondet) {
+    match net::listen("127.0.0.1:0") {
+        Ok(listener) => take(listener, later().await),
+        Err(e) => {}
+    }
+    drop(task::timeout(1u64, later()).await);
+}
+
+fn main() -> () effects(net, async, alloc, nondet) {
+    task::block_on(run());
+}
+"#;
+    let e = compile_source(source).unwrap_err();
+    assert!(format!("{e:?}").contains("handle moved"), "{e:?}");
 }
 
 /// A slow peer costs time, not the step budget: an idle executor sleeps

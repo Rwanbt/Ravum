@@ -212,6 +212,7 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     jb.symbol("rv_heap", exec::rv_heap as *const u8);
     jb.symbol("rv_spawn", exec::rv_spawn as *const u8);
     jb.symbol("rv_task", exec::rv_task as *const u8);
+    jb.symbol("rv_timeout", exec::rv_timeout as *const u8);
     jb.symbol("rv_task_spawn", exec::rv_task_spawn as *const u8);
     jb.symbol("rv_join", exec::rv_join as *const u8);
     jb.symbol("rv_i128_divrem", exec::rv_i128_divrem as *const u8);
@@ -254,6 +255,9 @@ pub(crate) fn first_thread_use(ir: &Module) -> Option<&str> {
             Inst::Spawn { .. }
                 | Inst::Join { .. }
                 | Inst::TaskEnter
+                | Inst::TimeoutEnter { .. }
+                | Inst::TimeoutLeave { .. }
+                | Inst::Cancelled { .. }
                 | Inst::TaskSpawn { .. }
                 | Inst::TaskYield
                 | Inst::TaskLeave
@@ -384,6 +388,14 @@ pub(crate) fn compile_funcs(
     }
     let task = module
         .declare_function("rv_task", Linkage::Import, &task_sig)
+        .map_err(|e| JitError::Codegen(e.to_string()))?;
+    let mut timeout_sig = module.make_signature();
+    for t in [ptr_ty, types::I32, types::I64] {
+        timeout_sig.params.push(AbiParam::new(t));
+    }
+    timeout_sig.returns.push(AbiParam::new(types::I64));
+    let timeout = module
+        .declare_function("rv_timeout", Linkage::Import, &timeout_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
     let mut task_spawn_sig = module.make_signature();
     for t in [ptr_ty, ptr_ty, ptr_ty, types::I32] {
@@ -534,6 +546,7 @@ pub(crate) fn compile_funcs(
             let spawn_ref = module.declare_func_in_func(spawn, b.func);
             let join_ref = module.declare_func_in_func(join, b.func);
             let task_ref = module.declare_func_in_func(task, b.func);
+            let timeout_ref = module.declare_func_in_func(timeout, b.func);
             let task_spawn_ref = module.declare_func_in_func(task_spawn, b.func);
             let mut fiber_refs = BTreeMap::new();
             for inst in f.blocks.iter().flat_map(|b| &b.insts) {
@@ -599,6 +612,7 @@ pub(crate) fn compile_funcs(
                 spawn: spawn_ref,
                 join: join_ref,
                 task: task_ref,
+                timeout: timeout_ref,
                 task_spawn: task_spawn_ref,
                 fiber_refs,
             };
@@ -701,6 +715,11 @@ pub(crate) fn compile_funcs(
                         g.b.ins().store(MemFlags::trusted(), l, g.ctxp, 32);
                         g.b.ins().store(MemFlags::trusted(), i, g.ctxp, 40);
                         g.set_code_and_return(CODE_VEC_OOB);
+                    }
+                    Term::Cancel => {
+                        g.leave();
+                        let z = zero(&mut g.b, g.ret);
+                        g.b.ins().return_(&[z]);
                     }
                     Term::Unreachable => {
                         // Dead blocks the lowering left behind; behave like a
@@ -895,6 +914,7 @@ struct Gen<'a, 'f> {
     spawn: cranelift_codegen::ir::FuncRef,
     join: cranelift_codegen::ir::FuncRef,
     task: cranelift_codegen::ir::FuncRef,
+    timeout: cranelift_codegen::ir::FuncRef,
     task_spawn: cranelift_codegen::ir::FuncRef,
     /// Adapters of the functions this one starts on a fiber.
     fiber_refs: BTreeMap<u32, cranelift_codegen::ir::FuncRef>,
@@ -988,6 +1008,12 @@ impl Gen<'_, '_> {
         }
         let addr = self.b.ins().stack_addr(types::I64, slot, 0);
         (slot, addr, n)
+    }
+
+    fn timeout_op(&mut self, op: u32, arg: Value) -> Value {
+        let op = self.b.ins().iconst(types::I32, op as i64);
+        let call = self.b.ins().call(self.timeout, &[self.ctxp, op, arg]);
+        self.b.inst_results(call)[0]
     }
 
     fn task_op(&mut self, op: u32) {
@@ -1156,6 +1182,21 @@ impl Gen<'_, '_> {
                 let r = self.b.inst_results(call)[0];
                 self.stop_if_code();
                 self.set(*dst, r);
+            }
+            Inst::TimeoutEnter { ms } => {
+                let ms = self.get(*ms);
+                self.timeout_op(exec::TIMEOUT_ENTER, ms);
+            }
+            Inst::TimeoutLeave { dst } | Inst::Cancelled { dst } => {
+                let op = if matches!(inst, Inst::Cancelled { .. }) {
+                    exec::TIMEOUT_CANCELLED
+                } else {
+                    exec::TIMEOUT_LEAVE
+                };
+                let zero = self.b.ins().iconst(types::I64, 0);
+                let v = self.timeout_op(op, zero);
+                let v = self.b.ins().ireduce(types::I8, v);
+                self.set(*dst, v);
             }
             Inst::TaskEnter => self.task_op(exec::TASK_ENTER),
             Inst::TaskYield => self.task_op(exec::TASK_YIELD),
@@ -2066,7 +2107,7 @@ pub(crate) mod exec {
     use ravum_lang_ir::interp::RunOutcome;
     use ravum_lang_ir::interp::{Host, HostVal};
     use ravum_lang_ir::ir::{drop_op_name, HostOpSig, Opaque};
-    use ravum_lang_ir::scheduler::{self, Refusal, Relay};
+    use ravum_lang_ir::scheduler::{self, Deadlines, Refusal, Relay};
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::{mpsc::Sender, Arc};
 
@@ -2154,7 +2195,9 @@ pub(crate) mod exec {
         pub tasks: Vec<VecDeque<Task>>,
         /// The task that just gave the turn back is not finished.
         pub yielded: bool,
-        pub io_waiting: bool,
+        pub clock: ravum_lang_ir::scheduler::Clock,
+        /// Per fiber: its open `task::timeout` calls.
+        pub deadlines: BTreeMap<u64, Deadlines>,
         /// Per fiber: the fiber that runs it, when it is a task, and the
         /// `block_on` calls it has open.
         pub roles: BTreeMap<u64, (Option<u64>, u32)>,
@@ -2524,12 +2567,17 @@ pub(crate) mod exec {
                         return 0;
                     }
                     ctx.fuel -= 1;
-                    if let Some(f) = &mut sink.fibers {
-                        f.io_waiting = true;
-                    }
                     // The sink and argument borrows end before handing off.
-                    rv_task(ctx, TASK_YIELD);
+                    let Some(r) = relay_of(ctx) else {
+                        ctx.code = super::CODE_HOST_FAULT;
+                        return 0;
+                    };
+                    suspend(ctx, &r, true);
                     if ctx.code != 0 {
+                        return 0;
+                    }
+                    if deadlines(ctx).is_some_and(|(d, _)| d.cancelled()) {
+                        // The call is abandoned: its outputs are never read.
                         return 0;
                     }
                     continue;
@@ -2735,8 +2783,7 @@ pub(crate) mod exec {
     }
 
     /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
-    fn task_round(ctx: &mut Ctx, relay: &Relay) -> bool {
-        let mut progressed = false;
+    fn task_round(ctx: &mut Ctx, relay: &Relay, mut progressed: bool) -> bool {
         for _ in 0..queued(ctx) {
             let next = fibers(ctx)
                 .and_then(|f| f.tasks.last_mut())
@@ -2777,7 +2824,7 @@ pub(crate) mod exec {
             }
         }
         if let Some(f) = fibers(ctx) {
-            scheduler::end_round(&mut f.io_waiting, progressed);
+            f.clock.end_round(progressed);
         }
         true
     }
@@ -2794,42 +2841,93 @@ pub(crate) mod exec {
             TASK_ENTER => {
                 if let Some(f) = fibers(ctx) {
                     f.tasks.push(VecDeque::new());
+                    f.deadlines.entry(me).or_default().enter_executor();
                     f.roles.entry(me).or_insert((None, 0)).1 += 1;
                 }
             }
-            TASK_YIELD => {
-                let role = fibers(ctx).and_then(|f| f.roles.get(&me).copied());
-                match role {
-                    Some((Some(executor), 0)) => {
-                        if let Some(f) = fibers(ctx) {
-                            f.yielded = true;
-                            f.fuel = ctx.fuel;
-                        }
-                        if relay.hand(me, executor).is_err() {
-                            ctx.code = super::CODE_RELAY;
-                        } else if let Some(f) = fibers(ctx) {
-                            ctx.fuel = f.fuel;
-                        }
-                    }
-                    _ => {
-                        task_round(ctx, &relay);
-                    }
-                }
-            }
+            TASK_YIELD => suspend(ctx, &relay, false),
             _ => {
+                // The main future just finished: that round made progress.
+                let mut main_finished = true;
                 while queued(ctx) > 0 {
-                    if !task_round(ctx, &relay) {
+                    if !task_round(ctx, &relay, std::mem::take(&mut main_finished)) {
                         return;
                     }
                 }
                 if let Some(f) = fibers(ctx) {
                     f.tasks.pop();
+                    f.deadlines.entry(me).or_default().leave_executor();
                     if let Some(role) = f.roles.get_mut(&me) {
                         role.1 = role.1.saturating_sub(1);
                     }
                 }
             }
         }
+    }
+
+    pub const TIMEOUT_ENTER: u32 = 0;
+    pub const TIMEOUT_LEAVE: u32 = 1;
+    pub const TIMEOUT_CANCELLED: u32 = 2;
+
+    fn deadlines<'a>(ctx: &Ctx) -> Option<(&'a mut Deadlines, u64)> {
+        fibers(ctx).map(|f| (f.deadlines.entry(ctx.fiber).or_default(), f.clock.now))
+    }
+
+    /// Give the turn to the next task, or run a round as the executor.
+    fn task_yield(ctx: &mut Ctx, relay: &Relay) {
+        let me = ctx.fiber;
+        let role = fibers(ctx).and_then(|f| f.roles.get(&me).copied());
+        match role {
+            Some((Some(executor), 0)) => {
+                if let Some(f) = fibers(ctx) {
+                    f.yielded = true;
+                    f.fuel = ctx.fuel;
+                }
+                if relay.hand(me, executor).is_err() {
+                    ctx.code = super::CODE_RELAY;
+                } else if let Some(f) = fibers(ctx) {
+                    ctx.fuel = f.fuel;
+                }
+            }
+            _ => {
+                task_round(ctx, relay, false);
+            }
+        }
+    }
+
+    /// Wait for the next turn, unless a deadline cancels the future instead.
+    fn suspend(ctx: &mut Ctx, relay: &Relay, on_io: bool) {
+        let Some((d, now)) = deadlines(ctx) else {
+            return;
+        };
+        if d.before_wait(now) {
+            return;
+        }
+        let waiting = on_io || d.any();
+        if let Some(f) = fibers(ctx) {
+            f.clock.waiting |= waiting;
+        }
+        task_yield(ctx, relay);
+        if ctx.code == 0 {
+            if let Some((d, now)) = deadlines(ctx) {
+                d.after_wait(now);
+            }
+        }
+    }
+
+    /// IR v1.27: `TimeoutEnter`, `TimeoutLeave` and `Cancelled`.
+    pub extern "C" fn rv_timeout(ctx: *mut Ctx, op: u32, arg: u64) -> u64 {
+        let ctx = unsafe { &mut *ctx };
+        let Some((d, now)) = deadlines(ctx) else {
+            ctx.code = super::CODE_HOST_FAULT;
+            return 0;
+        };
+        match op {
+            TIMEOUT_ENTER => d.enter(arg, now),
+            TIMEOUT_LEAVE => return u64::from(d.leave(now)),
+            _ => return u64::from(d.cancelled()),
+        }
+        0
     }
 
     /// IR v1.26: queue a task; same arguments as `rv_spawn`.
@@ -3195,7 +3293,8 @@ impl Compiled {
                 stop: None,
                 tasks: Vec::new(),
                 yielded: false,
-                io_waiting: false,
+                clock: Default::default(),
+                deadlines: BTreeMap::new(),
                 roles: BTreeMap::new(),
                 fuel,
             });
