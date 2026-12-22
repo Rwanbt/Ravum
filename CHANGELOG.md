@@ -33,6 +33,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   error, and `help watch` lists `--reload`, `--backend jit` and `--entry`.
 - Getting-started guide and spec examples: threads, network and `async` are no
   longer described as refused; examples that did not compile were corrected.
+- `clone` of a recursive type (`struct N { kids: Vec<N> }`, through a
+  `Vec`, `Map` or `Arena`) no longer overflows the stack of `watch --backend
+  jit` and of the IR interpreter: each recursive type is cloned by a function
+  of its own. A structure deeper than the 512-call limit is the fault
+  `call depth limit` there; a generic type that nests a new instance of itself
+  at every level is refused by name.
 - A struct or enum with a type parameter no field holds (unused, used only
   recursively, or only through `Handle<T>`) now builds as `check` says: no
   `rustc` E0392, and `Copy` and `clone` no longer depend on that argument.
