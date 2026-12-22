@@ -202,6 +202,23 @@ fn float_min_method_lowers_to_the_std_6_5_rule() {
 }
 
 #[test]
+fn borrowed_vec_slice_lowers_without_copying_and_checks_bounds() {
+    let src = "fn sum(xs: &[f64]) -> f64 {\n    let mut total = 0.0;\n    let mut i: usize = 0;\n    while i < xs.len() { total += xs[i]; i += 1; }\n    return total;\n}\nfn check() -> f64 effects(alloc, panic) {\n    let mut values: Vec<f64> = Vec::new();\n    values.push(1.5); values.push(2.5);\n    return sum(values.as_slice());\n}\n";
+    let ir = compile_source(src).unwrap();
+    assert_eq!(
+        ravum_lang_ir::interp::run(&ir, "check", 10_000).render(),
+        "value f64 4"
+    );
+
+    let out_of_bounds = "fn first(xs: &[i64]) -> i64 { return xs[1]; }\nfn check() -> i64 effects(alloc, panic) {\n    let mut values: Vec<i64> = Vec::new(); values.push(8);\n    return first(values.as_slice());\n}\n";
+    let ir = compile_source(out_of_bounds).unwrap();
+    assert_eq!(
+        ravum_lang_ir::interp::run(&ir, "check", 10_000).render(),
+        "panic: index out of bounds: the len is 1 but the index is 1"
+    );
+}
+
+#[test]
 fn unsupported_constructs_are_refused_not_approximated() {
     for src in [
         // IR v1.2 covers `wrapping_*`/`abs`; the method `round` (ties away
@@ -209,9 +226,8 @@ fn unsupported_constructs_are_refused_not_approximated() {
         // (STD-6.5, see `float_min_method_lowers_to_the_std_6_5_rule`);
         // `powf` lowers since D5 (IR 1.21, see
         // `libm_fixture_is_admitted_while_the_machine_still_refuses_it`);
-        // borrowed slices (`&[f64]` from `Vec::as_slice`) stay refused.
+        // Borrowed slices are covered by `borrowed_vec_slice_lowers_without_copying_and_checks_bounds`.
         "fn check() -> f64 effects() {\n    let x: f64 = 2.5;\n    return x.round();\n}\n",
-        "fn first(xs: &[f64]) -> f64 {\n    return xs[0];\n}\nfn check() -> f64 effects(alloc, panic) {\n    let mut v: Vec<f64> = Vec::new();\n    v.push(1.5);\n    return first(v.as_slice());\n}\n",
         // Wide scalars and fixed aggregates are supported since IR v1.10;
         // heap containers still store 64-bit words and must refuse them.
         "fn check() -> i32 effects(alloc) {\n    let mut v: Vec<i128> = Vec::new();\n    v.push(1i128);\n    return 0;\n}\n",
