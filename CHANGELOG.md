@@ -44,6 +44,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   unchanged and green. Report `docs/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
 
 ### Added
+- T10 coverage tests pin the loader's public crate/native kind names and the
+  code generator's directional, closed FFI type classification, including
+  rejected return/parameter combinations and non-ABI-safe types.
 - Agent skill `skills/ravum/`: `SKILL.md` documents the source → diagnostic →
   correction loop for Core 1.0, and `references/errors.md` is a generated
   **Vu / Cause / Écrire** table (18 rows) built by `tools/gen_error_table.py`
