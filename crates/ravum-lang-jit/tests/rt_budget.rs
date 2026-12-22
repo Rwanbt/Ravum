@@ -93,8 +93,61 @@ fn virtualized() -> Option<bool> {
                 .any(|l| l.starts_with("flags") && l.split_whitespace().any(|f| f == "hypervisor"))
         });
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        return Some(cpuid_guest());
+    }
     #[allow(unreachable_code)]
     None
+}
+
+/// Whether the CPU reports that this system is a **guest** of a hypervisor.
+///
+/// The "hypervisor present" bit alone is not enough: a physical Windows with
+/// Hyper-V enabled runs in the root partition and sees the bit too. Only the
+/// root partition may create partitions (Hyper-V TLFS, leaf 0x40000003,
+/// EBX bit 0), so it counts as physical and keeps the blocking assertions.
+#[cfg(target_arch = "x86_64")]
+fn cpuid_guest() -> bool {
+    #[allow(unused_unsafe)]
+    // SAFETY: `cpuid` exists on every x86-64 CPU and only reads registers.
+    let leaf = |n: u32| unsafe { std::arch::x86_64::__cpuid(n) };
+    guest_from_cpuid(leaf(1).ecx, || {
+        let v = leaf(0x4000_0000);
+        (v.eax, [v.ebx, v.ecx, v.edx], leaf(0x4000_0003).ebx)
+    })
+}
+
+/// `hv` gives (highest hypervisor leaf, vendor id, partition privileges); it
+/// is read only when the hypervisor bit is set.
+#[cfg(target_arch = "x86_64")]
+fn guest_from_cpuid(leaf1_ecx: u32, hv: impl FnOnce() -> (u32, [u32; 3], u32)) -> bool {
+    const HYPERVISOR_PRESENT: u32 = 1 << 31;
+    const CREATE_PARTITIONS: u32 = 1;
+    if leaf1_ecx & HYPERVISOR_PRESENT == 0 {
+        return false;
+    }
+    let (max, vendor, privileges) = hv();
+    let word = |b: &[u8; 4]| u32::from_le_bytes(*b);
+    let hyper_v = vendor == [word(b"Micr"), word(b"osof"), word(b"t Hv")];
+    let root = hyper_v && max >= 0x4000_0003 && privileges & CREATE_PARTITIONS != 0;
+    !root
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_physical_host_is_never_taken_for_a_guest() {
+    let ms = [0x7263_694d, 0x666f_736f, 0x7648_2074];
+    let kvm = [0x4b4d_564b, 0x564b_4d56, 0x4d];
+    let bit = 1 << 31;
+    let guest = |ecx, max, vendor, priv_| guest_from_cpuid(ecx, || (max, vendor, priv_));
+    assert!(!guest_from_cpuid(0, || panic!("read without a hypervisor")));
+    assert!(!guest(bit, 0x4000_000b, ms, 0x2bb9_3fff), "root partition");
+    assert!(guest(bit, 0x4000_000b, ms, 0x003b_8030), "Hyper-V guest");
+    assert!(guest(bit, 0x4000_0001, kvm, 0xffff_ffff), "KVM guest");
+    // The real CPU agrees with the kernel's own flag where we can read it.
+    #[cfg(target_os = "linux")]
+    assert_eq!(Some(cpuid_guest()), virtualized());
 }
 
 /// Diagnostic only (no assertion depends on it): whether the host is a
