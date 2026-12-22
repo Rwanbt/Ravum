@@ -1,0 +1,25 @@
+use units::money::Cents;
+
+pub struct Item {
+    pub name: String,
+    pub price: i64,
+    pub quantity: i64,
+}
+
+impl Item {
+    pub fn new(name: &str, price: i64, quantity: i64) -> Item {
+        Item {
+            name: String::from(name),
+            price: price,
+            quantity: quantity
+        }
+    }
+}
+
+pub fn value(items: &Vec<Item>) -> Cents {
+    let mut total: i64 = 0;
+    for item in items {
+        total += item.price * item.quantity;
+    }
+    Cents::new(total)
+}

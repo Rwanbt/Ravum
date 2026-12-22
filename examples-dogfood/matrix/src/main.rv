@@ -1,0 +1,78 @@
+// Small dense matrix multiplication with generic helpers.
+use std::io;
+use std::math;
+
+struct Matrix {
+    rows: usize,
+    cols: usize,
+    data: Vec<f64>,
+}
+
+impl Matrix {
+    fn zero(rows: usize, cols: usize) -> Matrix {
+        let mut data: Vec<f64> = Vec::with_capacity(rows * cols);
+        for _i in 0..rows * cols {
+            data.push(0.0);
+        }
+        Matrix {
+            rows: rows,
+            cols: cols,
+            data: data
+        }
+    }
+
+    fn get(&self, r: usize, c: usize) -> f64 {
+        self.data[r * self.cols + c]
+    }
+
+    fn set(&mut self, r: usize, c: usize, v: f64) {
+        self.data[r * self.cols + c] = v;
+    }
+
+    fn mul(&self, other: &Matrix) -> Matrix {
+        assert(self.cols == other.rows);
+        let mut out = Matrix::zero(self.rows, other.cols);
+        for i in 0..self.rows {
+            for j in 0..other.cols {
+                let mut sum = 0.0;
+                for k in 0..self.cols {
+                    sum += self.get(i, k) * other.get(k, j);
+                }
+                out.set(i, j, sum);
+            }
+        }
+        out
+    }
+}
+
+fn largest<T>(a: T, b: T, a_wins: bool) -> T {
+    if a_wins {
+        a
+    } else {
+        b
+    }
+}
+
+fn main() {
+    let mut m = Matrix::zero(2, 2);
+    m.set(0, 0, 1.0);
+    m.set(0, 1, 2.0);
+    m.set(1, 0, 3.0);
+    m.set(1, 1, 4.0);
+    let sq = m.mul(&m);
+    for r in 0..sq.rows {
+        for c in 0..sq.cols {
+            io::println(sq.get(r, c).to_string().as_str());
+        }
+    }
+    let norm = math::sqrt(sq.get(0, 0) * sq.get(0, 0) + sq.get(1, 1) * sq.get(1, 1));
+    io::println(norm.to_string().as_str());
+    io::println(largest(1, 2, false).to_string().as_str());
+}
+
+test fn identity() {
+    let mut i = Matrix::zero(1, 1);
+    i.set(0, 0, 3.0);
+    let p = i.mul(&i);
+    assert_eq(p.get(0, 0), 9.0);
+}

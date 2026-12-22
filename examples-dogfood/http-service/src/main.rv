@@ -1,0 +1,45 @@
+// In-process HTTP server and client over loopback.
+use std::http;
+use std::io;
+use std::net;
+use std::string;
+use std::thread;
+
+fn serve(listener: TcpListener) -> () {
+    for _i in 0..2 {
+        match handle(&listener) {
+            Ok(_) => {}
+            Err(e) => io::eprintln(e.message.as_str()),
+        }
+    }
+}
+
+fn handle(listener: &TcpListener) -> Result<(), Error> {
+    let mut stream = net::accept(listener)?;
+    let req = http::read_request(&mut stream)?;
+    if http::path(&req) == "/hello" {
+        http::respond(&mut stream, 200, "text/plain", "hi")
+    } else {
+        http::respond(&mut stream, 404, "text/plain", "not found")
+    }
+}
+
+fn fetch(base: &str, path: &str) -> Result<(), Error> {
+    let mut url = string::from(base);
+    url.push_str(path);
+    let res = http::get(url.as_str())?;
+    io::println(http::status(&res).to_string().as_str());
+    io::println(http::response_body(&res).as_str());
+    Ok(())
+}
+
+fn main() -> Result<(), Error> {
+    let listener = net::listen("127.0.0.1:0")?;
+    let mut base = String::from("http://127.0.0.1:");
+    base.push_str(net::local_port(&listener).to_string().as_str());
+    let server = thread::spawn(serve, listener);
+    fetch(base.as_str(), "/hello")?;
+    fetch(base.as_str(), "/nope")?;
+    thread::join(server);
+    Ok(())
+}

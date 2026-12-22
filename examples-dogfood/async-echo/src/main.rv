@@ -1,0 +1,54 @@
+// Cooperative echo server and client with a timeout.
+use std::io;
+use std::net;
+use std::task;
+
+async fn serve(listener: TcpListener) -> () {
+    match net::accept_async(&listener).await {
+        Ok(stream) => {
+            let mut s = stream;
+            match net::read_line_async(&mut s).await {
+                Ok(line) => {
+                    let mut reply = line.unwrap_or(String::from(""));
+                    reply.push_str(" back\n");
+                    let _w = net::write_str_async(&mut s, reply.as_str()).await;
+                }
+                Err(e) => io::println(e.message.as_str()),
+            }
+        }
+        Err(e) => io::println(e.message.as_str()),
+    }
+}
+
+async fn client() -> Result<String, Error> {
+    let listener = net::listen("127.0.0.1:0")?;
+    let mut addr = String::from("127.0.0.1:");
+    addr.push_str(net::local_port(&listener).to_string().as_str());
+    task::spawn(serve(listener));
+    let mut s = net::connect_async(addr.as_str()).await?;
+    net::write_str_async(&mut s, "ping\n").await?;
+    let line = net::read_line_async(&mut s).await?;
+    Ok(line.unwrap_or(String::from("closed")))
+}
+
+async fn slow() -> i64 {
+    for _i in 0..1000000 {
+        task::yield_now().await;
+    }
+    1
+}
+
+async fn run() -> () {
+    match client().await {
+        Ok(v) => io::println(v.as_str()),
+        Err(e) => io::println(e.message.as_str()),
+    }
+    match task::timeout(1, slow()).await {
+        Some(_) => io::println("finished"),
+        None => io::println("timed out"),
+    }
+}
+
+fn main() {
+    task::block_on(run());
+}
