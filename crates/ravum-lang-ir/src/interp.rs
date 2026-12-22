@@ -393,6 +393,17 @@ struct Shared<'m> {
     results: std::collections::BTreeMap<u64, Val>,
     /// Why a fiber other than the entry ended the program.
     stop: Option<Stop>,
+    /// IR v1.26: one FIFO queue of tasks per running `block_on`.
+    tasks: Vec<std::collections::VecDeque<Task>>,
+    /// The task that just gave the turn back is not finished.
+    yielded: bool,
+}
+
+struct Task {
+    func: FuncId,
+    args: Vec<Val>,
+    /// Started at its first turn.
+    fiber: Option<u64>,
 }
 
 /// The place of one machine in the relay (RFC-IR-DET-SCHEDULER, IRS-2).
@@ -429,6 +440,10 @@ struct Machine<'s, 'e, 'm> {
     fiber: Option<Fiber<'s, 'e, 'm>>,
     /// A switch failed: the shared state stayed in the slot, for the entry.
     gone: bool,
+    /// The fiber that runs this task, when this machine is one.
+    executor: Option<u64>,
+    /// `block_on` calls open in this machine.
+    open: u32,
 }
 
 /// Raw 64-bit word of a scalar (the encoding heap vectors store). Wide
@@ -500,6 +515,7 @@ fn run_fiber<'s, 'e, 'm: 's>(
     f: Fiber<'s, 'e, 'm>,
     func: FuncId,
     args: Vec<Val>,
+    executor: Option<u64>,
 ) {
     // A Rust panic here must not leave the others waiting for their turn.
     let guard = CancelOnDrop(f.relay);
@@ -507,11 +523,17 @@ fn run_fiber<'s, 'e, 'm: 's>(
         let mut m = Machine::new(module, 0, 0);
         m.sh = lock(f.slot).take().expect("the turn comes with the state");
         m.fiber = Some(f);
+        m.executor = executor;
         match m.call(func, &args, 0) {
             Ok(v) => {
-                m.sh.results.insert(f.id, v);
+                if executor.is_none() {
+                    m.sh.results.insert(f.id, v);
+                }
                 *lock(f.slot) = Some(std::mem::take(&mut m.sh));
-                let _ = f.relay.finish(f.id);
+                let _ = match executor {
+                    Some(to) => f.relay.retire(f.id, to),
+                    None => f.relay.finish(f.id),
+                };
             }
             // The run ended elsewhere, or no fiber can go on (the entry is
             // then waiting too, and reports it): the state is not ours.
@@ -539,6 +561,8 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             },
             fiber: None,
             gone: false,
+            executor: None,
+            open: 0,
         }
     }
 
@@ -566,6 +590,16 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
     }
 
     fn spawn(&mut self, func: FuncId, args: Vec<Val>) -> Result<Val, Stop> {
+        let id = self.start(func, args, None)?;
+        self.switch(|r, me| r.yield_turn(me))?;
+        Ok(Val::Int(
+            Ty::Handle(Opaque::JoinHandle),
+            crate::scheduler::handle_word(id) as i128,
+        ))
+    }
+
+    /// A new fiber for `func(args)`, not yet given a turn.
+    fn start(&mut self, func: FuncId, args: Vec<Val>, executor: Option<u64>) -> Result<u64, Stop> {
         let Some(f) = self.fiber else {
             return Err(Stop::Fault("thread outside a scheduled run".into()));
         };
@@ -577,13 +611,48 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
         std::thread::Builder::new()
             .name(format!("ravum-ir-fiber-{id}"))
             .stack_size(FIBER_STACK)
-            .spawn_scoped(f.scope, move || run_fiber(module, worker, func, args))
+            .spawn_scoped(f.scope, move || {
+                run_fiber(module, worker, func, args, executor)
+            })
             .map_err(|e| Stop::Fault(format!("cannot start a thread: {e}")))?;
-        self.switch(|r, me| r.yield_turn(me))?;
-        Ok(Val::Int(
-            Ty::Handle(Opaque::JoinHandle),
-            crate::scheduler::handle_word(id) as i128,
-        ))
+        Ok(id)
+    }
+
+    /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
+    fn task_round(&mut self) -> Result<(), Stop> {
+        let queued = self.sh.tasks.last().map_or(0, |q| q.len());
+        for _ in 0..queued {
+            let Some(mut task) = self.sh.tasks.last_mut().and_then(|q| q.pop_front()) else {
+                break;
+            };
+            let id = match task.fiber {
+                Some(id) => id,
+                None => {
+                    let args = std::mem::take(&mut task.args);
+                    let me = self.fiber.map(|f| f.id);
+                    self.start(task.func, args, me)?
+                }
+            };
+            task.fiber = Some(id);
+            self.sh.yielded = false;
+            self.switch(|r, me| r.hand(me, id))?;
+            if std::mem::take(&mut self.sh.yielded) {
+                if let Some(q) = self.sh.tasks.last_mut() {
+                    q.push_back(task);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn task_yield(&mut self) -> Result<(), Stop> {
+        match self.executor {
+            Some(executor) if self.open == 0 => {
+                self.sh.yielded = true;
+                self.switch(|r, me| r.hand(me, executor))
+            }
+            _ => self.task_round(),
+        }
     }
 
     fn join(&mut self, handle: Val) -> Result<Val, Stop> {
@@ -773,6 +842,29 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             Inst::Spawn { dst, func, args } => {
                 let args = args.iter().map(|a| slots[*a as usize]).collect();
                 slots[*dst as usize] = self.spawn(*func, args)?;
+            }
+            Inst::TaskEnter => {
+                self.sh.tasks.push(Default::default());
+                self.open += 1;
+            }
+            Inst::TaskSpawn { func, args } => {
+                let args = args.iter().map(|a| slots[*a as usize]).collect();
+                let Some(queue) = self.sh.tasks.last_mut() else {
+                    return Err(Stop::Panic(crate::scheduler::SPAWN_OUTSIDE.into()));
+                };
+                queue.push_back(Task {
+                    func: *func,
+                    args,
+                    fiber: None,
+                });
+            }
+            Inst::TaskYield => self.task_yield()?,
+            Inst::TaskLeave => {
+                while self.sh.tasks.last().is_some_and(|q| !q.is_empty()) {
+                    self.task_round()?;
+                }
+                self.sh.tasks.pop();
+                self.open = self.open.saturating_sub(1);
             }
             Inst::Join { dst, handle } => {
                 let v = self.join(slots[*handle as usize])?;
@@ -1138,6 +1230,10 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     | Inst::HostOpCall { .. }
                     | Inst::Spawn { .. }
                     | Inst::Join { .. }
+                    | Inst::TaskEnter
+                    | Inst::TaskSpawn { .. }
+                    | Inst::TaskYield
+                    | Inst::TaskLeave
                     | Inst::UiNode { .. }
                     | Inst::UiRetire { .. }
                     | Inst::UiEmit { .. }

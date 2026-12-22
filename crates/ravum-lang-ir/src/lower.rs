@@ -147,6 +147,15 @@ fn map_kv(t: &Type) -> Option<(Type, Type)> {
 /// IR v1.23 (DEC-1220-1): the handle kind of an opaque runtime type the
 /// standard host manages; `None` for any other type. A channel of another
 /// element type is refused by name (only `i64` crosses the host table).
+/// IR v1.26: what consumes the future of an `async fn` call.
+#[derive(Clone, Copy, PartialEq)]
+enum FutureUse {
+    Stored,
+    Await,
+    BlockOn,
+    Spawn,
+}
+
 fn opaque_kind(t: &Type) -> Option<R<Opaque>> {
     use ravum_lang_sema::builtins as b;
     let Type::Nominal { def, args, .. } = t else {
@@ -745,7 +754,23 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             .any(|f| f.blocks.iter().any(|b| b.insts.iter().any(p)))
     };
     let threads = any(&|i| matches!(i, Inst::Spawn { .. }));
-    let calls_host = threads || any(&|i| matches!(i, Inst::HostOpCall { .. }));
+    let tasks = any(&|i| matches!(i, Inst::TaskEnter | Inst::TaskSpawn { .. }));
+    if tasks {
+        // Waits of threads, channels and sockets are not tasks' waits.
+        let table = crate::ir::std_host_table();
+        let waits = |i: &Inst| match i {
+            Inst::HostOpCall { op, .. } => table.ops.get(*op as usize).is_some_and(|o| {
+                ["std::sync::", "std::net::", "std::http::"]
+                    .iter()
+                    .any(|p| o.name.starts_with(p))
+            }),
+            _ => false,
+        };
+        if threads || any(&waits) {
+            return unsupported("tasks with threads, channels or sockets");
+        }
+    }
+    let calls_host = tasks || threads || any(&|i| matches!(i, Inst::HostOpCall { .. }));
     if threads {
         // A blocking socket would keep the turn while it waits: a program
         // whose server and client are two of its own threads would hang.
@@ -836,7 +861,10 @@ fn refuse_reachable_stubs(
         }
         for b in &m.functions[id as usize].blocks {
             for inst in &b.insts {
-                if let Inst::Call { func, .. } | Inst::Spawn { func, .. } = inst {
+                if let Inst::Call { func, .. }
+                | Inst::Spawn { func, .. }
+                | Inst::TaskSpawn { func, .. } = inst
+                {
                     todo.push(*func);
                 }
             }
@@ -1014,6 +1042,8 @@ struct FnLower<'a> {
     /// The next `expr` produces a value that is moved into an owner (a
     /// binding, an argument, the result): a handle temporary is allowed.
     consuming: bool,
+    /// How the call being lowered consumes the future it may create.
+    future: FutureUse,
     /// Parameters owning a handle, registered by `run` once every parameter
     /// slot exists (a drop flag is an ordinary local after them).
     param_owners: Vec<(Local, Type)>,
@@ -1088,6 +1118,12 @@ impl<'a> FnLower<'a> {
     }
 
     /// IR v1.23: evaluate `a` as a value moved into a new owner.
+    /// Whether the value of `a` can be given to another fiber.
+    fn crosses(&self, a: &Expr) -> bool {
+        self.type_of(a)
+            .is_ok_and(|t| !Layouts::is_agg(&t) && opaque_kind(&t).is_none())
+    }
+
     fn moved_value(&mut self, a: &Expr) -> R<Local> {
         self.consuming = true;
         let v = self.expr(a);
@@ -1552,6 +1588,15 @@ impl<'a> FnLower<'a> {
             })?;
         let mut sig = sig0.clone();
         sig.ret = substitute(&sig.ret, &subst);
+        // IR v1.26: an `async fn` is an ordinary function; its future is only
+        // ever consumed where it is created.
+        if f.is_async {
+            if let Type::Nominal { args, .. } = &sig.ret {
+                if let [out] = args.as_slice() {
+                    sig.ret = out.clone();
+                }
+            }
+        }
         for (i, p) in sig.params.iter_mut().enumerate() {
             p.ty = substitute(&p.ty, &subst);
             if let Some(&len) = arrays.get(&i) {
@@ -1630,6 +1675,7 @@ impl<'a> FnLower<'a> {
             owners: Vec::new(),
             depth: 0,
             consuming: false,
+            future: FutureUse::Stored,
             param_owners: Vec::new(),
         };
         me.mark_host_state(f, sig);
@@ -3279,7 +3325,7 @@ impl<'a> FnLower<'a> {
             ExprKind::Range { .. } => unsupported("range outside `for`"),
             ExprKind::Try(inner) => self.try_expr(inner),
             ExprKind::Unsafe(_) => unsupported("unsafe"),
-            ExprKind::Await(_) => unsupported("await"),
+            ExprKind::Await(inner) => self.await_expr(inner),
             ExprKind::SelfValue => {
                 let p = self.place(e)?;
                 self.read(p)
@@ -6658,15 +6704,55 @@ impl<'a> FnLower<'a> {
         Ok(dst)
     }
 
+    /// `task::yield_now().await` or `f(args).await`.
+    fn await_expr(&mut self, inner: &Expr) -> R<Local> {
+        match self.checked.facts.calls.get(&inner.id) {
+            Some(CallTarget::BuiltinFn { path }) if path == "std::task::yield_now" => {
+                self.emit(Inst::TaskYield);
+                Ok(self.unit())
+            }
+            Some(CallTarget::UserFn { .. }) => self.consume_future(inner, FutureUse::Await),
+            Some(CallTarget::BuiltinFn { path }) => unsupported(format!("`await` of `{path}`")),
+            _ => unsupported("`await` of a stored future"),
+        }
+    }
+
+    /// Lower `e`, which must call an `async fn` right here.
+    fn consume_future(&mut self, e: &Expr, how: FutureUse) -> R<Local> {
+        let ExprKind::Call { args, .. } = &e.kind else {
+            return unsupported("a future that is not consumed where it is created");
+        };
+        if !matches!(
+            self.checked.facts.calls.get(&e.id),
+            Some(CallTarget::UserFn { .. })
+        ) {
+            return unsupported("a future that is not from an `async fn` of the program");
+        }
+        self.future = how;
+        self.call(e, args)
+    }
+
     fn call(&mut self, e: &Expr, args: &[Expr]) -> R<Local> {
         match self.checked.facts.calls.get(&e.id) {
             Some(CallTarget::UserFn { item }) => {
+                let how = std::mem::replace(&mut self.future, FutureUse::Stored);
+                let is_async = self.checked.facts.async_fns.contains(item);
+                if is_async == (how == FutureUse::Stored) {
+                    return unsupported("a future that is not consumed where it is created");
+                }
                 let arg_types = args
                     .iter()
                     .map(|a| self.type_of(a))
                     .collect::<R<Vec<_>>>()?;
                 let func = self.func_for_call(e, *item, &arg_types)?;
-                let rt = self.type_of(e)?;
+                let mut rt = self.type_of(e)?;
+                if is_async {
+                    if let Type::Nominal { args, .. } = &rt {
+                        if let [out] = args.as_slice() {
+                            rt = out.clone();
+                        }
+                    }
+                }
                 let mut vals = Vec::new();
                 let sret = if Layouts::is_agg(&rt) {
                     let out = self.alloc(&rt)?;
@@ -6687,6 +6773,17 @@ impl<'a> FnLower<'a> {
                     } else {
                         v
                     });
+                }
+                if how == FutureUse::Spawn {
+                    if sret.is_some() || args.iter().any(|a| !self.crosses(a)) {
+                        return unsupported("`task::spawn` with an aggregate or host handle");
+                    }
+                    self.emit(Inst::TaskSpawn { func, args: vals });
+                    self.store_back()?;
+                    return Ok(self.unit());
+                }
+                if how == FutureUse::BlockOn {
+                    self.emit(Inst::TaskEnter);
                 }
                 if let Some(out) = sret {
                     self.emit(Inst::Call {
@@ -6745,6 +6842,24 @@ impl<'a> FnLower<'a> {
                 let c = self.expr(code)?;
                 self.terminate(Term::Exit(c));
                 Ok(self.unit())
+            }
+            // IR v1.26: the FIFO task executor.
+            Some(CallTarget::BuiltinFn { path }) if path == "std::task::block_on" => {
+                let [future] = args else {
+                    return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                };
+                let v = self.consume_future(future, FutureUse::BlockOn)?;
+                self.emit(Inst::TaskLeave);
+                Ok(v)
+            }
+            Some(CallTarget::BuiltinFn { path }) if path == "std::task::spawn" => {
+                let [future] = args else {
+                    return Err(LowerError::MissingFact(format!("arity of `{path}`")));
+                };
+                self.consume_future(future, FutureUse::Spawn)
+            }
+            Some(CallTarget::BuiltinFn { path }) if path.starts_with("std::task::") => {
+                unsupported(format!("`{path}`"))
             }
             // IR v1.23 (DEC-1220-1): channels and TCP through host handles.
             Some(CallTarget::BuiltinFn { path })

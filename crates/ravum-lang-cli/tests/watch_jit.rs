@@ -398,8 +398,7 @@ fn watch_jit_watches_a_multi_file_package() {
     assert!(
         lines
             .iter()
-            .any(|l| l.contains("threads are not supported under hot swap")
-                && l.contains("in `bye`")),
+            .any(|l| l.contains("are not supported under hot swap") && l.contains("in `bye`")),
         "{lines:?}"
     );
     let _ = child.wait();

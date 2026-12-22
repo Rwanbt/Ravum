@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.25";
+pub const IR_VERSION: &str = "ravum-ir-1.26";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -792,6 +792,17 @@ pub enum Inst {
         value: Option<Local>,
         message: Local,
     },
+    /// IR v1.26: `task::block_on` begins (a new FIFO queue of tasks).
+    TaskEnter,
+    /// IR v1.26: queue the task `func(args)` on the innermost `block_on`.
+    TaskSpawn {
+        func: FuncId,
+        args: Vec<Local>,
+    },
+    /// IR v1.26: `task::yield_now().await`.
+    TaskYield,
+    /// IR v1.26: `task::block_on` ends once no queued task remains.
+    TaskLeave,
     /// IR v1.25 (IRS-2): start `func(args)` on a new fiber and yield. `dst`
     /// is its `JoinHandle`. Arguments are scalars and heap handles: a frame
     /// address belongs to the fiber that made it.
@@ -948,6 +959,10 @@ impl Inst {
             | Inst::HostOpCall { .. }
             | Inst::Spawn { .. }
             | Inst::Join { .. }
+            | Inst::TaskEnter
+            | Inst::TaskSpawn { .. }
+            | Inst::TaskYield
+            | Inst::TaskLeave
             | Inst::UiNode { .. }
             | Inst::UiRetire { .. }
             | Inst::UiEmit { .. }
@@ -1301,6 +1316,43 @@ impl Module {
                                     "{}: mistyped spawn of {}",
                                     f.name, callee.name
                                 ));
+                            }
+                        }
+                        Inst::TaskEnter | Inst::TaskYield | Inst::TaskLeave => {
+                            if !self.host.as_ref().is_some_and(|h| h.scheduler) {
+                                return Err(format!(
+                                    "{}: task without a scheduler in the host table",
+                                    f.name
+                                ));
+                            }
+                        }
+                        Inst::TaskSpawn { func, args } => {
+                            let local = |l: Local| {
+                                f.locals
+                                    .get(l as usize)
+                                    .copied()
+                                    .ok_or_else(|| format!("{}: local {l} out of range", f.name))
+                            };
+                            if !self.host.as_ref().is_some_and(|h| h.scheduler) {
+                                return Err(format!(
+                                    "{}: task without a scheduler in the host table",
+                                    f.name
+                                ));
+                            }
+                            let callee = self.functions.get(*func as usize).ok_or_else(|| {
+                                format!("{}: task of an unknown function", f.name)
+                            })?;
+                            if args.len() != callee.params as usize || callee.ret != Ty::Unit {
+                                return Err(format!("{}: mistyped task {}", f.name, callee.name));
+                            }
+                            for (i, a) in args.iter().enumerate() {
+                                let t = local(*a)?;
+                                if t == Ty::Ptr || t != callee.locals[i] {
+                                    return Err(format!(
+                                        "{}: argument of the task {} cannot cross",
+                                        f.name, callee.name
+                                    ));
+                                }
                             }
                         }
                         Inst::Join { dst, handle } => {
