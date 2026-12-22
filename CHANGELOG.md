@@ -7,6 +7,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Known issues
+- `run --profile det --record` never terminates when one thread blocks in a
+  network call that another thread must satisfy (for example the
+  `http-loopback-server` conformance case): the blocking call keeps the
+  deterministic turn. Not fixed: it needs an owner decision
+  (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
+
 ### Fixed
 - `watch --backend jit` withdraws a published candidate (`HotEngine::withdraw`)
   when a source or path dependency changes before the runner adopts it,

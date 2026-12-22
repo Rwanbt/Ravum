@@ -1,0 +1,29 @@
+// Price an order with tiered discounts; used with the JIT watcher.
+use std::io;
+
+fn discount(quantity: i64) -> i64 {
+    if quantity >= 100 {
+        15
+    } else if quantity >= 10 {
+        5
+    } else {
+        0
+    }
+}
+
+fn total(unit_cents: i64, quantity: i64) -> i64 {
+    let gross = unit_cents * quantity;
+    gross - gross * discount(quantity) / 100
+}
+
+fn main() {
+    let sizes: [i64; 3] = [1, 10, 100];
+    let n: usize = 3;
+    for i in 0..n {
+        io::println(total(250, sizes[i]).to_string().as_str());
+    }
+}
+
+test fn tiers() {
+    assert_eq(total(100, 10), 950);
+}

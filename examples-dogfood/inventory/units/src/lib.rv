@@ -1,0 +1,2 @@
+// Money helpers shared by applications.
+pub mod money;
