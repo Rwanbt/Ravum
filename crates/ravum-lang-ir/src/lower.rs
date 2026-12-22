@@ -3656,12 +3656,18 @@ impl<'a> FnLower<'a> {
                 self.terminate(t);
                 Ok(self.unit())
             }
-            ExprKind::Call { args, .. } => self.call(e, args),
+            ExprKind::Call { args, .. } => {
+                let v = self.call(e, args)?;
+                self.after_call(e, v)
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,
                 args,
-            } => self.method_call(e, receiver, &method.name, args),
+            } => {
+                let v = self.method_call(e, receiver, &method.name, args)?;
+                self.after_call(e, v)
+            }
             ExprKind::Match { scrutinee, arms } => self.match_expr(e, scrutinee, arms),
             ExprKind::Str(t) => {
                 // A literal `&str`: a fresh heap string (IR v1.3).
@@ -3682,6 +3688,16 @@ impl<'a> FnLower<'a> {
                 self.read(p)
             }
         }
+    }
+
+    /// TYP-1.6: a call of type `!` never returns, so it coerces to any type:
+    /// nothing after it is emitted.
+    fn after_call(&mut self, e: &Expr, value: Local) -> R<Local> {
+        if !self.dead && self.type_of(e)? == Type::Never {
+            self.terminate(Term::Unreachable);
+            return Ok(self.unit());
+        }
+        Ok(value)
     }
 
     // ---- enums and `match` (IR v1.2) ------------------------------------
@@ -7912,7 +7928,8 @@ fn is_error(t: &Type) -> bool {
 
 /// The entry wrapper of a `main() -> Result<(), Error>` whose body is the
 /// function `body`: call it with a result slot; on `Err` print
-/// `error: <message>` and a newline on stderr, as the rustc path does.
+/// `error: <message>` and a newline on stderr, then exit with code 1, as the
+/// rustc path does.
 fn main_wrapper(layouts: &Layouts, ret: &Type, body: FuncId) -> R<Function> {
     let l = layouts.layout(ret)?;
     let (err_off, _) = layouts
@@ -7920,8 +7937,8 @@ fn main_wrapper(layouts: &Layouts, ret: &Type, body: FuncId) -> R<Function> {
         .first()
         .cloned()
         .ok_or_else(|| LowerError::MissingFact("`Err` payload".into()))?;
-    // Locals: 0 slot address, 1 tag, 2 const 1, 3 is_err, 4 message.
-    let locals = vec![Ty::Ptr, Ty::U32, Ty::U32, Ty::Bool, Ty::Obj];
+    // Locals: 0 slot address, 1 tag, 2 const 1, 3 is_err, 4 message, 5 code.
+    let locals = vec![Ty::Ptr, Ty::U32, Ty::U32, Ty::Bool, Ty::Obj, Ty::I32];
     let entry = Block {
         insts: vec![
             Inst::StackAddr { dst: 0, slot: 0 },
@@ -7977,8 +7994,15 @@ fn main_wrapper(layouts: &Layouts, ret: &Type, body: FuncId) -> R<Function> {
                 stream: Stream::Stderr,
                 arg: PrintArg::Text("\n".into()),
             },
+            Inst::Const {
+                dst: 5,
+                value: Const::Int {
+                    ty: Ty::I32,
+                    value: 1,
+                },
+            },
         ],
-        term: Term::Return(None),
+        term: Term::Exit(5),
     };
     let done = Block {
         insts: Vec::new(),

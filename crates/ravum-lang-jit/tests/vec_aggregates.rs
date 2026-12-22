@@ -2,7 +2,7 @@
 //! vector of its scalar leaves) agrees between the interpreter and the JIT.
 
 use ravum_lang_ir::compile_source;
-use ravum_lang_ir::interp::{run_with_output, DEFAULT_STEPS};
+use ravum_lang_ir::interp::{run_with_output, RunOutcome, DEFAULT_STEPS};
 use ravum_lang_jit::{compile, DEFAULT_FUEL};
 
 fn agree(source: &str) -> (String, String) {
@@ -324,14 +324,35 @@ fn references_to_scalars_agree_with_the_interpreter() {
 fn main_returning_err_reports_it_on_stderr_like_the_rustc_path() {
     let src = "use std::io;\nfn main() -> Result<(), Error> effects(io, alloc) {\n    io::println(\"before\");\n    return Err(Error::new(\"bad thing\"));\n}\n";
     let ir = compile_source(src).unwrap();
-    let (_, out) = run_with_output(&ir, "main", DEFAULT_STEPS);
-    let (_, nout) = compile(&ir).unwrap().run_with_output("main", DEFAULT_FUEL);
+    let (result, out) = run_with_output(&ir, "main", DEFAULT_STEPS);
+    let (native, nout) = compile(&ir).unwrap().run_with_output("main", DEFAULT_FUEL);
     assert_eq!(out, nout);
+    // An unhandled `Err` is a failed run, not a normal return (STD-12.6).
+    assert_eq!(result, RunOutcome::Exit(1));
+    assert_eq!(native, RunOutcome::Exit(1));
     assert_eq!(out.stdout, "before\n");
     assert_eq!(out.stderr, "error: bad thing\n");
     let ok = "use std::io;\nfn main() -> Result<(), Error> effects(io) {\n    io::println(\"fine\");\n    Ok(())\n}\n";
     let (_, out) = run_with_output(&compile_source(ok).unwrap(), "main", DEFAULT_STEPS);
     assert_eq!((out.stdout.as_str(), out.stderr.as_str()), ("fine\n", ""));
+}
+
+#[test]
+fn a_call_that_never_returns_coerces_to_any_type() {
+    for body in [
+        "let x: i32 = stop();",
+        "let x: i32 = if true { stop() } else { 1 };",
+        "let s: S = S { n: 1 };\n    let x: i32 = s.fail();",
+    ] {
+        let src = format!(
+            "fn stop() -> ! {{\n    panic(\"stop\")\n}}\nstruct S {{\n    n: i32,\n}}\nimpl S {{\n    fn fail(&self) -> ! {{\n        stop()\n    }}\n}}\nfn main() {{\n    {body}\n}}\n"
+        );
+        let ir = compile_source(&src).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        let (result, _) = run_with_output(&ir, "main", DEFAULT_STEPS);
+        let (native, _) = compile(&ir).unwrap().run_with_output("main", DEFAULT_FUEL);
+        assert_eq!(result, RunOutcome::Panic("stop".into()), "{body}");
+        assert_eq!(native, result, "{body}");
+    }
 }
 
 const ENUMS: &str = r#"use std::io;
