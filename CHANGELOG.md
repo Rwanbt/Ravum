@@ -34,6 +34,22 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   the single-threaded IR. `Future` and `std::thread::spawn` remain refused by
   name. Local census at `609cdc4`: 141/163 lowered; after this change:
   143/163 on the same corpus. T14 and T15 remain `PARTIAL`.
+### Performance
+- `ravum-lang-incr` package check: the incremental path is no longer slower
+  than a full re-check. Unchanged files reuse their previous fingerprint
+  instead of being fingerprinted again, and `Facts::merge_reused` tests node
+  membership by binary search over merged reused ranges instead of a linear
+  scan per node (quadratic). 36k lines: `check_package` p50 653 → 71 ms,
+  LSP `didChange` p95 753 → 167 ms; 5k: 75.6 → 46.2 ms. Equivalence oracles
+  unchanged and green. Report `docs/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
+
+### Added
+- P0-A language latency bench: `ravum-lang-lsp` example `edit_latency` and
+  `scripts/lang-edit-latency.sh` measure p50/p95 of a function-body edit via
+  the incremental session, a full re-check and the in-process LSP `didChange`
+  on generated 1k/5k/36k-line packages, with the D8 load criterion. Report
+  `docs/reports/P0A-LANG-TIMINGS-2026-12-20.md`: P0-A (< 50 ms p95) is met at
+  1k lines only; the incremental checker is slower than a full re-check.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
   call, so the publication, the interpreter and the JIT print the identical
@@ -177,6 +193,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - DIAG-1.9: a binding whose name starts with `_` is never reported unused.
 
 ### Fixed
+- Hot swap: code of one state schema can no longer run on the state of another
+  after a rollback or two queued migrations, and machine code still executing is
+  no longer freed when a rollback races the editor's collection.
+  `HotEngine::withdraw` takes back a version the runner has not adopted.
 - `let s: &[T] = &array;` is refused with `E-OWN-REF-ESCAPE`, as
   `spec/language/types.md` Q-TYP-2 and F-TYP-009 require, instead of
   `E-TYP-MISMATCH` (the array view exists only as an argument or receiver).
