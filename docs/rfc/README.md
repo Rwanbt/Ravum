@@ -46,6 +46,7 @@ Ce répertoire contient les **propositions d'ingénierie** qui ne sont ni des AD
 | [RFC-E11-HOT-RELOAD](RFC-E11-HOT-RELOAD.md) | E11 : modèle `init`/`step`, digest de schéma d'état, remplacement entre deux étapes, refus fail-closed | `PROPOSED` | 2026-11-19 | `ravum-patch-host` (ABI DSP) | 012, 020 |
 | [RFC-E11-DSP-BLOCK](RFC-E11-DSP-BLOCK.md) | E11 : réouverture du bloc DSP (A2 annulée par D-18-2), profil `rt`, digest commun au hot reload | `PROPOSED` | 2026-11-19 | `ravum-patch-host`, `examples/dsp-gain-iir` | — |
 | [RFC-IR-DET-SCHEDULER](RFC-IR-DET-SCHEDULER.md) | Threads et tâches dans l'IR/JIT, exécutés à tour de rôle par un ordonnanceur hôte aligné sur le profil `det` ; remplace D1b | `ACCEPTED` (2026-12-21, DEC-1221) | 2026-12-21 | aucun | 010 |
+| [RFC-IR-NATIVE-HOST](RFC-IR-NATIVE-HOST.md) | `extern "C"` dans l’IR/JIT comme opération hôte désactivée par défaut ; toucherait D1a | `PROPOSED` | 2026-12-22 | aucun | 010 |
 | [RFC-STD-UI](RFC-STD-UI.md) | Vue typée `std::ui`, handles générationnels et flux d’événements partagé publication/IR/JIT | `PROPOSED` (UI-D22–UI-D25) | 2026-11-29 | runtime et file d’événements ; prototype visuel à venir | — |
 
 ## Relation avec les autres documents
