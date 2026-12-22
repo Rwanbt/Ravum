@@ -80,7 +80,8 @@ jobs:
 
       # Serialized on purpose: the M1 tests build real native libraries and the
       # reference machine has little memory headroom. Parallelism here would
-      # measure the runner's RAM, not the code.
+      # measure the runner's RAM, not the code. This includes the fixed-seed
+      # random multi-module pruning smoke in ravum-lang-cli's integration tests.
       - name: Test workspace
         run: cargo test --workspace -- --test-threads=1
 

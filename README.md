@@ -256,6 +256,7 @@ subset, not a claim that arbitrary programs are safe or verified.
 - [Getting started with Core 1.0 DRAFT](docs/guide/GETTING-STARTED.md)
 - [Project invariants](docs/architecture/PROJECT_INVARIANTS.md)
 - [Core 1.0 gate matrix](docs/roadmap/CORE-1.0-GATE-MATRIX.md)
+- [Threat model: trusted base and known holes](docs/security/THREAT_MODEL.md)
 - [Production readiness and gap plan](docs/roadmap/PRODUCTION-READINESS.md)
 - [Latest qualification report](docs/reports/GOAL-WAVE-3-REPORT.md)
 - [RFC index](docs/rfc/README.md)
