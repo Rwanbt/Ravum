@@ -7,7 +7,10 @@
 //! where it goes — it can never slip past the table silently.
 
 use ravum_lang_ir::interp::{Host, HostVal, StdHost};
-use ravum_lang_ir::ir::{std_host_table, std_host_table_v1, HostTy};
+use ravum_lang_ir::ir::{
+    drop_op_name, std_host_table, std_host_table_v1, std_host_table_v2, std_host_table_v3, HostTy,
+    Opaque,
+};
 use ravum_lang_sema::builtins::BUILTIN_FNS;
 use ravum_lang_sema::facts::Effect;
 
@@ -22,18 +25,102 @@ const IR_CONSTRUCTS: &[(&str, &str)] = &[
 /// Module prefixes the IR refuses by design, with the decision behind it.
 const REFUSED: &[(&str, &str)] = &[
     ("std::thread::", "D1b: no thread in the IR"),
-    ("std::sync::", "D1b: no shared-memory concurrency in the IR"),
+    // `std::sync` channels of `i64` and blocking `std::net` are
+    // [`HANDLE_LOWERED`] (DEC-1220-1); what returns a `Future` is not.
+    ("std::net::accept_async", "opaque `Future`: lot c"),
+    ("std::net::connect_async", "opaque `Future`: lot c"),
+    ("std::net::read_line_async", "opaque `Future`: lot c"),
+    ("std::net::write_str_async", "opaque `Future`: lot c"),
+    ("std::net::read_exact_async", "opaque `Future`: lot c"),
     (
-        "std::net::",
-        "unbounded network waits, outside the table for now",
+        "std::http::read_request_async",
+        "outside the blocking request reader",
     ),
-    ("std::http::", "built on std::net"),
+    (
+        "std::http::respond_async",
+        "outside the blocking request reader",
+    ),
+    ("std::http::get_async", "opaque `Future`: lot c"),
+    ("std::http::post_async", "opaque `Future`: lot c"),
     (
         "std::task::",
         "async runtime (opaque `Future`), outside Core IR",
     ),
 ];
 
+/// IR v1.23 (DEC-1220-1): builtins lowered through **typed opaque handles**
+/// of the standard table, with the table operations each one uses. The
+/// operations a builtin needs in two steps (`recv`, `read_line`) are
+/// internal names, never source builtins.
+const HANDLE_LOWERED: &[(&str, &[&str])] = &[
+    ("std::sync::channel", &["std::sync::channel"]),
+    ("std::sync::sender", &["std::sync::sender"]),
+    ("std::sync::clone_sender", &["std::sync::clone_sender"]),
+    ("std::sync::receiver", &["std::sync::receiver"]),
+    ("std::sync::send", &["std::sync::send"]),
+    (
+        "std::sync::recv",
+        &["std::sync::recv_ready", "std::sync::recv_take"],
+    ),
+    ("std::http::read_request", &["std::http::read_request"]),
+    (
+        "std::http::header",
+        &["std::http::header_ready", "std::http::header_take"],
+    ),
+    ("std::http::respond", &["std::http::respond"]),
+    ("std::http::get", &["std::http::get"]),
+    ("std::http::post", &["std::http::post"]),
+    ("std::http::status", &["std::http::status"]),
+    ("std::http::response_body", &["std::http::response_body"]),
+    ("std::http::method", &["std::http::method"]),
+    ("std::http::path", &["std::http::path"]),
+    ("std::http::body", &["std::http::body"]),
+    ("std::net::listen", &["std::net::listen"]),
+    ("std::net::local_port", &["std::net::local_port"]),
+    ("std::net::accept", &["std::net::accept"]),
+    ("std::net::connect", &["std::net::connect"]),
+    (
+        "std::net::read_line",
+        &["std::net::read_line_ready", "std::net::read_line_take"],
+    ),
+    ("std::net::read_exact", &["std::net::read_exact"]),
+    ("std::net::write_str", &["std::net::write_str"]),
+];
+
+/// Whether the table operation `name` belongs to the handle family (used by
+/// a [`HANDLE_LOWERED`] builtin, or the drop of a handle kind).
+fn is_handle_op(name: &str) -> bool {
+    HANDLE_LOWERED.iter().any(|(_, ops)| ops.contains(&name))
+        || Opaque::ALL.iter().any(|k| drop_op_name(*k) == name)
+}
+
+/// Host kind of a checker parameter/result type of a handle builtin
+/// (channel elements are `i64` only: `T` is `i64`).
+fn handle_kind(ty: &str) -> Option<HostTy> {
+    let ty = ty
+        .strip_prefix("Result<")
+        .and_then(|t| t.strip_suffix(", Error>"))
+        .unwrap_or(ty);
+    let ty = ty
+        .strip_prefix("&mut ")
+        .or_else(|| ty.strip_prefix('&'))
+        .unwrap_or(ty);
+    Some(match ty {
+        "Channel<T>" => HostTy::Handle(Opaque::ChannelI64),
+        "Sender<T>" => HostTy::Handle(Opaque::SenderI64),
+        "Receiver<T>" => HostTy::Handle(Opaque::ReceiverI64),
+        "TcpListener" => HostTy::Handle(Opaque::TcpListener),
+        "HttpRequest" => HostTy::Handle(Opaque::HttpRequest),
+        "HttpResponse" => HostTy::Handle(Opaque::HttpResponse),
+        "TcpStream" => HostTy::Handle(Opaque::TcpStream),
+        "T" => HostTy::I64,
+        "str" | "String" => HostTy::Str,
+        "usize" | "u16" => HostTy::U64,
+        "bool" => HostTy::Bool,
+        "()" => HostTy::Unit,
+        _ => return None,
+    })
+}
 fn touches_system(effects: &[Effect]) -> bool {
     effects.iter().any(|e| {
         matches!(
@@ -80,13 +167,17 @@ fn every_system_builtin_is_a_host_op_an_ir_construct_or_refused_by_name() {
     let table = std_host_table();
     let mut unclassified = Vec::new();
     for sig in BUILTIN_FNS.iter().filter(|s| touches_system(s.effects)) {
-        let in_table = table.ops.iter().any(|op| op.name == sig.path);
+        let handled = HANDLE_LOWERED.iter().any(|(p, _)| *p == sig.path);
+        let in_table = !handled && table.ops.iter().any(|op| op.name == sig.path);
         let construct = IR_CONSTRUCTS.iter().any(|(p, _)| *p == sig.path);
         let refused = REFUSED.iter().any(|(p, _)| sig.path.starts_with(p));
-        match (in_table, construct, refused) {
-            (true, false, false) | (false, true, false) | (false, false, true) => {}
+        match (in_table, construct, refused, handled) {
+            (true, false, false, false)
+            | (false, true, false, false)
+            | (false, false, true, false)
+            | (false, false, false, true) => {}
             _ => unclassified.push(format!(
-                "{} (table {in_table}, construct {construct}, refused {refused})",
+                "{} (table {in_table}, construct {construct}, refused {refused}, handle {handled})",
                 sig.path
             )),
         }
@@ -101,6 +192,9 @@ fn every_system_builtin_is_a_host_op_an_ir_construct_or_refused_by_name() {
 #[test]
 fn every_host_op_matches_its_checker_signature() {
     for op in std_host_table().ops {
+        if is_handle_op(&op.name) {
+            continue; // checked by `every_handle_builtin_maps_onto_typed_handle_ops`
+        }
         let sig = BUILTIN_FNS
             .iter()
             .find(|s| s.path == op.name)
@@ -147,7 +241,7 @@ fn the_classification_lists_are_disjoint_and_name_existing_builtins() {
 #[test]
 fn d6_appends_one_operation_and_standard_hosts_dispatch_their_own_version() {
     let v1 = std_host_table_v1();
-    let v2 = std_host_table();
+    let v2 = std_host_table_v2();
     assert_eq!(v1.version, "ravum-std-host-1");
     assert_eq!(v2.version, "ravum-std-host-2");
     let sum = v1.ops.len();
@@ -178,4 +272,81 @@ fn d6_appends_one_operation_and_standard_hosts_dispatch_their_own_version() {
             Ok(HostVal::I128(expected))
         );
     }
+}
+
+#[test]
+fn every_handle_builtin_maps_onto_typed_handle_ops() {
+    let table = std_host_table();
+    let op = |name: &str| {
+        table
+            .ops
+            .iter()
+            .find(|o| o.name == name)
+            .unwrap_or_else(|| panic!("`{name}` is not in the table"))
+    };
+    for (path, ops) in HANDLE_LOWERED {
+        let sig = BUILTIN_FNS
+            .iter()
+            .find(|s| s.path == *path)
+            .unwrap_or_else(|| panic!("{path} is not a builtin"));
+        let params: Vec<Option<HostTy>> = sig.params.iter().map(|p| handle_kind(p)).collect();
+        let first = op(ops[0]);
+        // One step: same parameters and result kind as the checker's.
+        // Two steps: the first operation takes the same parameters.
+        assert_eq!(
+            params,
+            first.params.iter().copied().map(Some).collect::<Vec<_>>(),
+            "parameters of `{path}`"
+        );
+        if ops.len() == 1 {
+            assert_eq!(handle_kind(sig.ret), Some(first.ret), "result of `{path}`");
+        } else {
+            assert_eq!(first.ret, HostTy::Bool, "`{path}`: readiness first");
+            assert!(op(ops[1])
+                .params
+                .iter()
+                .all(|p| matches!(p, HostTy::Handle(_))));
+        }
+    }
+    // Every handle kind has its drop, and every operation of the table is
+    // either a classic one or a member of the handle family.
+    for k in Opaque::ALL {
+        let d = op(&drop_op_name(k));
+        assert_eq!(d.params, [HostTy::Handle(k)]);
+        assert_eq!(d.ret, HostTy::Unit);
+    }
+    for o in &table.ops {
+        let mentions_handle = o
+            .params
+            .iter()
+            .chain([&o.ret])
+            .any(|t| matches!(t, HostTy::Handle(_)));
+        assert!(
+            !mentions_handle || is_handle_op(&o.name),
+            "`{}` takes or returns a handle outside the handle family",
+            o.name
+        );
+    }
+}
+
+#[test]
+fn v3_appends_the_handle_operations_without_reindexing() {
+    let v2 = std_host_table_v2();
+    let v3 = std_host_table_v3();
+    assert_eq!(v3.version, "ravum-std-host-3");
+    assert_eq!(v3.ops[..v2.ops.len()], v2.ops);
+    assert!(v3.ops[v2.ops.len()..].iter().all(|o| is_handle_op(&o.name)));
+    let mut legacy = StdHost::legacy_v2(vec![]);
+    assert_eq!(legacy.table(), &v2);
+    // An index past v2 is not an operation of the v2 host.
+    assert!(legacy.call(v2.ops.len() as u32, vec![]).is_err());
+}
+
+#[test]
+fn http_preserves_the_v3_prefix() {
+    let v3 = std_host_table_v3();
+    let current = std_host_table();
+    assert_eq!(current.version, "ravum-std-host-4");
+    assert_eq!(&current.ops[..v3.ops.len()], v3.ops);
+    assert_eq!(StdHost::legacy_v3(vec![]).table(), &v3);
 }

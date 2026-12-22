@@ -84,6 +84,7 @@ pub fn run(
                 );
             }
             println!("manifest: {}", util::pretty_path(&artifacts.manifest));
+            println!("verdict: {}", util::pretty_path(&artifacts.verdict));
             println!("isolated: {}", util::pretty_path(&artifacts.build_dir));
             if request_timings {
                 print_timings(&analysis, &build_timings);

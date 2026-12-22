@@ -21,6 +21,7 @@ mod commands;
 mod json;
 mod pipeline;
 mod util;
+mod verdict;
 
 use std::process::ExitCode;
 

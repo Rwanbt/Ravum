@@ -7,12 +7,74 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Fixed
+- Loopback TCP reads in the development host distinguish pending bytes and
+  connection close from a single-threaded deadlock, including on delayed
+  delivery. A live local peer with no outstanding bytes still faults.
+
+### Added
+- IR 1.24 and standard host v4 support blocking HTTP request parsing,
+  request accessors and responses. The interpreter and JIT share the
+  publication parser and preserve the v3 operation indices. The blocking
+  `http::get`/`http::post` client is shared too; a request to a listener of
+  the same single-threaded run faults as a deadlock (147/163).
+- IR: match arms can own temporary host handles and move them into local
+  bindings. Scope exits release live owners in reverse declaration order.
+- IR slice support for `Vec::as_slice()` keeps the borrowed vector handle
+  shared across function calls; `slice::len`, `slice::is_empty` and indexing
+  use the existing checked heap operations in the interpreter and JIT. T14
+  census: 143/163 → 145/163.
+- Fixed arrays now pass to borrowed slice parameters without copying.
+  Specialization preserves array bounds through calls, including the offline
+  DSP example (146/163). T14/T15 stay `PARTIAL`.
+- IR v1.23 adds typed opaque host handles for `std::sync` channels and
+  blocking TCP, backed by generation-checked host slots that are not
+  reindexed. The interpreter and JIT reject absent hosts, real-time calls,
+  forged/released or wrong-kind handles, and waits that cannot complete in
+  the single-threaded IR. `Future` and `std::thread::spawn` remain refused by
+  name. Local census at `609cdc4`: 141/163 lowered; after this change:
+  143/163 on the same corpus. T14 and T15 remain `PARTIAL`.
+### Performance
+- `ravum-lang-incr` package check: the incremental path is no longer slower
+  than a full re-check. Unchanged files reuse their previous fingerprint
+  instead of being fingerprinted again, and `Facts::merge_reused` tests node
+  membership by binary search over merged reused ranges instead of a linear
+  scan per node (quadratic). 36k lines: `check_package` p50 653 → 71 ms,
+  LSP `didChange` p95 753 → 167 ms; 5k: 75.6 → 46.2 ms. Equivalence oracles
+  unchanged and green. Report `docs/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
+
 ### Added
 - A deterministic, bounded random `.rv` multi-module pruning oracle for the
   CLI: it blanks rejected source lines, then compares rustc, the IR interpreter
   and JIT, tracking engine refusals separately from crashes and divergences.
   Six fixed seeds run as a CI smoke; the 2,000-program campaign remains an
   explicit local measurement and does not claim exhaustive conformance.
+- T10 coverage tests pin the loader's public crate/native kind names and the
+  code generator's directional, closed FFI type classification, including
+  rejected return/parameter combinations and non-ABI-safe types.
+- Agent skill `skills/ravum/`: `SKILL.md` documents the source → diagnostic →
+  correction loop for Core 1.0, and `references/errors.md` is a generated
+  **Vu / Cause / Écrire** table (18 rows) built by `tools/gen_error_table.py`
+  from the canonical registry `spec/language/diagnostics.md` §3 and the curated
+  fixes `references/error_fixes.json`. Every row carries a `seen.rv` that must
+  emit its code and a `write.rv` that must pass `check` with zero diagnostics,
+  compiled by `crates/ravum-lang-cli/tests/skill_error_examples.rs`. Freshness
+  is enforced in CI: `tools/tests/test_error_table.py` (gate-contracts job)
+  fails when the committed table drifts from the registry, and
+  `python tools/gen_error_table.py --check` does the same locally.
+- `ravum-lang build` publishes a **build verdict** `<artifact>.verdict.json`
+  (`schema_version` 1) next to the manifest, written atomically: build
+  identity, toolchain, backend, effect profile, `extern` functions as
+  *unverified assumptions*, `unsafe` sites, and `requires`/`ensures`/
+  `invariant` contracts as `runtime-checked`. Deterministic (no timestamp,
+  relative paths); the status is never `proved`. See
+  `docs/guide/BUILD-VERDICT.md`.
+- P0-A language latency bench: `ravum-lang-lsp` example `edit_latency` and
+  `scripts/lang-edit-latency.sh` measure p50/p95 of a function-body edit via
+  the incremental session, a full re-check and the in-process LSP `didChange`
+  on generated 1k/5k/36k-line packages, with the D8 load criterion. Report
+  `docs/reports/P0A-LANG-TIMINGS-2026-12-20.md`: P0-A (< 50 ms p95) is met at
+  1k lines only; the incremental checker is slower than a full re-check.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
   call, so the publication, the interpreter and the JIT print the identical
@@ -156,6 +218,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - DIAG-1.9: a binding whose name starts with `_` is never reported unused.
 
 ### Fixed
+- Hot swap: code of one state schema can no longer run on the state of another
+  after a rollback or two queued migrations, and machine code still executing is
+  no longer freed when a rollback races the editor's collection.
+  `HotEngine::withdraw` takes back a version the runner has not adopted.
 - `let s: &[T] = &array;` is refused with `E-OWN-REF-ESCAPE`, as
   `spec/language/types.md` Q-TYP-2 and F-TYP-009 require, instead of
   `E-TYP-MISMATCH` (the array view exists only as an argument or receiver).

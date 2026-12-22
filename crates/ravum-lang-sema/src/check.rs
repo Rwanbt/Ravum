@@ -195,6 +195,21 @@ pub fn check_reusing(
     (r, out)
 }
 
+/// [`check_reusing`] taking the program by value (no copy of the AST,
+/// P0-A). The program comes back exactly when the result has no
+/// `CheckedProgram` to hold it.
+pub fn check_reusing_owned(
+    program: Program,
+    sources: &SourceMap,
+    options: &CheckOptions,
+    reuse: std::collections::BTreeMap<ravum_lang_syntax::ast::NodeId, crate::facts::ReusedBody>,
+) -> (CheckResult, DriverFacts, Option<Program>) {
+    let mut out = DriverFacts::default();
+    let (mut r, _, back) = check_core_raw(program, sources, options, None, reuse, &mut out);
+    r.diags.rewrite_text(name_invariants);
+    (r, out, back)
+}
+
 fn check_core(
     program: &Program,
     sources: &SourceMap,
@@ -203,7 +218,7 @@ fn check_core(
     reuse: std::collections::BTreeMap<ravum_lang_syntax::ast::NodeId, crate::facts::ReusedBody>,
     driver: &mut DriverFacts,
 ) -> (CheckResult, PhaseTimings) {
-    let (mut r, t) = check_core_raw(program, sources, options, rt_entry, reuse, driver);
+    let (mut r, t, _) = check_core_raw(program.clone(), sources, options, rt_entry, reuse, driver);
     // RFC-INVARIANTS-1: a diagnostic of a synthetic invariant method names
     // the clause, never the generated method.
     r.diags.rewrite_text(name_invariants);
@@ -234,13 +249,13 @@ fn name_invariants(m: &str) -> String {
 }
 
 fn check_core_raw(
-    program: &Program,
+    program: Program,
     sources: &SourceMap,
     options: &CheckOptions,
     rt_entry: Option<ravum_lang_syntax::ast::NodeId>,
     reuse: std::collections::BTreeMap<ravum_lang_syntax::ast::NodeId, crate::facts::ReusedBody>,
     driver: &mut DriverFacts,
-) -> (CheckResult, PhaseTimings) {
+) -> (CheckResult, PhaseTimings, Option<Program>) {
     let mut timings = PhaseTimings::default();
     let mut diags = DiagnosticBag::new();
     if !edition_supported(&options.edition) {
@@ -254,10 +269,9 @@ fn check_core_raw(
             ),
         ));
         diags.sort();
-        return (CheckResult::failed(diags), timings);
+        return (CheckResult::failed(diags), timings, Some(program));
     }
 
-    let program = program.clone();
     let mut world = World::build(&program);
     let mut facts = Facts {
         reuse_bodies: reuse,
@@ -278,7 +292,7 @@ fn check_core_raw(
         // An error outside any function (a type, an import...): every
         // function may depend on it; stop as before.
         diags.sort();
-        return (CheckResult::failed(diags), timings);
+        return (CheckResult::failed(diags), timings, Some(program));
     }
     let resolve_had_errors = diags.has_errors();
 
@@ -299,7 +313,7 @@ fn check_core_raw(
             Ok(t) => t,
             Err(_) => {
                 diags.sort();
-                return (CheckResult::failed(diags), timings);
+                return (CheckResult::failed(diags), timings, Some(program));
             }
         }
     } else {
@@ -317,12 +331,13 @@ fn check_core_raw(
     let faulty = faulty_functions(&program, &diags);
     if diags.has_errors() && faulty.is_none() {
         diags.sort();
-        return (CheckResult::failed(diags), timings);
+        return (CheckResult::failed(diags), timings, Some(program));
     }
     if diags.has_errors() {
         let faulty = faulty.unwrap_or_default();
         drop(world);
         let started = Instant::now();
+        let back = program.clone();
         let later = later_phases_on_valid_functions(program, facts, sources, options, rt_entry);
         timings.effects = started.elapsed();
         if let Some((later, df)) = later {
@@ -330,7 +345,7 @@ fn check_core_raw(
             *driver = df;
         }
         diags.sort();
-        return (CheckResult::failed(diags), timings);
+        return (CheckResult::failed(diags), timings, Some(back));
     }
 
     // Le monde emprunte le programme : il doit disparaître avant le déplacement
@@ -376,7 +391,7 @@ fn check_core_raw(
 
     diags.sort();
     if diags.has_errors() {
-        (CheckResult::failed(diags), timings)
+        (CheckResult::failed(diags), timings, Some(checked.program))
     } else {
         (
             CheckResult {
@@ -384,6 +399,7 @@ fn check_core_raw(
                 diags,
             },
             timings,
+            None,
         )
     }
 }

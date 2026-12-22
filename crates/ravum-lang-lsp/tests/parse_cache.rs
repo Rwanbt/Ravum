@@ -194,7 +194,7 @@ fn stale_diagnostics_are_never_reused_for_the_new_buffer() {
 
 fn item_ids_by_file(analysis: &Analysis) -> BTreeMap<u32, Vec<NodeId>> {
     let mut out: BTreeMap<u32, Vec<NodeId>> = BTreeMap::new();
-    for (id, span) in &analysis.index.items {
+    for (id, span) in &analysis.index().items {
         out.entry(span.file).or_default().push(*id);
     }
     for ids in out.values_mut() {
