@@ -8,7 +8,8 @@
 
 use ravum_lang_ir::interp::{Host, HostVal, StdHost};
 use ravum_lang_ir::ir::{
-    drop_op_name, std_host_table, std_host_table_v1, std_host_table_v2, HostTy, Opaque,
+    drop_op_name, std_host_table, std_host_table_v1, std_host_table_v2, std_host_table_v3, HostTy,
+    Opaque,
 };
 use ravum_lang_sema::builtins::BUILTIN_FNS;
 use ravum_lang_sema::facts::Effect;
@@ -31,7 +32,16 @@ const REFUSED: &[(&str, &str)] = &[
     ("std::net::read_line_async", "opaque `Future`: lot c"),
     ("std::net::write_str_async", "opaque `Future`: lot c"),
     ("std::net::read_exact_async", "opaque `Future`: lot c"),
-    ("std::http::", "built on std::net"),
+    (
+        "std::http::read_request_async",
+        "outside the blocking request reader",
+    ),
+    (
+        "std::http::respond_async",
+        "outside the blocking request reader",
+    ),
+    ("std::http::get_async", "opaque `Future`: lot c"),
+    ("std::http::post_async", "opaque `Future`: lot c"),
     (
         "std::task::",
         "async runtime (opaque `Future`), outside Core IR",
@@ -52,6 +62,19 @@ const HANDLE_LOWERED: &[(&str, &[&str])] = &[
         "std::sync::recv",
         &["std::sync::recv_ready", "std::sync::recv_take"],
     ),
+    ("std::http::read_request", &["std::http::read_request"]),
+    (
+        "std::http::header",
+        &["std::http::header_ready", "std::http::header_take"],
+    ),
+    ("std::http::respond", &["std::http::respond"]),
+    ("std::http::get", &["std::http::get"]),
+    ("std::http::post", &["std::http::post"]),
+    ("std::http::status", &["std::http::status"]),
+    ("std::http::response_body", &["std::http::response_body"]),
+    ("std::http::method", &["std::http::method"]),
+    ("std::http::path", &["std::http::path"]),
+    ("std::http::body", &["std::http::body"]),
     ("std::net::listen", &["std::net::listen"]),
     ("std::net::local_port", &["std::net::local_port"]),
     ("std::net::accept", &["std::net::accept"]),
@@ -87,6 +110,8 @@ fn handle_kind(ty: &str) -> Option<HostTy> {
         "Sender<T>" => HostTy::Handle(Opaque::SenderI64),
         "Receiver<T>" => HostTy::Handle(Opaque::ReceiverI64),
         "TcpListener" => HostTy::Handle(Opaque::TcpListener),
+        "HttpRequest" => HostTy::Handle(Opaque::HttpRequest),
+        "HttpResponse" => HostTy::Handle(Opaque::HttpResponse),
         "TcpStream" => HostTy::Handle(Opaque::TcpStream),
         "T" => HostTy::I64,
         "str" | "String" => HostTy::Str,
@@ -307,7 +332,7 @@ fn every_handle_builtin_maps_onto_typed_handle_ops() {
 #[test]
 fn v3_appends_the_handle_operations_without_reindexing() {
     let v2 = std_host_table_v2();
-    let v3 = std_host_table();
+    let v3 = std_host_table_v3();
     assert_eq!(v3.version, "ravum-std-host-3");
     assert_eq!(v3.ops[..v2.ops.len()], v2.ops);
     assert!(v3.ops[v2.ops.len()..].iter().all(|o| is_handle_op(&o.name)));
@@ -315,4 +340,13 @@ fn v3_appends_the_handle_operations_without_reindexing() {
     assert_eq!(legacy.table(), &v2);
     // An index past v2 is not an operation of the v2 host.
     assert!(legacy.call(v2.ops.len() as u32, vec![]).is_err());
+}
+
+#[test]
+fn http_preserves_the_v3_prefix() {
+    let v3 = std_host_table_v3();
+    let current = std_host_table();
+    assert_eq!(current.version, "ravum-std-host-4");
+    assert_eq!(&current.ops[..v3.ops.len()], v3.ops);
+    assert_eq!(StdHost::legacy_v3(vec![]).table(), &v3);
 }

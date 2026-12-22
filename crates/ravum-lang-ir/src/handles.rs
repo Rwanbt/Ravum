@@ -21,6 +21,61 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
+// Compile the same parser as the standalone publication runtime.
+mod http {
+    use std::io::BufRead;
+    // Client sockets stay private to one request; the host table never sees them.
+    pub(super) struct TcpStream(std::cell::RefCell<std::io::BufReader<std::net::TcpStream>>);
+    fn rv_reader(s: &TcpStream) -> std::cell::RefMut<'_, std::io::BufReader<std::net::TcpStream>> {
+        s.0.borrow_mut()
+    }
+    fn rv_net_write_str_real(s: &mut TcpStream, text: &str) -> Result<(), Error> {
+        use std::io::Write;
+        let mut r = rv_reader(s);
+        let socket = r.get_mut();
+        socket
+            .write_all(text.as_bytes())
+            .and_then(|_| socket.flush())
+            .map_err(|e| rv_net_error("cannot write to the connection", e))
+    }
+    pub(super) fn send(
+        url: &str,
+        method: &str,
+        mime: &str,
+        body: &str,
+        connect: impl FnOnce(&str) -> Result<std::net::TcpStream, String>,
+    ) -> Result<HttpResponse, String> {
+        rv_http_send(url, method, mime, body, |a| {
+            connect(a)
+                .map(|s| TcpStream(std::cell::RefCell::new(std::io::BufReader::new(s))))
+                .map_err(Error)
+        })
+        .map_err(|e| e.0)
+    }
+    struct Error(String);
+    impl Error {
+        fn new(s: &str) -> Self {
+            Self(s.into())
+        }
+    }
+    fn rv_net_error(label: &str, e: std::io::Error) -> Error {
+        Error(super::net_error(label, e))
+    }
+    include!("../../ravum-lang-codegen/src/http_request.rs");
+    pub(super) fn response(status: u16, content_type: &str, body: &str) -> Result<String, String> {
+        rv_http_response_text(status, content_type, body).map_err(|e| e.0)
+    }
+    pub(super) fn parse(reader: &mut impl BufRead) -> Result<HttpRequest, String> {
+        rv_http_parse_request(reader).map_err(|e| e.0)
+    }
+}
+
+/// Value of a response accessor.
+pub enum HostValue {
+    Status(u64),
+    Text(String),
+}
+
 /// A failure that ends the run (not an `Err` the program sees).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fault(pub String);
@@ -56,6 +111,8 @@ struct Traffic {
 }
 
 enum Object {
+    Request(http::HttpRequest, Option<String>),
+    Response(http::HttpResponse),
     Channel(usize),
     Sender(usize),
     Receiver(usize),
@@ -75,6 +132,8 @@ impl Object {
             Object::Sender(_) => Opaque::SenderI64,
             Object::Receiver(_) => Opaque::ReceiverI64,
             Object::Listener(_) => Opaque::TcpListener,
+            Object::Request(..) => Opaque::HttpRequest,
+            Object::Response(_) => Opaque::HttpResponse,
             Object::Stream { .. } => Opaque::TcpStream,
         }
     }
@@ -142,7 +201,12 @@ impl Handles {
         let index = (word & 0xFFFF_FFFF) as usize;
         let generation = ((word >> 32) as u32) & GENERATION_MASK;
         match self.slots.get(index) {
-            Some(s) if s.generation == generation && s.object.is_some() => Ok(index),
+            Some(s)
+                if s.generation == generation
+                    && s.object.as_ref().is_some_and(|o| o.kind() == kind) =>
+            {
+                Ok(index)
+            }
             _ => Err(Fault(format!("use of a released `{}` handle", kind.name()))),
         }
     }
@@ -182,7 +246,10 @@ impl Handles {
                 self.channels[c].receiver = false;
                 self.channels[c].queue.clear();
             }
-            Object::Listener(_) | Object::Stream { .. } => {}
+            Object::Request(..)
+            | Object::Response(_)
+            | Object::Listener(_)
+            | Object::Stream { .. } => {}
         }
         Ok(())
     }
@@ -354,7 +421,7 @@ impl Handles {
         }
     }
 
-    fn guard_wait(&mut self, index: usize, operation: &str) -> Result<Result<(), String>, Fault> {
+    fn guard_wait(&mut self, index: usize, operation: &str) -> Result<std::io::Result<()>, Fault> {
         let Some(Object::Stream {
             reader, traffic, ..
         }) = &mut self.slots[index].object
@@ -367,13 +434,13 @@ impl Handles {
         let socket = reader.get_ref();
         let (peer, consumed) = (traffic.peer, traffic.consumed);
         if let Err(e) = socket.set_nonblocking(true) {
-            return Ok(Err(net_error("cannot read from the connection", e)));
+            return Ok(Err(e));
         }
         let available = reader.fill_buf().map(|b| b.len());
         // Restore blocking mode before any outcome, including a fault: the
         // host stays alive after a fault and no socket must stay non-blocking.
         if let Err(e) = reader.get_ref().set_nonblocking(false) {
-            return Ok(Err(net_error("cannot read from the connection", e)));
+            return Ok(Err(e));
         }
         match available {
             Ok(_) => {}
@@ -387,9 +454,104 @@ impl Handles {
                     )));
                 }
             }
-            Err(e) => return Ok(Err(net_error("cannot read from the connection", e))),
+            Err(e) => return Ok(Err(e)),
         }
         Ok(Ok(()))
+    }
+
+    pub fn respond(
+        &mut self,
+        stream: u64,
+        status: u64,
+        content_type: &str,
+        body: &str,
+    ) -> Answer<()> {
+        self.index(Opaque::TcpStream, stream)?;
+        let status = u16::try_from(status).map_err(|_| Fault("HTTP status outside u16".into()))?;
+        match http::response(status, content_type, body) {
+            Ok(text) => self.write_str(stream, &text),
+            Err(message) => Ok(Err(message)),
+        }
+    }
+
+    pub fn read_request(&mut self, stream: u64) -> Answer<u64> {
+        let index = self.index(Opaque::TcpStream, stream)?;
+        let mut input = RequestReader {
+            host: self,
+            index,
+            fault: None,
+        };
+        let request = http::parse(&mut input);
+        if let Some(fault) = input.fault {
+            return Err(fault);
+        }
+        match request {
+            Ok(req) => self.insert(Object::Request(req, None)).map(Ok),
+            Err(message) => Ok(Err(message)),
+        }
+    }
+
+    pub fn header_ready(&mut self, word: u64, name: &str) -> Result<bool, Fault> {
+        let Object::Request(req, pending) = self.get(Opaque::HttpRequest, word)? else {
+            unreachable!("kind checked")
+        };
+        *pending = http::rv_http_header(req, name);
+        Ok(pending.is_some())
+    }
+
+    pub fn http_send(&mut self, url: &str, method: &str, mime: &str, body: &str) -> Answer<u64> {
+        let mut fault = None;
+        let sent = http::send(url, method, mime, body, |addr| {
+            let stream = std::net::TcpStream::connect(addr)
+                .map_err(|e| net_error(&format!("cannot connect to `{addr}`"), e))?;
+            // A queued connection to our own listener has no server running.
+            let peer = stream.peer_addr().ok();
+            if self.slots.iter().any(|slot| {
+                matches!(&slot.object,
+                Some(Object::Listener(l)) if l.local_addr().ok() == peer)
+            }) {
+                fault = Some(Fault(format!(
+                    "deadlock: `http::{}` would wait forever: the server \
+                    listener belongs to this program and nothing else runs in it",
+                    method.to_ascii_lowercase()
+                )));
+                return Err(String::new());
+            }
+            Ok(stream)
+        });
+        if let Some(f) = fault {
+            return Err(f);
+        }
+        match sent {
+            Ok(r) => self.insert(Object::Response(r)).map(Ok),
+            Err(m) => Ok(Err(m)),
+        }
+    }
+
+    pub fn response_field(&mut self, word: u64, field: &str) -> Result<HostValue, Fault> {
+        let Object::Response(r) = self.get(Opaque::HttpResponse, word)? else {
+            unreachable!("kind checked")
+        };
+        match field {
+            "std::http::status" => Ok(HostValue::Status(u64::from(http::rv_http_status(r)))),
+            "std::http::response_body" => Ok(HostValue::Text(http::rv_http_response_body(r))),
+            _ => Err(Fault(format!("unknown response field {field}"))),
+        }
+    }
+
+    pub fn request_field(&mut self, word: u64, field: &str) -> Result<String, Fault> {
+        let Object::Request(req, pending) = self.get(Opaque::HttpRequest, word)? else {
+            unreachable!("kind checked")
+        };
+        match field {
+            "std::http::header_take" => pending
+                .take()
+                .ok_or_else(|| Fault("header not ready".into())),
+            "std::http::method" => Ok(http::rv_http_method(req)),
+            "std::http::path" => Ok(http::rv_http_path(req)),
+            "std::http::body" => Ok(http::rv_http_body(req)),
+            _ => Err(Fault(format!("unknown request field {field}"))),
+        }
     }
 
     /// Read one line into the host (`false`: end of stream).
@@ -398,7 +560,7 @@ impl Handles {
         let mut bytes = Vec::new();
         loop {
             if let Err(e) = self.guard_wait(i, "net::read_line")? {
-                return Ok(Err(e));
+                return Ok(Err(net_error("cannot read from the connection", e)));
             }
             let Some(Object::Stream {
                 reader, traffic, ..
@@ -463,7 +625,7 @@ impl Handles {
         let mut bytes = Vec::with_capacity(count.min(1 << 20));
         while bytes.len() < count {
             if let Err(e) = self.guard_wait(i, "net::read_exact")? {
-                return Ok(Err(e));
+                return Ok(Err(net_error("cannot read from the connection", e)));
             }
             let Some(Object::Stream {
                 reader, traffic, ..
@@ -527,9 +689,94 @@ impl Handles {
     }
 }
 
+// Every refill goes through the TCP deadlock check. Count only bytes
+// consumed by the parser, leaving pipelined input in the socket buffer.
+struct RequestReader<'a> {
+    host: &'a mut Handles,
+    index: usize,
+    fault: Option<Fault>,
+}
+impl std::io::Read for RequestReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let n = self.fill_buf()?.read(out)?;
+        self.consume(n);
+        Ok(n)
+    }
+}
+impl BufRead for RequestReader<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        match self.host.guard_wait(self.index, "http::read_request") {
+            Err(f) => {
+                self.fault = Some(f);
+                return Err(std::io::Error::other("host fault"));
+            }
+            Ok(Err(e)) => return Err(e),
+            Ok(Ok(())) => {}
+        }
+        let Some(Object::Stream { reader, .. }) = &mut self.host.slots[self.index].object else {
+            unreachable!("kind checked")
+        };
+        reader.fill_buf()
+    }
+    fn consume(&mut self, n: usize) {
+        let Some(Object::Stream {
+            reader, traffic, ..
+        }) = &mut self.host.slots[self.index].object
+        else {
+            unreachable!("kind checked")
+        };
+        reader.consume(n);
+        traffic.consumed += n as u128;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_slots_check_live_kind_and_generation() {
+        let mut h = Handles::default();
+        let listener = h.listen("127.0.0.1:0").unwrap().unwrap();
+        let forged = (listener & 0x00ff_ffff_ffff_ffff) | (Opaque::HttpRequest.tag() << 56);
+        assert!(h.request_field(forged, "std::http::body").is_err());
+        let port = h.local_port(listener).unwrap();
+        let client = h.connect(&format!("127.0.0.1:{port}")).unwrap().unwrap();
+        let server = h.accept(listener).unwrap().unwrap();
+        h.write_str(client, "GET / HTTP/1.1\r\n\r\n")
+            .unwrap()
+            .unwrap();
+        let req = h.read_request(server).unwrap().unwrap();
+        h.release(Opaque::HttpRequest, req).unwrap();
+        assert!(h.header_ready(req, "Host").is_err());
+    }
+
+    #[test]
+    fn request_limits_reject_input_before_waiting_for_a_body() {
+        for (input, message) in [
+            ("x".repeat(8193), "line too long or truncated"),
+            (
+                format!("GET / HTTP/1.1\n{}", "X: y\n".repeat(101)),
+                "too many headers",
+            ),
+            (
+                "POST / HTTP/1.1\nContent-Length: 16777217\n\n".into(),
+                "body too large",
+            ),
+            (
+                "POST / HTTP/1.1\nTransfer-Encoding: chunked\n\n".into(),
+                "Transfer-Encoding is not supported",
+            ),
+        ] {
+            assert_eq!(
+                http::parse(&mut input.as_bytes()).err(),
+                Some(format!("http: {message}"))
+            );
+        }
+    }
 
     #[test]
     fn loopback_wait_accounts_for_in_flight_bytes_and_fin() {

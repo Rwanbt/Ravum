@@ -163,6 +163,8 @@ fn opaque_kind(t: &Type) -> Option<R<Opaque>> {
     };
     Some(match *def {
         d if d == b::PRELUDE_TCP_LISTENER_DEF => Ok(Opaque::TcpListener),
+        d if d == b::PRELUDE_HTTP_REQUEST_DEF => Ok(Opaque::HttpRequest),
+        d if d == b::PRELUDE_HTTP_RESPONSE_DEF => Ok(Opaque::HttpResponse),
         d if d == b::PRELUDE_TCP_STREAM_DEF => Ok(Opaque::TcpStream),
         d if d == b::PRELUDE_CHANNEL_DEF => channel(Opaque::ChannelI64),
         d if d == b::PRELUDE_SENDER_DEF => channel(Opaque::SenderI64),
@@ -1291,7 +1293,14 @@ impl<'a> FnLower<'a> {
                 let (ok, v, m) = self.host_op(path, vec![a])?;
                 self.host_result(e, path, ok, v, m)
             }
-            "std::net::accept" => {
+            "std::http::method" | "std::http::path" | "std::http::body" => {
+                arity(1)?;
+                let h = self.handle_arg(&args[0])?;
+                let (ok, v, m) = self.host_op(path, vec![h])?;
+                self.stop_unless(path, ok, m);
+                v.ok_or_else(missing)
+            }
+            "std::net::accept" | "std::http::read_request" => {
                 arity(1)?;
                 let h = self.handle_arg(&args[0])?;
                 let (ok, v, m) = self.host_op(path, vec![h])?;
@@ -1312,10 +1321,16 @@ impl<'a> FnLower<'a> {
                 });
                 Ok(port)
             }
-            "std::net::read_line" => {
-                arity(1)?;
+            "std::net::read_line" | "std::http::header" => {
+                let header = path == "std::http::header";
+                arity(if header { 2 } else { 1 })?;
                 let h = self.handle_arg(&args[0])?;
-                let (ok, present, m) = self.host_op("std::net::read_line_ready", vec![h])?;
+                let (ok, present, m) = if header {
+                    let name = self.text_handle(&args[1])?;
+                    self.host_op("std::http::header_ready", vec![h, name])?
+                } else {
+                    self.host_op("std::net::read_line_ready", vec![h])?
+                };
                 let present = present.ok_or_else(missing)?;
                 let line = self.new_local(Ty::Obj);
                 self.emit(Inst::HeapText {
@@ -1329,7 +1344,14 @@ impl<'a> FnLower<'a> {
                     else_to: join,
                 });
                 self.switch_to(take);
-                let (tok, got, tm) = self.host_op("std::net::read_line_take", vec![h])?;
+                let (tok, got, tm) = self.host_op(
+                    if header {
+                        "std::http::header_take"
+                    } else {
+                        "std::net::read_line_take"
+                    },
+                    vec![h],
+                )?;
                 self.stop_unless(path, tok, tm);
                 let got = got.ok_or_else(missing)?;
                 self.emit(Inst::Copy {
@@ -1339,6 +1361,10 @@ impl<'a> FnLower<'a> {
                 self.set_term(Term::Jump(join));
                 self.switch_to(join);
                 let t = self.type_of(e)?;
+                if header {
+                    self.stop_unless(path, ok, m);
+                    return self.option_of(&t, present, line);
+                }
                 let (_, opt_t) = self
                     .layouts
                     .variant_fields(&t, 0)?
@@ -1363,6 +1389,49 @@ impl<'a> FnLower<'a> {
                     to: Ty::U64,
                 });
                 let (ok, v, m) = self.host_op(path, vec![h, count])?;
+                self.host_result(e, path, ok, v, m)
+            }
+            "std::http::get" | "std::http::post" => {
+                arity(if path == "std::http::get" { 1 } else { 3 })?;
+                let mut vals = Vec::new();
+                for a in args {
+                    vals.push(self.text_handle(a)?);
+                }
+                let (ok, v, m) = self.host_op(path, vals)?;
+                self.host_result(e, path, ok, v, m)
+            }
+            "std::http::status" | "std::http::response_body" => {
+                arity(1)?;
+                let h = self.handle_arg(&args[0])?;
+                let (ok, v, m) = self.host_op(path, vec![h])?;
+                self.stop_unless(path, ok, m);
+                let v = v.ok_or_else(missing)?;
+                if path == "std::http::response_body" {
+                    return Ok(v);
+                }
+                let status = self.new_local(Ty::U16);
+                self.emit(Inst::Cast {
+                    dst: status,
+                    src: v,
+                    from: Ty::U64,
+                    to: Ty::U16,
+                });
+                Ok(status)
+            }
+            "std::http::respond" => {
+                arity(4)?;
+                let h = self.handle_arg(&args[0])?;
+                let status = self.expr(&args[1])?;
+                let wide = self.new_local(Ty::U64);
+                self.emit(Inst::Cast {
+                    dst: wide,
+                    src: status,
+                    from: Ty::U16,
+                    to: Ty::U64,
+                });
+                let mime = self.text_handle(&args[2])?;
+                let body = self.text_handle(&args[3])?;
+                let (ok, v, m) = self.host_op(path, vec![h, wide, mime, body])?;
                 self.host_result(e, path, ok, v, m)
             }
             "std::net::write_str" => {
@@ -6615,7 +6684,9 @@ impl<'a> FnLower<'a> {
             }
             // IR v1.23 (DEC-1220-1): channels and TCP through host handles.
             Some(CallTarget::BuiltinFn { path })
-                if path.starts_with("std::sync::") || path.starts_with("std::net::") =>
+                if path.starts_with("std::sync::")
+                    || path.starts_with("std::net::")
+                    || path.starts_with("std::http::") =>
             {
                 let path = path.clone();
                 self.handle_host_call(e, &path, args)

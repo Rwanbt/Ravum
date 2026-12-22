@@ -13,6 +13,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   delivery. A live local peer with no outstanding bytes still faults.
 
 ### Added
+- IR 1.24 and standard host v4 support blocking HTTP request parsing,
+  request accessors and responses. The interpreter and JIT share the
+  publication parser and preserve the v3 operation indices. The blocking
+  `http::get`/`http::post` client is shared too; a request to a listener of
+  the same single-threaded run faults as a deadlock (147/163).
 - IR: match arms can own temporary host handles and move them into local
   bindings. Scope exits release live owners in reverse declaration order.
 - IR slice support for `Vec::as_slice()` keeps the borrowed vector handle

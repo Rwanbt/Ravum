@@ -1,7 +1,7 @@
 //! IR v1.23 (DEC-1220-1, decision of 2026-12-20): the opaque runtime types
 //! `Channel`/`Sender`/`Receiver` (of `i64`), `TcpListener` and `TcpStream`
 //! cross the IR as **typed handles** managed by the standard host table
-//! (`ravum-std-host-3`). Three engines — `ravum-lang run` (rustc), the
+//! (`ravum-std-host-4`). Three engines — `ravum-lang run` (rustc), the
 //! interpreter and the JIT with `StdHost` — print the same bytes, including
 //! the drops Rust makes when an owner returns (a `Sender` moved into a
 //! function, a connection accepted in a helper).
@@ -13,6 +13,7 @@ use ravum_lang_ir::interp::{run_with_host, run_with_output, RunOutcome, StdHost,
 
 const SOURCE: &str = r#"use std::io;
 use std::net;
+use std::http;
 use std::sync;
 
 fn produce(out: Sender<i64>, base: i64) -> () effects(thread) {
@@ -123,6 +124,33 @@ fn main() -> Result<(), Error> effects(io, net, thread, alloc) {
     net::write_str(&mut other, "abcdé")?;
     let got: String = net::read_exact(&mut server, 6)?;
     io::println(got.as_str());
+    net::write_str(&mut other, "POST /echo HTTP/1.1\r\nX-Test: ok\r\nContent-Length: 3\r\n\r\nhé")?;
+    let request: HttpRequest = http::read_request(&mut server)?;
+    io::println(http::method(&request).as_str());
+    io::println(http::path(&request).as_str());
+    io::println(http::body(&request).as_str());
+    match http::header(&request, "x-test") {
+        Some(text) => io::println(text.as_str()),
+        None => io::println("missing"),
+    }
+    match http::header(&request, "absent") {
+        Some(text) => io::println(text.as_str()),
+        None => io::println("absent"),
+    }
+    let mut invalid_client: TcpStream = net::connect(addr.as_str())?;
+    let mut invalid_server: TcpStream = net::accept(&listener)?;
+    net::write_str(&mut invalid_client, "BAD\r\n")?;
+    match http::read_request(&mut invalid_server) {
+        Ok(bad) => drop(bad),
+        Err(e) => io::println(e.message.as_str()),
+    }
+    let invalid: Result<(), Error> = http::respond(&mut server, 200, "bad\nheader", "");
+    io::println(if invalid.is_err() { "invalid" } else { "sent" });
+    http::respond(&mut server, 201, "text/plain", "hé")?;
+    match net::read_line(&mut other)? {
+        Some(line) => io::println(line.as_str()),
+        None => io::println("missing"),
+    }
     drop(listener);
     let refused: Result<TcpStream, Error> = net::connect(addr.as_str());
     io::println(if refused.is_ok() { "connect: ok" } else { "connect: err" });
@@ -133,7 +161,7 @@ fn main() -> Result<(), Error> effects(io, net, thread, alloc) {
 "#;
 
 const EXPECTED: &str = "closed on break\n96\n6\nsent\nclosed\nline: hello\nline: wörld\neof\n\
-cannot read from the connection: failed to fill whole buffer\nabcdé\nconnect: err\nbad address: err\n";
+cannot read from the connection: failed to fill whole buffer\nabcdé\nPOST\n/echo\nhé\nok\nabsent\nhttp: malformed request line\ninvalid\nHTTP/1.1 201 Created\nconnect: err\nbad address: err\n";
 
 fn package(tag: &str, source: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("rv-handles-{tag}-{}", std::process::id()));
@@ -168,7 +196,7 @@ fn channels_and_tcp_print_the_same_bytes_on_three_engines() {
     let ir = compile_source(SOURCE).unwrap();
     assert_eq!(
         ir.host.as_ref().map(|t| t.version.as_str()),
-        Some("ravum-std-host-3")
+        Some("ravum-std-host-4")
     );
     let mut host = StdHost::new(vec!["handles".into()]);
     let (r, output) = run_with_host(&ir, "main", DEFAULT_STEPS, &mut host);
@@ -330,4 +358,74 @@ fn handles_in_positions_the_ir_cannot_drop_are_refused_by_name() {
         "fn main() -> () effects(thread, alloc) {\n    let c: Channel<bool> = sync::channel();\n    drop(c);\n}",
     );
     assert!(e.contains("only `i64` channel elements"), "{e}");
+}
+
+#[test]
+fn incomplete_local_http_body_is_a_fault() {
+    let source = r#"use std::net;
+use std::http;
+fn main() -> Result<(), Error> effects(net, alloc) {
+    let listener: TcpListener = net::listen("127.0.0.1:0")?;
+    let mut addr: String = String::from("127.0.0.1:");
+    addr.push_str(net::local_port(&listener).to_string().as_str());
+    let mut client: TcpStream = net::connect(addr.as_str())?;
+    let mut server: TcpStream = net::accept(&listener)?;
+    net::write_str(&mut client, "POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\nx")?;
+    let request: HttpRequest = http::read_request(&mut server)?;
+    drop(request);
+    Ok(())
+}
+"#;
+    for (r, _) in both(source) {
+        assert!(
+            r.starts_with("fault: host operation `std::http::read_request`: deadlock:"),
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn http_client_errors_match_and_self_requests_fault() {
+    let errors = r#"use std::http;
+use std::io;
+use std::net;
+fn main() -> Result<(), Error> effects(io, net, alloc) {
+    let listener: TcpListener = net::listen("127.0.0.1:0")?;
+    let mut url: String = String::from("http://127.0.0.1:");
+    url.push_str(net::local_port(&listener).to_string().as_str());
+    url.push_str("/");
+    drop(listener);
+    let refused: Result<HttpResponse, Error> = http::get(url.as_str());
+    io::println(if refused.is_err() { "refused is Err" } else { "?" });
+    match http::post("https://127.0.0.1/", "text/plain", "x") {
+        Ok(r) => drop(r),
+        Err(e) => io::println(e.message.as_str()),
+    }
+    Ok(())
+}
+"#;
+    for (r, out) in both(errors) {
+        assert!(r.starts_with("value"), "{r}");
+        assert_eq!(
+            out,
+            "refused is Err\nhttp: https is not supported (no TLS in Core 1.0)\n"
+        );
+    }
+    let own = r#"use std::http;
+use std::net;
+fn main() -> Result<(), Error> effects(net, alloc) {
+    let listener: TcpListener = net::listen("127.0.0.1:0")?;
+    let mut url: String = String::from("http://127.0.0.1:");
+    url.push_str(net::local_port(&listener).to_string().as_str());
+    let reply: HttpResponse = http::get(url.as_str())?;
+    drop(reply);
+    Ok(())
+}
+"#;
+    for (r, _) in both(own) {
+        assert!(
+            r.starts_with("fault: host operation `std::http::get`: deadlock:"),
+            "{r}"
+        );
+    }
 }

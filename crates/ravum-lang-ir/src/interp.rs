@@ -1388,6 +1388,14 @@ impl StdHost {
         }
     }
 
+    /// Run a module linked against the TCP-only handle table.
+    pub fn legacy_v3(args: Vec<String>) -> Self {
+        Self {
+            table: std_host_table_v3(),
+            ..Self::new(args)
+        }
+    }
+
     /// Supply the D6 standard table to a module lowered against v2.
     pub fn legacy_v2(args: Vec<String>) -> Self {
         Self {
@@ -1436,6 +1444,7 @@ impl StdHost {
         let name = self.table.ops.get(op as usize)?.name.clone();
         if !name.starts_with("std::sync::")
             && !name.starts_with("std::net::")
+            && !name.starts_with("std::http::")
             && !name.starts_with("std::drop::")
         {
             return None;
@@ -1481,6 +1490,35 @@ impl StdHost {
             }
             ("std::net::write_str", [Handle(Opaque::TcpStream, s), Str(t)]) => {
                 h.write_str(*s, t).map(|r| r.map(|()| HostVal::Unit))
+            }
+            (
+                "std::http::respond",
+                [Handle(Opaque::TcpStream, s), U64(status), Str(mime), Str(body)],
+            ) => h
+                .respond(*s, *status, mime, body)
+                .map(|r| r.map(|()| HostVal::Unit)),
+            ("std::http::get", [Str(url)]) => h
+                .http_send(url, "GET", "text/plain", "")
+                .map(|r| r.map(k(Opaque::HttpResponse))),
+            ("std::http::post", [Str(url), Str(mime), Str(body)]) => h
+                .http_send(url, "POST", mime, body)
+                .map(|r| r.map(k(Opaque::HttpResponse))),
+            (field, [Handle(Opaque::HttpResponse, r)]) if field.starts_with("std::http::") => {
+                h.response_field(*r, field).map(|v| {
+                    Ok(match v {
+                        crate::handles::HostValue::Status(n) => U64(n),
+                        crate::handles::HostValue::Text(t) => Str(t),
+                    })
+                })
+            }
+            ("std::http::read_request", [Handle(Opaque::TcpStream, s)]) => {
+                h.read_request(*s).map(|r| r.map(k(Opaque::HttpRequest)))
+            }
+            ("std::http::header_ready", [Handle(Opaque::HttpRequest, r), Str(name)]) => {
+                h.header_ready(*r, name).map(Bool).map(Ok)
+            }
+            (field, [Handle(Opaque::HttpRequest, r)]) if field.starts_with("std::http::") => {
+                h.request_field(*r, field).map(Str).map(Ok)
             }
             (drop, [Handle(kind, w)]) if drop == crate::ir::drop_op_name(*kind) => {
                 h.release(*kind, *w).map(|()| HostVal::Unit).map(Ok)
