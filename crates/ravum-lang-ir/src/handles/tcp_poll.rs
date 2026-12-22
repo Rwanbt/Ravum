@@ -16,6 +16,14 @@ pub struct IoCall {
     response: Option<Receiver<Result<http::HttpResponse, String>>>,
 }
 
+impl IoCall {
+    /// Bytes this call has moved so far: a `Pending` that moved some is not
+    /// a wait.
+    pub fn moved(&self) -> usize {
+        self.partial.len() + self.written
+    }
+}
+
 type Reply = Result<HostVal, String>;
 
 impl Handles {

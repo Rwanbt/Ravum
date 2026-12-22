@@ -208,10 +208,14 @@ fn what_the_first_half_does_not_cover_is_refused_by_name() {
         "{head}fn main() -> () effects(async) {{\n    task::block_on(w());\n}}\n"
     ))
     .unwrap();
-    let e = ravum_lang_jit::hot::HotEngine::start(&ir, "main")
-        .err()
-        .expect("tasks under hot swap");
-    assert!(e.to_string().contains("IRS-6"), "{e}");
+    // Tasks run under hot swap: every fiber ends with the entry call (IRS-6).
+    let (engine, mut rt) = ravum_lang_jit::hot::HotEngine::start(&ir, "main").unwrap();
+    let r = rt.run_nullary(engine.messages());
+    assert!(
+        matches!(r, ravum_lang_ir::interp::RunOutcome::Value(_)),
+        "{}",
+        r.render()
+    );
 }
 
 #[test]

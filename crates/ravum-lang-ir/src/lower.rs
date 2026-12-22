@@ -144,9 +144,30 @@ fn map_kv(t: &Type) -> Option<(Type, Type)> {
     }
 }
 
-/// IR v1.23 (DEC-1220-1): the handle kind of an opaque runtime type the
-/// standard host manages; `None` for any other type. A channel of another
-/// element type is refused by name (only `i64` crosses the host table).
+/// Element types a channel can carry: one 64-bit word that owns nothing the
+/// sender could still use. A `String` is a handle of the run heap, which all
+/// fibers share and which is only freed when the run ends.
+fn channel_element(t: &Type) -> bool {
+    matches!(
+        t,
+        Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Char
+            | Type::String
+    ) || ravum_lang_sema::builtins::is_handle_type(t)
+}
+
 /// IR v1.26: what consumes the future of an `async fn` call.
 #[derive(Clone, Copy, PartialEq)]
 enum FutureUse {
@@ -157,19 +178,21 @@ enum FutureUse {
     Spawn,
 }
 
+/// IR v1.23 (DEC-1220-1): the handle kind of an opaque runtime type the
+/// standard host manages; `None` for any other type. A channel of an element
+/// type outside [`channel_element`] is refused by name. The handle kind does
+/// not record the element type: the lowering converts on both sides.
 fn opaque_kind(t: &Type) -> Option<R<Opaque>> {
     use ravum_lang_sema::builtins as b;
     let Type::Nominal { def, args, .. } = t else {
         return None;
     };
-    let channel = |k: Opaque| {
-        if args.as_slice() == [Type::I64] {
-            Ok(k)
-        } else {
-            unsupported(format!(
-                "opaque runtime type `{t}` (only `i64` channel elements cross the host table)"
-            ))
-        }
+    let channel = |k: Opaque| match args.as_slice() {
+        [elem] if channel_element(elem) => Ok(k),
+        _ => unsupported(format!(
+            "opaque runtime type `{t}` (a channel carries a scalar of at most 64 bits, \
+             a `String` or an arena `Handle`)"
+        )),
     };
     Some(match *def {
         // IR v1.25: a result crosses fibers as one word. An aggregate lives
@@ -193,8 +216,8 @@ fn opaque_kind(t: &Type) -> Option<R<Opaque>> {
 }
 
 /// IR v1.23: where an owned value holds a host handle. Only these shapes
-/// are lowered; a handle anywhere else (a struct field, a tuple, a `Vec`,
-/// an `Err` payload) is refused, so every handle has one owner the
+/// are lowered; a handle anywhere else (a struct field, a `Vec`, an `Err`
+/// payload, a nested tuple) is refused, so every handle has one owner the
 /// lowering can drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HandleShape {
@@ -204,6 +227,17 @@ enum HandleShape {
     InOption(Opaque),
     /// `Result<H, E>`: the handle is the `Ok` (variant 0) payload.
     InResultOk(Opaque),
+    /// A tuple whose elements are channel ends or hold no handle.
+    Tuple,
+}
+
+fn channel_end(t: &Type) -> bool {
+    matches!(
+        opaque_kind(t),
+        Some(Ok(Opaque::ChannelI64
+            | Opaque::SenderI64
+            | Opaque::ReceiverI64))
+    )
 }
 
 pub fn map_ty(t: &Type) -> R<Ty> {
@@ -713,13 +747,20 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     let mut done = 0;
     loop {
         let next = table.borrow().queue.get(done).cloned();
-        let Some((item_id, instance)) = next else {
+        let Some(next) = next else {
             break;
         };
         done += 1;
         if done > MAX_INSTANCES {
             return unsupported(format!("more than {MAX_INSTANCES} generic instances"));
         }
+        let (item_id, instance) = match next {
+            Queued::Instance(item_id, instance) => (item_id, instance),
+            Queued::Ready(function) => {
+                functions.push(*function);
+                continue;
+            }
+        };
         let (item, f) = by_id[&item_id];
         functions.push(FnLower::new(checked, &layouts, &table, item, f, instance)?.run(f)?);
     }
@@ -803,18 +844,7 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     }
     let calls_host = tasks || threads || any(&|i| matches!(i, Inst::HostOpCall { .. }));
     if threads {
-        // A blocking socket would keep the turn while it waits: a program
-        // whose server and client are two of its own threads would hang.
-        let table = crate::ir::std_host_table();
-        let blocking = |i: &Inst| match i {
-            Inst::HostOpCall { op, .. } => table.ops.get(*op as usize).is_some_and(|o| {
-                o.name.starts_with("std::net::") || o.name.starts_with("std::http::")
-            }),
-            _ => false,
-        };
-        if any(&blocking) {
-            return unsupported("threads with blocking `std::net`/`std::http` (IRS-7)");
-        }
+        wait_without_the_turn(&mut functions);
     }
     let mut m = Module {
         version: IR_VERSION.to_string(),
@@ -842,6 +872,28 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     }
     m.validate().map_err(LowerError::MissingFact)?;
     Ok(m)
+}
+
+/// IRS-7: a socket call that blocked would keep the turn, and a program whose
+/// server and client are two of its own threads would hang. In a module with
+/// threads every such call is the pollable form, which the engines retry
+/// while the other threads run.
+fn wait_without_the_turn(functions: &mut [Function]) {
+    let table = crate::ir::std_host_table();
+    for block in functions.iter_mut().flat_map(|f| f.blocks.iter_mut()) {
+        for inst in &mut block.insts {
+            let Inst::HostOpCall { op, .. } = inst else {
+                continue;
+            };
+            let Some(sig) = table.ops.get(*op as usize) else {
+                continue;
+            };
+            let pollable = format!("{}_async", sig.name);
+            if let Some(i) = table.ops.iter().position(|o| o.name == pollable) {
+                *op = i as u32;
+            }
+        }
+    }
 }
 
 /// A function the IR does not cover, kept only so that ids stay dense: it
@@ -914,12 +966,18 @@ struct FnTable {
     plain: BTreeMap<NodeId, FuncId>,
     generic: std::collections::BTreeSet<NodeId>,
     instances: BTreeMap<(NodeId, String), FuncId>,
-    queue: Vec<(NodeId, Instance)>,
+    queue: Vec<Queued>,
     next: FuncId,
     /// RFC-INVARIANTS-1: struct → its synthetic invariant methods (in
     /// clause order), and method item → the struct of its `impl`.
     invariants: BTreeMap<NodeId, Vec<NodeId>>,
     method_owner: BTreeMap<NodeId, NodeId>,
+}
+
+#[derive(Clone)]
+enum Queued {
+    Instance(NodeId, Instance),
+    Ready(Box<Function>),
 }
 
 // TYP-13.1: specialize borrowed slice parameters by backing array.
@@ -950,7 +1008,15 @@ impl FnTable {
         let id = self.next;
         self.next += 1;
         self.instances.insert(key, id);
-        self.queue.push((item, instance));
+        self.queue.push(Queued::Instance(item, instance));
+        id
+    }
+
+    /// A synthesized function, at its place in the id order.
+    fn ready(&mut self, make: impl FnOnce(FuncId) -> Function) -> FuncId {
+        let id = self.next;
+        self.next += 1;
+        self.queue.push(Queued::Ready(Box::new(make(id))));
         id
     }
 }
@@ -1108,6 +1174,14 @@ impl<'a> FnLower<'a> {
                     return Ok(HandleShape::InResultOk(k?));
                 }
             }
+            Type::Tuple(items) if items.iter().any(channel_end) => {
+                for item in items.iter().filter(|i| !channel_end(i)) {
+                    if inside(self, item)? {
+                        return unsupported(format!("opaque runtime handle inside `{t}`"));
+                    }
+                }
+                return Ok(HandleShape::Tuple);
+            }
             _ => {}
         }
         if inside(self, t)? {
@@ -1176,6 +1250,12 @@ impl<'a> FnLower<'a> {
     /// A path to a handle owner, evaluated by value, moves it: its drop flag
     /// is cleared (the new owner drops it).
     fn note_move(&mut self, a: &Expr) -> R<()> {
+        // The tuple would still drop an element moved out of it.
+        if matches!(a.kind, ExprKind::TupleIndex { .. } | ExprKind::Field { .. })
+            && self.handle_shape(&self.type_of(a)?)? != HandleShape::None
+        {
+            return unsupported("a host handle moved out of a tuple or field");
+        }
         let ExprKind::Path(p) = &a.kind else {
             return Ok(());
         };
@@ -1264,6 +1344,22 @@ impl<'a> FnLower<'a> {
             }
             HandleShape::InOption(k) => (k, 1),
             HandleShape::InResultOk(k) => (k, 0),
+            // Declaration order, as Rust drops a tuple.
+            HandleShape::Tuple => {
+                for (off, ft) in self.layouts.fields(t)? {
+                    let Some(k) = opaque_kind(&ft) else { continue };
+                    let k = k?;
+                    let h = self.new_local(Ty::Handle(k));
+                    self.emit(Inst::Load {
+                        dst: h,
+                        ty: Ty::Handle(k),
+                        addr: v,
+                        offset: off,
+                    });
+                    self.host_drop(k, h)?;
+                }
+                return Ok(());
+            }
         };
         let tag = self.new_local(Ty::U32);
         self.emit(Inst::Load {
@@ -1363,7 +1459,126 @@ impl<'a> FnLower<'a> {
         }
     }
 
-    /// IR v1.23 (DEC-1220-1): `std::sync` channels of `i64` and blocking
+    /// The same word read as another one-word type (channel elements cross
+    /// the host table as `i64`).
+    fn retype(&mut self, v: Local, from: Ty, to: Ty) -> Local {
+        if from == to {
+            return v;
+        }
+        self.stack.push(StackSlot { size: 8, align: 8 });
+        let slot = (self.stack.len() - 1) as u32;
+        let addr = self.new_local(Ty::Ptr);
+        self.emit(Inst::StackAddr { dst: addr, slot });
+        let zero = self.u64_const(0);
+        self.emit(Inst::Store {
+            ty: Ty::U64,
+            addr,
+            offset: 0,
+            src: zero,
+        });
+        self.emit(Inst::Store {
+            ty: from,
+            addr,
+            offset: 0,
+            src: v,
+        });
+        let dst = self.new_local(to);
+        self.emit(Inst::Load {
+            dst,
+            ty: to,
+            addr,
+            offset: 0,
+        });
+        dst
+    }
+
+    /// Whether a tuple argument can cross to another thread: it holds a
+    /// channel end, and each element is one value that owns no frame memory.
+    fn crossing_tuple(&self, t: &Type) -> R<bool> {
+        if self.handle_shape(t)? != HandleShape::Tuple {
+            return Ok(false);
+        }
+        let Type::Tuple(items) = t else {
+            return Ok(false);
+        };
+        for item in items {
+            if Layouts::is_agg(item) || matches!(map_ty(item)?, Ty::Ptr | Ty::Unit) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// A frame is private to its fiber, so a tuple crosses as its elements:
+    /// a shim rebuilds it in the new fiber's frame and calls `func`, which
+    /// owns it. Returns the shim and the elements read from `addr`.
+    fn tuple_shim(
+        &mut self,
+        func: FuncId,
+        addr: Local,
+        t: &Type,
+        ret: Ty,
+    ) -> R<(FuncId, Vec<Local>)> {
+        let layout = self.layouts.layout(t)?;
+        let mut leaves = Vec::new();
+        let mut locals = Vec::new();
+        let mut stores = Vec::new();
+        for (offset, ft) in self.layouts.fields(t)? {
+            let ty = map_ty(&ft)?;
+            let leaf = self.new_local(ty);
+            self.emit(Inst::Load {
+                dst: leaf,
+                ty,
+                addr,
+                offset,
+            });
+            stores.push((ty, offset, locals.len() as Local));
+            locals.push(ty);
+            leaves.push(leaf);
+        }
+        let params = locals.len() as u32;
+        let tuple = params as Local;
+        locals.push(Ty::Ptr);
+        let mut insts = vec![Inst::StackAddr {
+            dst: tuple,
+            slot: 0,
+        }];
+        insts.extend(stores.into_iter().map(|(ty, offset, src)| Inst::Store {
+            ty,
+            addr: tuple,
+            offset,
+            src,
+        }));
+        let result = (ret != Ty::Unit).then(|| {
+            locals.push(ret);
+            tuple + 1
+        });
+        insts.push(Inst::Call {
+            dst: result,
+            func,
+            args: vec![tuple],
+        });
+        let id = self.ids.borrow_mut().ready(|id| Function {
+            name: format!("spawn$tuple{id}"),
+            params,
+            ret,
+            locals,
+            blocks: vec![Block {
+                insts,
+                term: Term::Return(result),
+            }],
+            stack: vec![StackSlot {
+                size: layout.size.max(1),
+                align: layout.align.max(1),
+            }],
+            state_param: None,
+            state_result: false,
+            migrate_param: false,
+        });
+        Ok((id, leaves))
+    }
+
+    /// IR v1.23 (DEC-1220-1): `std::sync` channels and blocking
     /// `std::net` TCP through the standard table's handle operations.
     fn handle_host_call(&mut self, e: &Expr, path: &str, args: &[Expr]) -> R<Local> {
         let arity = |n: usize| {
@@ -1383,17 +1598,25 @@ impl<'a> FnLower<'a> {
                         LowerError::MissingFact("target of `thread::spawn`".into())
                     })?;
                 let t = self.type_of(&args[1])?;
-                if Layouts::is_agg(&t) {
+                let tuple = Layouts::is_agg(&t);
+                if tuple && !self.crossing_tuple(&t)? {
                     return unsupported(format!("`thread::spawn` of an aggregate argument `{t}`"));
                 }
-                let func = self.func_for_call(e, item, &[t])?;
+                let mut func = self.func_for_call(e, item, std::slice::from_ref(&t))?;
                 let arg = self.moved_value(&args[1])?;
+                let args = if tuple {
+                    let Type::Nominal { args: result, .. } = self.type_of(e)? else {
+                        return Err(LowerError::MissingFact("type of a `JoinHandle`".into()));
+                    };
+                    let ret = map_ty(&result[0])?;
+                    let (shim, leaves) = self.tuple_shim(func, arg, &t, ret)?;
+                    func = shim;
+                    leaves
+                } else {
+                    vec![arg]
+                };
                 let dst = self.new_local(Ty::Handle(Opaque::JoinHandle));
-                self.emit(Inst::Spawn {
-                    dst,
-                    func,
-                    args: vec![arg],
-                });
+                self.emit(Inst::Spawn { dst, func, args });
                 Ok(dst)
             }
             "std::thread::join" => {
@@ -1422,10 +1645,12 @@ impl<'a> FnLower<'a> {
             "std::sync::send" => {
                 arity(2)?;
                 let h = self.handle_arg(&args[0])?;
-                if self.ty_of(&args[1])? != Ty::I64 {
-                    return unsupported("`sync::send` of a non-`i64` value");
+                let t = self.type_of(&args[1])?;
+                if !channel_element(&t) {
+                    return unsupported(format!("`sync::send` of a `{t}`"));
                 }
-                let x = self.expr(&args[1])?;
+                let x = self.moved_value(&args[1])?;
+                let x = self.retype(x, map_ty(&t)?, Ty::I64);
                 let (ok, v, m) = self.host_op(path, vec![h, x])?;
                 self.stop_unless(path, ok, m);
                 v.ok_or_else(missing)
@@ -1436,7 +1661,11 @@ impl<'a> FnLower<'a> {
                 let (ok, present, m) = self.host_op("std::sync::recv_ready", vec![h])?;
                 self.stop_unless(path, ok, m);
                 let present = present.ok_or_else(missing)?;
-                let value = self.int_const(Ty::I64, 0)?;
+                let t = self.type_of(e)?;
+                let Type::Option(elem) = &t else {
+                    return Err(missing());
+                };
+                let word = self.int_const(Ty::I64, 0)?;
                 let (take, join) = (self.new_block(), self.new_block());
                 self.set_term(Term::Branch {
                     cond: present,
@@ -1448,12 +1677,12 @@ impl<'a> FnLower<'a> {
                 self.stop_unless(path, ok, m);
                 let got = got.ok_or_else(missing)?;
                 self.emit(Inst::Copy {
-                    dst: value,
+                    dst: word,
                     src: got,
                 });
                 self.set_term(Term::Jump(join));
                 self.switch_to(join);
-                let t = self.type_of(e)?;
+                let value = self.retype(word, Ty::I64, map_ty(elem)?);
                 self.option_of(&t, present, value)
             }
             "std::net::listen" | "std::net::connect_async" | "std::net::connect" => {
@@ -3092,7 +3321,10 @@ impl<'a> FnLower<'a> {
             ExprKind::Block(b) => self.block(b),
             ExprKind::Unary { op, expr } => match op {
                 ast::UnOp::Ref | ast::UnOp::RefMut => match self.place(expr)? {
-                    Place::Mem { addr, off, ty } if map_ty(&ty)? == Ty::Obj => {
+                    // A host handle held in a tuple is borrowed as its word too.
+                    Place::Mem { addr, off, ty }
+                        if matches!(map_ty(&ty)?, Ty::Obj | Ty::Handle(_)) =>
+                    {
                         self.read(Place::Mem { addr, off, ty })
                     }
                     Place::Mem { addr, off, .. } => Ok(self.offset(addr, off)),
@@ -3189,6 +3421,11 @@ impl<'a> FnLower<'a> {
                         }
                     }
                 }
+                // The old owner would not be dropped and the source would
+                // stay an owner.
+                if self.handle_shape(&self.type_of(value)?)? != HandleShape::None {
+                    return unsupported("assignment of a host handle");
+                }
                 // Evaluate the value first (into a private copy for an
                 // aggregate), then write it into the place.
                 let v = self.expr(value)?;
@@ -3242,8 +3479,13 @@ impl<'a> FnLower<'a> {
                 let t = self.type_of(e)?;
                 let dst = self.alloc(&t)?;
                 let fields = self.layouts.fields(&t)?;
+                let owning = self.handle_shape(&t)? == HandleShape::Tuple;
                 for (item, (off, fty)) in items.iter().zip(fields) {
-                    let v = self.expr(item)?;
+                    let v = if owning {
+                        self.moved_value(item)?
+                    } else {
+                        self.expr(item)?
+                    };
                     self.store_value(dst, off, v, &fty)?;
                 }
                 Ok(dst)
@@ -3565,8 +3807,17 @@ impl<'a> FnLower<'a> {
         let wb_before = self.loop_wb.len();
         // A temporary has no previous owner. Named scrutinees can remain
         // live after a non-moving pattern and need separate move analysis.
-        let temporary = if self.handle_shape(&st)? != HandleShape::None {
-            if !matches!(scrutinee.kind, ExprKind::Call { .. } | ExprKind::Await(_))
+        let shape = self.handle_shape(&st)?;
+        // A tuple of channel ends must give every end a binding: the
+        // bindings own them, and the matched tuple no longer does.
+        if shape == HandleShape::Tuple {
+            self.moves_every_end(arms, &st)?;
+        }
+        let temporary = if shape != HandleShape::None {
+            let named_tuple =
+                shape == HandleShape::Tuple && matches!(scrutinee.kind, ExprKind::Path(_));
+            if !(named_tuple
+                || matches!(scrutinee.kind, ExprKind::Call { .. } | ExprKind::Await(_)))
                 || self.handle_shape(&t)? != HandleShape::None
             {
                 return unsupported(
@@ -3634,6 +3885,25 @@ impl<'a> FnLower<'a> {
             self.loop_wb.truncate(wb_before);
         }
         Ok(result)
+    }
+
+    /// The single arm of a `match` on a tuple of channel ends binds them all.
+    fn moves_every_end(&self, arms: &[ast::MatchArm], t: &Type) -> R<()> {
+        let bound = match (arms, t) {
+            ([arm], Type::Tuple(types)) => match &arm.pat.kind {
+                PatKind::Tuple(items) => items
+                    .iter()
+                    .zip(types)
+                    .all(|(p, t)| !channel_end(t) || matches!(p.kind, PatKind::Binding { .. })),
+                _ => false,
+            },
+            _ => false,
+        };
+        if bound {
+            Ok(())
+        } else {
+            unsupported("a `match` that does not bind every channel end of the tuple")
+        }
     }
 
     /// OWN-6.8 / P1: `match` on `&T` / `&mut T`. The reference is the

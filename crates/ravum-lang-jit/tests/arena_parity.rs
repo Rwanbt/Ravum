@@ -3,7 +3,7 @@
 //! expects (computed by path B, rustc) and agree with each other.
 
 use ravum_lang_ir::compile_source;
-use ravum_lang_ir::interp::{run_with_output, DEFAULT_STEPS};
+use ravum_lang_ir::interp::{run_with_host_seeded, StdHost, DEFAULT_STEPS};
 use ravum_lang_jit::{compile, DEFAULT_FUEL};
 
 fn field(json: &str, key: &str) -> Option<String> {
@@ -37,17 +37,14 @@ fn arena_programs_agree_on_path_c() {
         }
         let json = std::fs::read_to_string(dir.join("case.json")).unwrap();
         let src = std::fs::read_to_string(dir.join("src/main.rv")).unwrap();
-        let ir = match compile_source(&src) {
-            Ok(ir) => ir,
-            // Threads are outside the IR (every `std::thread` program is
-            // refused today); this case stays on path B.
-            Err(_) if name == "arena-handle-in-message" => continue,
-            Err(e) => panic!("{name}: {e:?}"),
-        };
-        let (i, io) = run_with_output(&ir, "main", 100 * DEFAULT_STEPS);
-        let (n, no) = compile(&ir)
-            .expect("JIT")
-            .run_with_output("main", DEFAULT_FUEL);
+        let ir = compile_source(&src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        // The case that sends a handle to a thread needs the standard host.
+        let host = || StdHost::new(vec![name.clone()]);
+        let (i, io) = run_with_host_seeded(&ir, "main", 100 * DEFAULT_STEPS, &mut host(), 0);
+        let (n, no) =
+            compile(&ir)
+                .expect("JIT")
+                .run_with_host_seeded("main", DEFAULT_FUEL, &mut host(), 0);
         assert_eq!(n.render(), i.render(), "{name}");
         assert_eq!(no, io, "{name}");
         match field(&json, "mode").as_deref() {

@@ -254,3 +254,135 @@ fn dependency_edit_before_publication_rebuilds_from_the_new_snapshot() {
     assert_eq!(observe(&mut session), (2, "value i64 3".into()));
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// H2: the sources move after the candidate is in the runner's mailbox, so
+/// the freshness guard of `update_if` has already passed. Without
+/// `withdraw`, the next safepoint would adopt it.
+#[test]
+fn a_dependency_broken_after_publication_withdraws_the_candidate() {
+    let dir = std::env::temp_dir().join(format!("watch-withdraw-{}", std::process::id()));
+    let app = dir.join("app");
+    let util = dir.join("util");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(util.join("src")).unwrap();
+    let manifest = |name| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n")
+    };
+    fs::write(
+        app.join("ravum.toml"),
+        manifest("app") + "\n[dependencies]\nutil = { path = \"../util\" }\n",
+    )
+    .unwrap();
+    fs::write(util.join("ravum.toml"), manifest("util")).unwrap();
+    fs::write(
+        app.join("src/main.rv"),
+        "fn main() {}\nfn check() -> i64 { util::value() }\n",
+    )
+    .unwrap();
+    let dependency = util.join("src/lib.rv");
+    let write = |body: &str| {
+        fs::write(&dependency, format!("pub fn value() -> i64 {{ {body} }}\n")).unwrap();
+    };
+    write("1");
+    let mut target = Target::Package(PackageWatch {
+        root: app,
+        cache: ParseCache::default(),
+        file_ids: Default::default(),
+        loaded_paths: Default::default(),
+    });
+    let (mut session, mut incr) = (None, None);
+    // `then` replaces the dependency at the second freshness check: the first
+    // one guards the commit, the second one the adoption.
+    let mut build = |session: &mut Option<Session>, then: Option<&str>| {
+        let mut seen = target.contents();
+        let mut checks = 0;
+        assert!(rebuild(
+            &mut target,
+            Some("check"),
+            session,
+            &mut incr,
+            &mut seen,
+            || {
+                checks += 1;
+                if let Some(body) = then.filter(|_| checks == 2) {
+                    write(body);
+                }
+            }
+        ));
+        checks
+    };
+    build(&mut session, None);
+    assert_eq!(observe(&mut session), (1, "value i64 1".into()));
+
+    // Broken dependency: the rebuild that follows is rejected, and the
+    // candidate built from the old text is no longer in the mailbox.
+    write("2");
+    assert_eq!(build(&mut session, Some("true")), 2);
+    let s = session.as_mut().unwrap();
+    assert!(!s.runner.poll(), "withdrawn candidate reached the runner");
+    assert_eq!(observe(&mut session), (1, "value i64 1".into()));
+
+    // Stale but valid: only the newest text is adopted (generation 3 was
+    // withdrawn, never run).
+    write("3");
+    build(&mut session, Some("4"));
+    assert_eq!(observe(&mut session), (4, "value i64 4".into()));
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A migrated candidate is published after `migrate`: an edit landing then
+/// withdraws it too, and the old state and code keep running.
+#[test]
+fn an_edit_after_a_migration_is_published_withdraws_it() {
+    let file = std::env::temp_dir().join(format!("watch-withdraw-mig-{}.rv", std::process::id()));
+    let initial = r#"
+struct State { gain: f32, }
+fn init() -> State { State { gain: 1.0 } }
+fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain }
+"#;
+    let migration = r#"
+struct Before { gain: f32, }
+struct State { gain: f32, extra: f32, }
+fn init() -> State { State { gain: 2.0, extra: 0.0 } }
+fn migrate(old: Before) -> State { State { gain: old.gain, extra: 1.0 } }
+fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain + state.extra }
+"#;
+    fs::write(&file, initial).unwrap();
+    let mut target = Target::File(file.clone());
+    let (mut session, mut incr) = (None, None);
+    let mut seen = target.contents();
+    assert!(rebuild(
+        &mut target,
+        None,
+        &mut session,
+        &mut incr,
+        &mut seen,
+        || {}
+    ));
+    fs::write(&file, migration).unwrap();
+    seen = target.contents();
+    let mut checks = 0;
+    assert!(rebuild(
+        &mut target,
+        None,
+        &mut session,
+        &mut incr,
+        &mut seen,
+        || {
+            checks += 1;
+            if checks == 3 {
+                fs::write(&file, "(").unwrap();
+            }
+        }
+    ));
+    assert_eq!(
+        checks, 3,
+        "after compilation, after migration, before adoption"
+    );
+    let runner = &mut session.as_mut().unwrap().runner;
+    assert!(!runner.poll(), "withdrawn migration reached the runner");
+    assert_eq!((runner.generation(), runner.state_words().len()), (1, 1));
+    assert_eq!(runner.process_sample(2.0), 2.0);
+    fs::remove_file(file).unwrap();
+}

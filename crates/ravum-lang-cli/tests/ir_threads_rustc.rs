@@ -149,12 +149,15 @@ fn every_scalar_crosses_threads_and_the_fuel_is_shared() {
 }
 
 #[test]
-fn hot_swap_refuses_threads_by_name() {
-    let ir = compile_source(&corpus("thread-spawn-join")).unwrap();
-    let e = ravum_lang_jit::hot::HotEngine::start(&ir, "main")
-        .err()
-        .expect("threads under hot swap");
-    assert!(e.to_string().contains("IRS-6"), "{e}");
+fn the_hot_engine_runs_threads_like_the_interpreter() {
+    let source = corpus("thread-spawn-join");
+    let ir = compile_source(&source).unwrap();
+    let (engine, mut rt) = ravum_lang_jit::hot::HotEngine::start(&ir, "main").unwrap();
+    let mut host = StdHost::new(vec!["threads".into()]);
+    let (r, out) = rt.run_nullary_with_host(engine.messages(), engine.host_ops(), &mut host);
+    let (expected, text) = interpreter(&source, 0);
+    assert_eq!(r.render(), expected.render());
+    assert_eq!(out.stdout, text);
 }
 
 #[test]
@@ -273,8 +276,6 @@ fn the_thread_limit_and_the_uncovered_shapes_are_refused_by_name() {
     assert!(e.contains("aggregate argument"), "{e}");
     let e = refused("use std::thread;\nfn w(n: i64) -> (i64, i64) { return (n, n); }\nfn main() -> () effects(thread, alloc) {\n    let h: JoinHandle<(i64, i64)> = thread::spawn(w, 1);\n    drop(h);\n}\n");
     assert!(e.contains("only scalar and heap results"), "{e}");
-    let e = refused(&corpus("http-loopback-server"));
-    assert!(e.contains("IRS-7"), "{e}");
 }
 
 /// IRS-1: a host that does not run a scheduler is refused before the first

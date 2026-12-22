@@ -385,20 +385,16 @@ fn watch_jit_watches_a_multi_file_package() {
     let lines = until(&rx, "check() -> ");
     assert!(lines.last().unwrap().ends_with("value i64 37"), "{lines:?}");
 
-    // Adversarial: the entry now starts a thread, which hot swap does not
-    // cover yet (IRS-6): refused, naming the reason and the function;
-    // the previous version stays active.
+    // IRS-6: the entry now starts a thread; it is adopted between two runs.
     let text = std::fs::read_to_string(&root).unwrap().replace(
         "fn check() -> i64 {\n    calc::square(6) + env::args().len() as i64",
-        "fn work(x: i64) -> i64 {\n    x\n}\n\nfn bye() -> i64 {\n    let h: JoinHandle<i64> = std::thread::spawn(work, 1);\n    std::thread::join(h)\n}\n\nfn check() -> i64 {\n    calc::square(6) + bye()",
+        "fn work(x: i64) -> i64 {\n    x * 100\n}\n\nfn bye() -> i64 {\n    let h: JoinHandle<i64> = std::thread::spawn(work, 1);\n    std::thread::join(h)\n}\n\nfn check() -> i64 {\n    calc::square(6) + bye()",
     );
     assert!(text.contains("bye()"), "{text}");
     std::fs::write(&root, text).unwrap();
-    let lines = until(&rx, "previous version kept");
+    let lines = until(&rx, "check() -> ");
     assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("are not supported under hot swap") && l.contains("in `bye`")),
+        lines.last().unwrap().ends_with("value i64 136"),
         "{lines:?}"
     );
     let _ = child.wait();

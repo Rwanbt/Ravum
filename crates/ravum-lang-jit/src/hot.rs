@@ -168,6 +168,8 @@ pub struct Version {
     /// version left behind — so a rollback finds its own schema again).
     /// Allocated and freed on the editor side only.
     bufs: Option<StateBufs>,
+    /// The module starts threads or tasks (`Nullary` entries only).
+    threads: bool,
 }
 
 /// Largest state (in 8-byte words) a migration snapshot can carry.
@@ -592,10 +594,15 @@ impl HotEngine {
     ) -> Result<(Box<Version>, UpdateReport), Refusal> {
         let started = Instant::now();
         ir.validate().map_err(Refusal::Invalid)?;
-        // IRS-6: replacing code under suspended threads is not covered yet.
-        if let Some(f) = crate::first_thread_use(ir) {
+        // IRS-5/IRS-6: fibers only live inside one `Nullary` run, which
+        // borrows the runner, so `poll` (the adoption point) never sees a
+        // suspended stack. Entries called per sample or per UI event have no
+        // scheduler and refuse them by name.
+        let threads = crate::first_thread_use(ir);
+        if let Some(f) = threads.filter(|_| !matches!(self.kind, EntryKind::Nullary(_))) {
             return Err(Refusal::Invalid(format!(
-                "threads and tasks are not supported under hot swap yet (IRS-6), in `{f}`"
+                "threads and tasks are not supported under hot swap for a real-time or UI \
+                 entry (IRS-5/IRS-6), in `{f}`"
             )));
         }
         // UI-D30: host operations only in an on-demand entry run by the
@@ -685,7 +692,10 @@ impl HotEngine {
             let c = canonical(f, &slot_of);
             let slot = slot_of[i] as usize;
             let calls_changed_sig = f.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
-                matches!(inst, Inst::Call { func, .. } if sig_changed.contains(&slot_of[*func as usize]))
+                matches!(inst, Inst::Call { func, .. }
+                    | Inst::Spawn { func, .. }
+                    | Inst::TaskSpawn { func, .. }
+                    if sig_changed.contains(&slot_of[*func as usize]))
             });
             let same = self.canon.get(slot).and_then(|c| c.as_ref()) == Some(&c);
             if !same || calls_changed_sig {
@@ -778,6 +788,7 @@ impl HotEngine {
             entry_slot,
             schema,
             bufs: None,
+            threads: threads.is_some(),
         });
         self.info.insert(
             generation,
@@ -1224,9 +1235,7 @@ impl RtRunner {
         ravum_lang_ir::interp::Output,
     ) {
         let mut sink = crate::exec::OutputSink::new(messages);
-        self.ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
-        let r = self.run_nullary_inner(messages);
-        self.ctx.out = 0;
+        let r = self.run_nullary_inner(&mut sink, messages);
         let r = crate::finish_ui(r, &sink.out);
         (crate::with_note(r, &sink.out), sink.out)
     }
@@ -1258,27 +1267,14 @@ impl RtRunner {
         }
         let mut sink = crate::exec::OutputSink::new(messages);
         sink.host = Some((crate::exec::erase_host(host), table.ops.clone()));
-        self.ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
-        let r = self.run_nullary_inner(messages);
-        self.ctx.out = 0;
-        // IR v1.23: a host fault (a released or confused handle, a wait that
-        // could never end) carries the host's message, as on `Compiled`.
-        let r = match (r, sink.host_fault.take()) {
-            (ravum_lang_ir::interp::RunOutcome::Fault(_), Some(m)) => {
-                ravum_lang_ir::interp::RunOutcome::Fault(m)
-            }
-            (r, _) => r,
-        };
+        let r = self.run_nullary_inner(&mut sink, messages);
         let r = crate::finish_ui(r, &sink.out);
         (crate::with_note(r, &sink.out), sink.out)
     }
 
     pub fn run_nullary(&mut self, messages: &[String]) -> ravum_lang_ir::interp::RunOutcome {
-        if self.ctx.out == 0 {
-            // A run always has its environment (heap); output is dropped.
-            return self.run_nullary_with_output(messages).0;
-        }
-        self.run_nullary_inner(messages)
+        // A run always has its environment (heap); output is dropped.
+        self.run_nullary_with_output(messages).0
     }
 
     /// Run the current HostCall entry once and return its per-call output.
@@ -1343,7 +1339,13 @@ impl RtRunner {
         (outcome, sink.out)
     }
 
-    fn run_nullary_inner(&mut self, messages: &[String]) -> ravum_lang_ir::interp::RunOutcome {
+    /// Threads are ordered by seed 0, and are all joined before this returns:
+    /// the version cannot change while one of them holds a stack in its code.
+    fn run_nullary_inner(
+        &mut self,
+        sink: &mut crate::exec::OutputSink,
+        messages: &[String],
+    ) -> ravum_lang_ir::interp::RunOutcome {
         let EntryKind::Nullary(ret) = self.kind else {
             panic!("run_nullary on a {:?} entry", self.kind);
         };
@@ -1357,7 +1359,8 @@ impl RtRunner {
         } else {
             self.current.table[slot]
         } as *const u8;
-        crate::call_nullary(code, &mut self.ctx, ret, messages)
+        let threads = self.current.threads.then_some(0);
+        crate::run_entry(code, &mut self.ctx, sink, threads, ret, messages)
     }
 
     /// Read-only view of the host-owned state (for tests and hosts).
@@ -1423,12 +1426,16 @@ fn call_dsp(ctx: &mut Ctx, fuel: u64, v: &Version, state: &mut [u64], x: f32) ->
     (y, ctx.code)
 }
 
-/// Canonical text of a function: its IR with calls renamed to stable slots.
+/// Canonical text of a function: its IR with calls and spawns renamed to
+/// stable slots.
 fn canonical(f: &Function, slot_of: &[u32]) -> String {
     let mut g = f.clone();
     for b in &mut g.blocks {
         for inst in &mut b.insts {
-            if let Inst::Call { func, .. } = inst {
+            if let Inst::Call { func, .. }
+            | Inst::Spawn { func, .. }
+            | Inst::TaskSpawn { func, .. } = inst
+            {
                 *func = slot_of[*func as usize];
             }
         }
@@ -1458,9 +1465,10 @@ mod raw {
     //! * `free_module`: called only for a module no live version points into.
     //!   A version stops being live only once the runner reports (through
     //!   `active_generation`/`previous_generation`) that it holds newer ones;
-    //!   the runner executes compiled code only inside `process_*`, on its own
-    //!   thread, through the version it holds. Code of a freed module can
-    //!   therefore not be running nor be called again.
+    //!   the runner executes compiled code only inside `process_*` and
+    //!   `run_*`, through the version it holds, on its own thread or on fibers
+    //!   joined before the call returns (IRS-6). Code of a freed module can
+    //!   therefore not be running, be on a suspended stack, nor be called.
     #![allow(unsafe_code)]
 
     use super::Version;

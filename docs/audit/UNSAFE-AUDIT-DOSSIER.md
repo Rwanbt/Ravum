@@ -86,7 +86,7 @@ ne touche le sink qu'entre la prise et la remise du tour du `Relay`, et ne
 garde aucune référence pendant une commutation. 13. Après un refus du relais
 (`CODE_RELAY`), il ne le touche plus. 14. Aucune adresse de pile ne passe
 d'un fil à l'autre (`Module::validate`). 15. Jamais sur une entrée temps réel
-ni sous hot swap (IRS-6). 16. Hôte v6 : vérifier que les emprunts du
+ni UI ; sous hot swap, les fils sont joints avant le point d'adoption (IRS-6). 16. Hôte v6 : vérifier que les emprunts du
 sink et de la tranche d'arguments finissent avant `rv_task` dans
 `rv_host_call`, y compris en cas d'abandon. Les auxiliaires TCP et HTTP
 peuvent survivre à l'appel mais ne reçoivent aucun pointeur JIT.

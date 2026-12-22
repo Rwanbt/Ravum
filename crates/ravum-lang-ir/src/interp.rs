@@ -407,6 +407,8 @@ struct Shared<'m> {
     /// The task that just gave the turn back is not finished.
     yielded: bool,
     clock: crate::scheduler::Clock,
+    /// Threads retrying a socket that was not ready (IRS-7).
+    io_waiting: std::collections::BTreeSet<u64>,
 }
 
 struct Task {
@@ -1099,11 +1101,20 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                 .host
                 .as_deref_mut()
                 .ok_or_else(|| Stop::Fault("host operation without a host".into()))?;
+            let moved = io.moved();
             let std::task::Poll::Ready(answer) = host.poll_call(op, &vals, &mut io) else {
-                if self.open == 0 && self.executor.is_none() {
-                    return Err(Stop::Fault("pending I/O outside block_on".into()));
-                }
+                let Some(f) = self.fiber else {
+                    return Err(Stop::Fault("pending I/O without a scheduler".into()));
+                };
                 self.tick()?;
+                if self.open == 0 && self.executor.is_none() {
+                    // A thread, not a task: the other threads run first.
+                    let progressed = io.moved() > moved;
+                    let waiting = &mut self.sh.io_waiting;
+                    crate::scheduler::thread_io_wait(f.relay, waiting, f.id, progressed);
+                    self.switch(|r, me| r.yield_turn(me))?;
+                    continue;
+                }
                 self.suspend(true)?;
                 if self.deadlines.cancelled() {
                     // The call is abandoned: its outputs are never read.
@@ -1111,6 +1122,9 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                 }
                 continue;
             };
+            if let Some(f) = self.fiber {
+                self.sh.io_waiting.remove(&f.id);
+            }
             let Some(fault) = host.take_fault() else {
                 break answer;
             };
