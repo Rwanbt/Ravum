@@ -1,0 +1,9 @@
+use std::io;
+
+fn rem(a: i32, b: i32) -> i32 {
+    a % b
+}
+
+fn main() effects(io, alloc) {
+    io::println(rem(7, 0).to_string().as_str());
+}

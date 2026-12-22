@@ -1,0 +1,7 @@
+{
+  "id": "run/shift-right-out-of-range",
+  "mode": "run-fail",
+  "exit_code": 1,
+  "stderr_contains": "panic: shift out of range\n",
+  "notes": "EXPR-3.3: right shifts too."
+}

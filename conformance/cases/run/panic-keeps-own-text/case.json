@@ -1,0 +1,7 @@
+{
+  "id": "run/panic-keeps-own-text",
+  "mode": "run-fail",
+  "exit_code": 1,
+  "stderr_contains": "panic: attempt to divide by zero\n",
+  "notes": "A program's own panic message is printed as written, even when it matches a text the runtime rewords."
+}
