@@ -166,6 +166,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - DIAG-1.9: a binding whose name starts with `_` is never reported unused.
 
 ### Fixed
+- Hot swap: code of one state schema can no longer run on the state of another
+  after a rollback or two queued migrations, and machine code still executing is
+  no longer freed when a rollback races the editor's collection.
+  `HotEngine::withdraw` takes back a version the runner has not adopted.
 - `let s: &[T] = &array;` is refused with `E-OWN-REF-ESCAPE`, as
   `spec/language/types.md` Q-TYP-2 and F-TYP-009 require, instead of
   `E-TYP-MISMATCH` (the array view exists only as an argument or receiver).
