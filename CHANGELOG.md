@@ -8,11 +8,27 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Fixed
+- `watch --backend jit` withdraws a published candidate (`HotEngine::withdraw`)
+  when a source or path dependency changes before the runner adopts it,
+  instead of adopting code built from a superseded text.
 - Loopback TCP reads in the development host distinguish pending bytes and
   connection close from a single-threaded deadlock, including on delayed
   delivery. A live local peer with no outstanding bytes still faults.
 
 ### Added
+- The IR runs threads with blocking `std::net`/`std::http`: a socket that is
+  not ready gives the turn away, and a round where nothing moves sleeps
+  instead of spending the step budget (160/163; only `extern` is refused).
+  Socket deadlocks between threads end on the budget, not with a diagnosis.
+- IR channels carry scalars of at most 64 bits, `String` and arena
+  `Handle`s, and a thread can take a tuple holding channel ends (159/163).
+  Assigning a host handle, previously lowered into a runtime fault, is now
+  refused.
+- Hot swap accepts modules that use threads or tasks when the entry takes no
+  argument (`watch --backend jit`): a new version is adopted between two runs,
+  when no fiber holds a stack (IRS-6, subset). Real-time and UI entries still
+  refuse them by name; adoption during a run is not supported. Spawn targets
+  are tracked by stable slot, so a renamed target is recompiled.
 - IR 1.26 runs `task::block_on`, `task::spawn`, `task::yield_now` and
   `.await` of an `async fn` with the publication's FIFO order in the
   interpreter and the JIT. Standard host v6 adds directly awaited TCP and
@@ -20,8 +36,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - IR 1.25 and standard host v5 run `thread::spawn`/`join` and `i64` channels
   between threads under the deterministic scheduler: for a seed, the
   interpreter and the JIT print the same bytes as `run --profile det`
-  (151/163). Hot swap, aggregate values across threads and threads with
-  blocking sockets are refused by name. T14/T15 stay `PARTIAL`.
+  (151/163). Aggregate values across threads and threads with blocking
+  sockets are refused by name. T14/T15 stay `PARTIAL`.
 - IR 1.24 and standard host v4 support blocking HTTP request parsing,
   request accessors and responses. The interpreter and JIT share the
   publication parser and preserve the v3 operation indices. The blocking

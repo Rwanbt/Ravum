@@ -355,9 +355,9 @@ fn handles_in_positions_the_ir_cannot_drop_are_refused_by_name() {
     assert!(e.contains("as a temporary in this position"), "{e}");
     // A channel of another element type.
     let e = refused(
-        "fn main() -> () effects(thread, alloc) {\n    let c: Channel<bool> = sync::channel();\n    drop(c);\n}",
+        "fn main() -> () effects(thread, alloc) {\n    let c: Channel<Vec<i64>> = sync::channel();\n    drop(c);\n}",
     );
-    assert!(e.contains("only `i64` channel elements"), "{e}");
+    assert!(e.contains("a channel carries a scalar"), "{e}");
 }
 
 #[test]

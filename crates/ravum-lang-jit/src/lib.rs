@@ -2196,6 +2196,8 @@ pub(crate) mod exec {
         /// The task that just gave the turn back is not finished.
         pub yielded: bool,
         pub clock: ravum_lang_ir::scheduler::Clock,
+        /// Threads retrying a socket that was not ready (IRS-7).
+        pub io_waiting: std::collections::BTreeSet<u64>,
         /// Per fiber: its open `task::timeout` calls.
         pub deadlines: BTreeMap<u64, Deadlines>,
         /// Per fiber: the fiber that runs it, when it is a task, and the
@@ -2552,26 +2554,43 @@ pub(crate) mod exec {
                 let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
                 // SAFETY: the live caller slot contains these argument words.
                 let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
+                let moved = io.moved();
                 let answer = sink.host_call(op, words, &mut io, &mut saved);
                 if matches!(answer, Err(super::CODE_IO_PENDING)) {
-                    if !sink.fibers.as_ref().is_some_and(|f| {
+                    let Some(task) = sink.fibers.as_ref().map(|f| {
                         f.roles
                             .get(&ctx.fiber)
                             .is_some_and(|(executor, open)| executor.is_some() || *open > 0)
-                    }) {
-                        sink.host_fault = Some("pending I/O outside block_on".into());
+                    }) else {
+                        sink.host_fault = Some("pending I/O without a scheduler".into());
                         break Err(super::CODE_HOST_FAULT);
-                    }
+                    };
                     if ctx.fuel == 0 {
                         ctx.code = super::CODE_FUEL;
                         return 0;
                     }
                     ctx.fuel -= 1;
-                    // The sink and argument borrows end before handing off.
                     let Some(r) = relay_of(ctx) else {
                         ctx.code = super::CODE_HOST_FAULT;
                         return 0;
                     };
+                    if !task {
+                        // A thread, not a task: the other threads run first.
+                        if let Some(f) = &mut sink.fibers {
+                            ravum_lang_ir::scheduler::thread_io_wait(
+                                &r,
+                                &mut f.io_waiting,
+                                ctx.fiber,
+                                io.moved() > moved,
+                            );
+                        }
+                        // The sink and argument borrows end before handing off.
+                        if switch(ctx, &r, Relay::yield_turn).is_err() {
+                            return 0;
+                        }
+                        continue;
+                    }
+                    // The sink and argument borrows end before handing off.
                     suspend(ctx, &r, true);
                     if ctx.code != 0 {
                         return 0;
@@ -2581,6 +2600,9 @@ pub(crate) mod exec {
                         return 0;
                     }
                     continue;
+                }
+                if let Some(f) = &mut sink.fibers {
+                    f.io_waiting.remove(&ctx.fiber);
                 }
                 if !std::mem::take(&mut sink.waiting) || relay.is_none() {
                     break answer;
@@ -3282,49 +3304,68 @@ impl Compiled {
         } as *const u8;
         let mut sink = exec::OutputSink::new(&self.messages);
         sink.host = host;
-        let threads = first_thread_use(&self.ir).is_some();
-        let (launch, launches) = std::sync::mpsc::channel();
-        let relay = std::sync::Arc::new(Relay::new(seed));
-        if threads {
-            sink.fibers = Some(exec::Fibers {
-                relay: relay.clone(),
-                launch: launch.clone(),
-                results: BTreeMap::new(),
-                stop: None,
-                tasks: Vec::new(),
-                yielded: false,
-                clock: Default::default(),
-                deadlines: BTreeMap::new(),
-                roles: BTreeMap::new(),
-                fuel,
-            });
-        }
         let mut ctx = Ctx {
             code: 0,
             depth: 0,
             fuel,
             table: self.table.as_ptr() as usize,
-            out: &mut sink as *mut exec::OutputSink as usize,
+            out: 0,
             scratch: 0,
             scratch2: 0,
             stack_floor: 0,
             stack_budget: 0,
             fiber: 0,
         };
-        let (ret, messages) = (f.ret, self.messages.as_slice());
-        let r = if threads {
-            let code = code as usize;
-            let main = move || call_nullary(code as *const u8, &mut ctx, ret, messages);
-            run_fibers(&relay, launch, launches, messages, main)
-        } else {
-            call_nullary(code, &mut ctx, ret, messages)
-        };
-        let r = with_fault(r, sink.host_fault.take());
-        // A thread ended the program while the entry was waiting.
-        let r = sink.fibers.take().and_then(|f| f.stop).unwrap_or(r);
+        let threads = first_thread_use(&self.ir).is_some().then_some(seed);
+        let r = run_entry(code, &mut ctx, &mut sink, threads, f.ret, &self.messages);
         let r = finish_ui(r, &sink.out);
         (with_note(r, &sink.out), sink.out)
     }
+}
+
+/// One run of a no-argument entry writing to `sink`. `threads` is the
+/// scheduler seed of a module that starts threads or tasks: every fiber is
+/// joined before this returns, so no suspended stack outlives the call.
+pub(crate) fn run_entry(
+    code: *const u8,
+    ctx: &mut Ctx,
+    sink: &mut exec::OutputSink,
+    threads: Option<u64>,
+    ret: Ty,
+    messages: &[String],
+) -> RunOutcome {
+    let scheduler = threads.map(|seed| {
+        let (launch, launches) = std::sync::mpsc::channel();
+        let relay = std::sync::Arc::new(Relay::new(seed));
+        sink.fibers = Some(exec::Fibers {
+            relay: relay.clone(),
+            launch: launch.clone(),
+            results: BTreeMap::new(),
+            stop: None,
+            tasks: Vec::new(),
+            yielded: false,
+            clock: Default::default(),
+            io_waiting: Default::default(),
+            deadlines: BTreeMap::new(),
+            roles: BTreeMap::new(),
+            fuel: ctx.fuel,
+        });
+        (relay, launch, launches)
+    });
+    ctx.out = sink as *mut exec::OutputSink as usize;
+    let r = match scheduler {
+        Some((relay, launch, launches)) => {
+            let code = code as usize;
+            let entry_ctx = &mut *ctx;
+            let main = move || call_nullary(code as *const u8, entry_ctx, ret, messages);
+            run_fibers(&relay, launch, launches, messages, main)
+        }
+        None => call_nullary(code, ctx, ret, messages),
+    };
+    ctx.out = 0;
+    let r = with_fault(r, sink.host_fault.take());
+    // A thread ended the program while the entry was waiting.
+    sink.fibers.take().and_then(|f| f.stop).unwrap_or(r)
 }
 
 /// Ends the run when dropped, so that no fiber waits for a turn forever.
