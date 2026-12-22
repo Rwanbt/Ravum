@@ -181,3 +181,23 @@ serveur LSP isolé.
 Validation ciblée : quatre oracles paquet, deux tests incrémentaux LSP,
 neuf tests d'effets et 24 tests backend de refus. P0-A reste ouvert au
 périmètre 36k.
+
+## Rectification du périmètre S8 — 2026-12-21
+
+Les affirmations précédentes présentant « p95 < 50 ms à 36k lignes »
+comme un critère officiel de P0-A sont incorrectes. La décision humaine
+S8, consignée dans [PRODUCTION-READINESS §11](../roadmap/PRODUCTION-READINESS.md),
+retient **p95 < 50 ms jusqu'à 1 000 lignes**, **p95 ≤ 150 ms à 5 110
+lignes en release**, et un contrôle de linéarité en CI. Elle ne fixe pas
+de seuil à 36k lignes. Le seuil général de l'ADR-032 est exploratoire et
+l'ADR reste `PROPOSED`.
+
+Le corpus synthétique 36 606 lignes est un **test de stress
+supplémentaire**, pas un critère S8. Le p95 de **80,916 ms** mesuré sur
+`dc8fc2d5de35598fa45adf22f59e656461485f31`, avec 30 mesures après
+3 échauffements et D8 au repos, décrit le retour du handler LSP en
+processus pour des éditions valides. Il ne comprend ni transport ni
+affichage d'un diagnostic, et ne prouve pas une performance temps réel.
+La formule « P0-A non atteinte à 36k » utilisée plus haut compare une
+ambition interne de 50 ms, non un seuil ratifié. Elle ne modifie aucun
+état de gate : S8 et R9 requièrent leurs propres preuves.

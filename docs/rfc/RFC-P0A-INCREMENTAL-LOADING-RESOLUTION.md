@@ -3,7 +3,9 @@
 Statut : proposition technique, à valider. Base : PR #316, `1deb697`.
 Sur le corpus de 36 606 lignes, le p95 édition → diagnostic est de 92,9 ms
 (30 mesures + 3 échauffements, Linux x86-64, Rust 1.95.0, D8 au repos).
-Il reste 42,9 ms à gagner pour atteindre le seuil de 50 ms. Les médianes de
+La cible de 50 ms à 36k est une ambition supplémentaire, pas un seuil S8
+ratifié. Le seuil S8 est inférieur à 50 ms jusqu'à 1 000 lignes et au plus
+150 ms à 5 110 lignes, en release, avec contrôle de linéarité en CI. Les médianes de
 phases instrumentées ne s'additionnent pas pour prédire le p95.
 
 ## Étape 1 — séparer le chargement de la validation des chemins
@@ -45,5 +47,5 @@ futur cache partagé devra porter l'identité de son propre snapshot.
   valide, et la mémoire résidente après des éditions prolongées sur la
   machine de référence 16 Go. Mesurer aussi la latence du premier survol,
   puisque l'index y est maintenant construit à la demande.
-- Garder le repli complet et mesurer sa fréquence. L'objectif reste
-  p95 < 50 ms à 36k ; aucun gate n'est promu sur la foi d'un prototype.
+- Garder le repli complet et mesurer sa fréquence. L'ambition supplémentaire de
+  p95 < 50 ms à 36k n'est pas un seuil S8 ; aucun gate n'est promu sur la foi d'un prototype.
