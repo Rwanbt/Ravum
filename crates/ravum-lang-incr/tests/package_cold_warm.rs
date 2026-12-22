@@ -365,3 +365,99 @@ fn single_file_with_file_id_zero_equals_a_full_check() {
     // `end`: a, b, c are before the change; `middle`: a.
     assert!(reused >= 4, "reused {reused}");
 }
+
+#[test]
+fn same_size_facts_from_another_check_are_not_reused() {
+    use ravum_lang_incr::package::check_package_with_facts;
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+
+    let source = "fn value() -> i64 { return 1; }";
+    let mut sources = SourceMap::new();
+    let file = sources.add("src/lib.rv", source);
+    let parsed = parse_file(file, source);
+    let (first, state, _, _) =
+        check_package_with_facts(None, None, parsed.program.clone(), &sources, &options());
+    let first = first.checked.unwrap();
+    let foreign = check(&parsed.program, &sources, &options())
+        .checked
+        .unwrap();
+    assert_eq!(norm_facts(&first.facts), norm_facts(&foreign.facts));
+
+    let (result, _, stats, _) = check_package_with_facts(
+        Some(&state),
+        Some(foreign.facts),
+        parsed.program,
+        &sources,
+        &options(),
+    );
+    assert_eq!(stats.full.as_deref(), Some("previous facts unavailable"));
+    assert_eq!(stats.reused_bodies, 0);
+    assert_eq!(
+        norm_facts(&result.checked.unwrap().facts),
+        norm_facts(&first.facts)
+    );
+}
+
+#[test]
+fn same_source_rechecks_spawn_targets_and_real_time_bodies() {
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+
+    let thread_source = r#"
+use std::thread;
+fn worker(value: i64) -> i64 { return value; }
+fn run_worker() -> i64 {
+    let child: JoinHandle<i64> = thread::spawn(worker, 7);
+    return thread::join(child);
+}
+"#;
+    let mut sources = SourceMap::new();
+    let file = sources.add("src/lib.rv", thread_source);
+    let parsed = parse_file(file, thread_source);
+    let (cold, state, _) = check_package(None, &parsed.program, &sources, &options());
+    assert_eq!(cold.checked.as_ref().unwrap().facts.spawn_targets.len(), 1);
+    let (warm, _, stats) = check_package(Some(&state), &parsed.program, &sources, &options());
+    assert_eq!(stats.checked_bodies, 1, "the spawning body must be checked");
+    assert_eq!(
+        warm.checked.unwrap().facts.spawn_targets,
+        cold.checked.unwrap().facts.spawn_targets
+    );
+
+    let mut rt = options();
+    rt.profile = ravum_lang_sema::Profile::Rt;
+    let rt_source = "fn identity(x: i64) -> i64 { return x; }";
+    let mut sources = SourceMap::new();
+    let file = sources.add("src/lib.rv", rt_source);
+    let parsed = parse_file(file, rt_source);
+    let (first, state, _) = check_package(None, &parsed.program, &sources, &rt);
+    assert!(first.checked.is_some());
+    let (warm, _, stats) = check_package(Some(&state), &parsed.program, &sources, &rt);
+    assert!(warm.checked.is_some());
+    assert_eq!(stats.reused_bodies, 0);
+    assert_eq!(
+        stats.full.as_deref(),
+        Some("real-time trap check requires fresh body facts")
+    );
+}
+
+#[test]
+fn changing_check_profile_forces_a_complete_check() {
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+    let text = "fn identity(x: i64) -> i64 { return x; }";
+    let mut sources = SourceMap::new();
+    let file = sources.add("src/lib.rv", text);
+    let parsed = parse_file(file, text);
+    let (first, state, _) = check_package(None, &parsed.program, &sources, &options());
+    assert!(first.checked.is_some());
+
+    let mut next = options();
+    next.profile = ravum_lang_sema::Profile::Pure;
+    let (warm, _, stats) = check_package(Some(&state), &parsed.program, &sources, &next);
+    let cold = check(&parsed.program, &sources, &next);
+    assert_eq!(stats.full.as_deref(), Some("check options changed"));
+    assert_eq!(stats.reused_bodies, 0);
+    assert_eq!(norm_diags(&warm), norm_diags(&cold));
+    assert_eq!(
+        warm.checked.as_ref().map(|c| norm_facts(&c.facts)),
+        cold.checked.as_ref().map(|c| norm_facts(&c.facts))
+    );
+}

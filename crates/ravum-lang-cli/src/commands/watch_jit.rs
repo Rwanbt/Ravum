@@ -264,21 +264,45 @@ struct PackageWatch {
     root: PathBuf,
     cache: ParseCache,
     file_ids: std::collections::BTreeMap<PathBuf, FileId>,
+    loaded_paths: std::collections::BTreeSet<PathBuf>,
 }
 
 /// T13 on a package: load it (parse cache, stable file ids), check it
 /// incrementally, lower it. A rejection carries the rendered diagnostics.
 fn compile_package(
     w: &mut PackageWatch,
+    snapshot: &Snapshot,
     entry: Option<&str>,
     state: &mut Option<ravum_lang_incr::package::PackageState>,
 ) -> Result<ravum_lang_ir::Module, (CompileError, Vec<String>)> {
     let options = LoadOptions {
         locked: false,
-        overrides: Default::default(),
+        overrides: snapshot
+            .iter()
+            .filter_map(|(path, bytes)| {
+                if path.extension()? != "rv" {
+                    return None;
+                }
+                Some((
+                    path.canonicalize().ok()?,
+                    std::str::from_utf8(bytes.as_deref()?).ok()?.to_owned(),
+                ))
+            })
+            .collect(),
         file_ids: Some(w.file_ids.clone()),
     };
     let package = load_package_with_parse_cache(&w.root, &options, &mut w.cache);
+    let paths = package
+        .file_ids
+        .iter()
+        .filter_map(|(path, id)| package.sources.file(*id).map(|_| path.clone()));
+    if package.program.is_some() && !package.diags.has_errors() {
+        w.loaded_paths = paths.collect();
+    } else {
+        // Keep watching previously loaded inputs while the graph is broken.
+        w.loaded_paths.extend(paths);
+    }
+
     for (path, id) in &package.file_ids {
         w.file_ids.insert(path.clone(), *id);
     }
@@ -378,7 +402,8 @@ impl Target {
         match self {
             Target::File(f) => vec![f.clone()],
             Target::Package(w) => {
-                let mut files = vec![w.root.join("ravum.toml")];
+                let mut files = w.loaded_paths.clone();
+                files.insert(w.root.join("ravum.toml"));
                 let mut dirs = vec![w.root.join("src")];
                 while let Some(d) = dirs.pop() {
                     let Ok(rd) = std::fs::read_dir(&d) else {
@@ -386,15 +411,14 @@ impl Target {
                     };
                     for e in rd.flatten() {
                         let p = e.path();
-                        if p.is_dir() {
+                        if e.file_type().is_ok_and(|kind| kind.is_dir()) {
                             dirs.push(p);
                         } else if p.extension().is_some_and(|x| x == "rv") {
-                            files.push(p);
+                            files.insert(p);
                         }
                     }
                 }
-                files.sort();
-                files
+                files.into_iter().collect()
             }
         }
     }
@@ -422,6 +446,41 @@ impl Target {
     }
 }
 
+type Snapshot = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+fn rebuild(
+    target: &mut Target,
+    entry: Option<&str>,
+    session: &mut Option<Session>,
+    incr: &mut Option<ravum_lang_incr::package::PackageState>,
+    seen: &mut Snapshot,
+    mut before_commit: impl FnMut(),
+) -> bool {
+    const MAX_ATTEMPTS: usize = 16;
+    for _ in 0..MAX_ATTEMPTS {
+        let mut newer = None;
+        attempt(target, entry, session, incr, seen, |target| {
+            before_commit();
+            let current = target.contents();
+            newer = (current != *seen).then_some(current);
+            newer.is_none()
+        });
+        let Some(current) = newer else {
+            return true;
+        };
+        // Keep the newest observed bytes so the next poll retries that snapshot.
+        *seen = current;
+    }
+    say("[ravum] sources did not stabilize; previous version kept");
+    false
+}
+
+/// Same contents as the last snapshot are skipped only once it settled; an
+/// exhausted rebuild leaves it unsettled so the next poll retries it.
+fn skip_poll(settled: bool, bytes: &Snapshot, seen: &Snapshot) -> bool {
+    settled && bytes == seen
+}
+
 /// One attempt: compile the current text; start or update the session.
 /// Returns `true` when a new version became active.
 fn attempt(
@@ -429,21 +488,27 @@ fn attempt(
     entry_opt: Option<&str>,
     session: &mut Option<Session>,
     incr: &mut Option<ravum_lang_incr::package::PackageState>,
+    snapshot: &Snapshot,
+    mut fresh: impl FnMut(&Target) -> bool,
 ) -> bool {
     let started = Instant::now();
     let compiled = match target {
-        Target::Package(w) => compile_package(w, entry_opt, incr),
+        Target::Package(w) => compile_package(w, snapshot, entry_opt, incr),
         Target::File(file) => {
-            let Ok(src) = std::fs::read_to_string(&*file) else {
+            let Some(src) = snapshot[0]
+                .1
+                .as_deref()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            else {
                 say(&format!(
                     "[ravum] cannot read {}; previous version kept",
                     file.display()
                 ));
                 return false;
             };
-            compile_incremental(&src, entry_opt, incr).map_err(|e| {
+            compile_incremental(src, entry_opt, incr).map_err(|e| {
                 let lines = match e {
-                    CompileError::Rejected(_) => diagnostics(file, &src),
+                    CompileError::Rejected(_) => diagnostics(file, src),
                     _ => Vec::new(),
                 };
                 (e, lines)
@@ -482,7 +547,7 @@ fn attempt(
             } else {
                 entry_opt.unwrap_or("main")
             };
-            match HotEngine::start(&ir, entry) {
+            match HotEngine::start_if(&ir, entry, || fresh(target)) {
                 Ok((engine, runner)) => {
                     say(&format!(
                         "[ravum] jit: {} functions compiled (front {:.1} ms, total {:.1} ms)",
@@ -506,13 +571,13 @@ fn attempt(
                 }
             }
         }
-        Some(s) => match s.engine.update(&ir) {
+        Some(s) => match s.engine.update_if(&ir, || fresh(target)) {
             Ok(report) => {
                 s.runner.poll();
                 if report.migration_pending {
                     // HR-1.7, editor side: the poll above took the state
                     // snapshot; convert it with `migrate`, then adopt.
-                    if let Err(r) = s.engine.collect_migration() {
+                    if let Err(r) = s.engine.collect_migration_if(|| fresh(target)) {
                         say(&format!("[ravum] refused: {r}; previous version kept"));
                         return false;
                     }
@@ -549,6 +614,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
             root: path.to_path_buf(),
             cache: ParseCache::default(),
             file_ids: Default::default(),
+            loaded_paths: Default::default(),
         })
     } else {
         match source_file(path) {
@@ -571,7 +637,14 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
     // not count against `--max-rebuilds`.
     let mut last = target.stamps();
     let mut seen = target.contents();
-    attempt(&mut target, entry, &mut session, &mut incr);
+    let mut settled = rebuild(
+        &mut target,
+        entry,
+        &mut session,
+        &mut incr,
+        &mut seen,
+        || {},
+    );
     if max_rebuilds == Some(0) {
         return util::EXIT_OK;
     }
@@ -579,20 +652,30 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
     loop {
         std::thread::sleep(POLL);
         let now = target.stamps();
-        if now == last {
+        if settled && now == last {
             continue;
         }
         last = now;
         let bytes = target.contents();
-        if bytes == seen {
+        if skip_poll(settled, &bytes, &seen) {
             continue;
         }
         seen = bytes;
         say("[ravum] change detected");
-        attempt(&mut target, entry, &mut session, &mut incr);
+        settled = rebuild(
+            &mut target,
+            entry,
+            &mut session,
+            &mut incr,
+            &mut seen,
+            || {},
+        );
         changes += 1;
         if max_rebuilds.is_some_and(|m| changes >= m) {
             return util::EXIT_OK;
         }
     }
 }
+
+#[cfg(test)]
+mod snapshot_tests;

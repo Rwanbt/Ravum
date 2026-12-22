@@ -512,7 +512,7 @@ fn make_fn(
             params,
             ret,
             effects: None,
-            body,
+            body: body.into(),
             is_test,
             is_async: false,
             contracts: Vec::new(),
