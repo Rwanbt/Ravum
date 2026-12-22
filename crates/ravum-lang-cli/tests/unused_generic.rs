@@ -137,3 +137,27 @@ fn main() {
         false,
     );
 }
+
+#[test]
+fn nested_arguments_infer_used_parameters_alongside_an_unused_one() {
+    agree(
+        "nested",
+        r#"use std::io;
+
+fn count<T, U>(input: (Option<Result<T, i64>>, i64)) -> i64 {
+    match input {
+        (Some(Ok(_)), n) => n,
+        _ => 0,
+    }
+}
+
+fn main() {
+    let value: Result<i64, i64> = Ok(7);
+    let wrapped: Option<Result<i64, i64>> = Some(value);
+    io::println(&count((wrapped, 42)).to_string());
+}
+"#,
+        "42\n",
+        true,
+    );
+}
