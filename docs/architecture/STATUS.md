@@ -82,10 +82,13 @@
   ([audio réel](../mvp/MVP-0b-audio-host.md)).
 - Cible P0-A « diagnostic p95 < 50 ms sur code modifié » **non atteinte** ; cible
   « petit patch p95 < 500 ms » non re-mesurée de bout en bout.
-- Côté **langage** (`ravum-lang`), aucune mesure de latence par phase n'existe
-  aujourd'hui (ni `--timings`, ni p50/p95) : la cible P0-A n'est donc **ni
-  atteinte ni mesurée** pour un programme `.rv`. La mesure est planifiée par la
-  phase 3 du chantier `goal/production-ready`.
+- Côté **langage** (`ravum-lang`), la latence est **mesurée** mais la cible P0-A
+  n'est **pas atteinte** au-delà de ~1k lignes : didChange LSP en processus p95
+  11,9 ms (1k lignes), 75,6 ms (5k), 753 ms (36k) ; le chemin incrémental T13 est
+  plus lent que la revérification complète (×4,7 à 36k). Mesure locale, corpus
+  synthétiques, sans transport LSP
+  ([P0A-LANG-TIMINGS-2026-12-20](../reports/P0A-LANG-TIMINGS-2026-12-20.md),
+  `check --timings` par phase : [LANG-TIMINGS](../reports/LANG-TIMINGS.md)).
 - Aucune preuve que le workspace partagé est plus productif que les worktrees avec de
   vrais agents LLM (S8 utilise des éditeurs scriptés ; tokens non mesurés).
 - Le regroupement adaptatif de patches est **implémenté et mesuré** (MVP-0d, Lot C) ; le

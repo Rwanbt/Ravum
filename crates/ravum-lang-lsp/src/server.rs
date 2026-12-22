@@ -70,6 +70,9 @@ pub struct Server {
     pub root: Option<PathBuf>,
     pub docs: BTreeMap<String, Document>,
     pub analyses: BTreeMap<PathBuf, Analysis>,
+    /// Replaced analyses, released by [`Server::idle`] after the reply is
+    /// written, on this thread (a second thread contends on the allocator).
+    garbage: Vec<Box<dyn std::any::Any>>,
     /// Parse results reused across analyses (unchanged file => no re-parse).
     parse_cache: ravum_lang_sema::loader::ParseCache,
     /// Append-only session table `canonical path -> FileId` (T5): a file keeps
@@ -98,6 +101,7 @@ impl Server {
             root: None,
             docs: BTreeMap::new(),
             analyses: BTreeMap::new(),
+            garbage: Vec::new(),
             parse_cache: ravum_lang_sema::loader::ParseCache::new(),
             file_ids: BTreeMap::new(),
             pkg_states: BTreeMap::new(),
@@ -125,6 +129,8 @@ impl Server {
             for value in outgoing {
                 rpc::write_message(&mut writer, &value)?;
             }
+            writer.flush()?;
+            self.idle();
             if self.exit {
                 return Ok(());
             }
@@ -133,6 +139,18 @@ impl Server {
 
     /// Handle one incoming message. Returns every outgoing message in order
     /// (a response first when the input was a request, then notifications).
+    /// The session's `path -> FileId` table, to rebuild an analysis with the
+    /// same node ids (equivalence oracles).
+    pub fn file_ids_snapshot(&self) -> BTreeMap<PathBuf, FileId> {
+        self.file_ids.clone()
+    }
+
+    /// Work left after a reply: release replaced analyses. `run` calls it
+    /// once the reply is written; an embedding caller must do the same.
+    pub fn idle(&mut self) {
+        self.garbage.clear();
+    }
+
     pub fn handle(&mut self, message: &Value) -> Vec<Value> {
         let Some(classified) = rpc::classify(message) else {
             return Vec::new();
@@ -476,23 +494,41 @@ impl Server {
 
     /// Re-analyse one package root and publish the diagnostic set.
     pub fn analyze(&mut self, root: &Path) -> Vec<Value> {
+        // Embedders may call `handle` or `analyze` without an idle callback.
+        // Keep at most the previous analysis and package state in retirement.
+        self.idle();
         let mut overrides: BTreeMap<PathBuf, String> = BTreeMap::new();
         for document in self.docs.values() {
             if document.root == root {
                 overrides.insert(override_key(&document.path), document.text.clone());
             }
         }
+        // The previous analysis is replaced below: its facts move into the
+        // check instead of being kept twice.
+        let prev_facts = self
+            .analyses
+            .get_mut(root)
+            .and_then(|a| a.checked.as_mut())
+            .map(|c| std::mem::take(&mut c.facts));
         let state = self.pkg_states.entry(root.to_path_buf()).or_default();
-        let analysis = Analysis::run_incremental(
+        let analysis = Analysis::run_incremental_with_facts(
             root,
             overrides,
             self.profile,
             &mut self.parse_cache,
             &mut self.file_ids,
             state,
+            prev_facts,
         );
         let outgoing = self.publish(&analysis);
-        self.analyses.insert(root.to_path_buf(), analysis);
+        let mut analysis = analysis;
+        let retired = analysis.retired.take();
+        if let Some(old) = self.analyses.insert(root.to_path_buf(), analysis) {
+            self.garbage.push(Box::new(old));
+        }
+        if let Some(old) = retired {
+            self.garbage.push(Box::new(old));
+        }
         outgoing
     }
 
