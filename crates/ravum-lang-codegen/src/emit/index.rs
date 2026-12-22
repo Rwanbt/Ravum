@@ -76,11 +76,15 @@ pub(super) struct Index {
     pub(super) float_match_names: BTreeSet<String>,
     /// Ravum module paths (`""` for the root) used to rewrite `item_paths`.
     pub(super) module_paths: BTreeSet<String>,
+    pub(super) params: super::phantom::Params,
 }
 
 impl Index {
     pub(super) fn build(checked: &CheckedProgram) -> Index {
-        let mut index = Index::default();
+        let mut index = Index {
+            params: super::phantom::Params::of(&checked.facts),
+            ..Index::default()
+        };
         let mut raws: Vec<RawItem> = Vec::new();
         index.walk_module(
             checked,

@@ -3,7 +3,7 @@
 | Champ | Valeur |
 |---|---|
 | Identifiant | `RFC-IR-NATIVE-HOST` (numéro d'ADR seulement après acceptation) |
-| Statut | **`PROPOSED`** — aucune implémentation, aucune décision |
+| Statut | **`PROPOSED`** — seul le lot 1 est implémenté (accord du responsable, limité à ce lot) ; aucune acceptation de la RFC, D1a inchangée, lots 2 à 4 non implémentés |
 | Date | 2026-12-22 |
 | Auteur | agent de développement |
 | Modifierait | D1a (DECISIONS-2026-12-06) : « pas de FFI directe depuis l'IR/JIT » |
@@ -69,3 +69,10 @@ Le lot 1 ne demande pas de modifier D1a : il ne donne aucun accès au système.
 4. Ces moteurs sont-ils des outils de développement de confiance pour du code
    natif de dépendances tierces ? Sinon, le processus séparé doit précéder le
    lot 2.
+## 7. État d'implémentation
+
+Seul le **lot 1** est implémenté
+([rapport](../reports/T14-T15-IR-EXTERN-DECLARED-2026-12-22.md)). §1 décrit
+l'état antérieur. NH-1 à NH-7 ne sont pas implémentées : il n'existe ni table
+hôte, ni capacité, ni code natif. La question 1 du §6 a reçu l'accord du
+responsable ; les questions 2 à 4 restent ouvertes.

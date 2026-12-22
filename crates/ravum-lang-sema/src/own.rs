@@ -455,8 +455,8 @@ pub(super) struct OwnChecker<'a> {
 mod checker_a;
 mod checker_b;
 mod state;
-pub use state::is_copy_type;
 use state::*;
+pub use state::{held_params, holds_resource, is_copy_type};
 
 #[cfg(test)]
 mod tests;

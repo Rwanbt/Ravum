@@ -240,6 +240,10 @@ fn channel_end(t: &Type) -> bool {
     )
 }
 
+fn is_chandle(t: &Type) -> bool {
+    matches!(t, Type::Nominal { def, .. } if *def == ravum_lang_sema::builtins::PRELUDE_CHANDLE_DEF)
+}
+
 pub fn map_ty(t: &Type) -> R<Ty> {
     // IR v1.23: an opaque handle, and a borrow of one, is the handle word.
     let direct = match t {
@@ -261,6 +265,10 @@ pub fn map_ty(t: &Type) -> R<Ty> {
     };
     if let Some(what) = wide_container {
         return unsupported(format!("{what} needs a 128-bit heap word"));
+    }
+    // ABI-3.6: `CHandle` is an opaque machine word (`usize` in publication).
+    if is_chandle(t) {
+        return Ok(Ty::Usize);
     }
     // STD-21.9 / RFC-STD-UI: handles are one packed word.
     if ravum_lang_sema::builtins::is_handle_type(t)
@@ -352,6 +360,7 @@ impl<'a> Layouts<'a> {
             || matches!(opaque_kind(t), Some(Ok(_)))
             || ravum_lang_sema::builtins::is_handle_type(t)
             || ravum_lang_sema::builtins::is_ui_node_id_type(t)
+            || is_chandle(t)
         {
             return false;
         }
@@ -700,7 +709,9 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             // A file module the loader did not expand: refused upstream by
             // the checker (`E-RES-MODDECL`); never lowered as empty.
             ItemKind::ModDecl(_) => return unsupported("unexpanded module declaration"),
-            ItemKind::Extern(_) => return unsupported("extern"),
+            // RFC-IR-NATIVE-HOST lot 1: a declaration alone runs no native
+            // code. A call is refused where it is lowered (D1a).
+            ItemKind::Extern(_) => {}
         }
     }
     // Generic functions are lowered per instance, on demand (`FnTable`).
@@ -3681,7 +3692,12 @@ impl<'a> FnLower<'a> {
             ExprKind::Char(c) => self.int_const(Ty::U32, *c as u32 as i128),
             ExprKind::Range { .. } => unsupported("range outside `for`"),
             ExprKind::Try(inner) => self.try_expr(inner),
-            ExprKind::Unsafe(_) => unsupported("unsafe"),
+            // The block is lowered only so that an extern call inside it is
+            // refused by name; the construct itself stays refused.
+            ExprKind::Unsafe(b) => {
+                self.block(b)?;
+                unsupported("unsafe")
+            }
             ExprKind::Await(inner) => self.await_expr(e, inner),
             ExprKind::SelfValue => {
                 let p = self.place(e)?;
@@ -7193,6 +7209,9 @@ impl<'a> FnLower<'a> {
     fn call(&mut self, e: &Expr, args: &[Expr]) -> R<Local> {
         match self.checked.facts.calls.get(&e.id) {
             Some(CallTarget::UserFn { item }) => {
+                if let Some(symbol) = self.checked.facts.extern_symbols.get(item) {
+                    return unsupported(format!("call to extern function `{symbol}`"));
+                }
                 let how = std::mem::replace(&mut self.future, FutureUse::Stored);
                 let is_async = self.checked.facts.async_fns.contains(item);
                 if is_async == (how == FutureUse::Stored) {
@@ -7758,6 +7777,25 @@ impl<'a> FnLower<'a> {
                 self.heap(Some(msg), HeapOp::StrClone, Some(text), None);
                 let dst = self.alloc(&t)?;
                 self.store_value(dst, 0, msg, &Type::String)?;
+                Ok(dst)
+            }
+            // ABI-3.6: the null handle is the zero word.
+            Some(CallTarget::BuiltinFn { path }) if path == "std::ffi::null" => {
+                self.int_const(Ty::Usize, 0)
+            }
+            Some(CallTarget::BuiltinFn { path })
+                if path == "std::ffi::is_null" && args.len() == 1 =>
+            {
+                let lhs = self.expr(&args[0])?;
+                let rhs = self.int_const(Ty::Usize, 0)?;
+                let dst = self.new_local(Ty::Bool);
+                self.emit(Inst::Bin {
+                    dst,
+                    op: BinOp::Eq,
+                    ty: Ty::Usize,
+                    lhs,
+                    rhs,
+                });
                 Ok(dst)
             }
             // `drop(x)`: the run heap is freed when the run ends (IR v1.3),

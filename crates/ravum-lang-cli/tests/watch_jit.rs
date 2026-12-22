@@ -481,3 +481,40 @@ fn watch_jit_watches_a_multi_file_package() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// RFC-IR-NATIVE-HOST lot 1: declarations swap like any code; an edit that
+/// adds an extern call is refused by name and the last good version stays.
+#[test]
+fn watch_jit_accepts_extern_declarations_and_refuses_a_new_extern_call() {
+    let src = "extern \"C\" {\n    fn abs(x: i32) -> i32;\n}\n\nfn check() -> i32 effects() {\n    return 1;\n}\n";
+    let dir = package("extern", src);
+    let file = dir.join("src/main.rv");
+    let (mut child, rx) = spawn(&[
+        "watch",
+        "--backend",
+        "jit",
+        "--entry",
+        "check",
+        "--max-rebuilds",
+        "2",
+        dir.to_str().unwrap(),
+    ]);
+    until(&rx, "check() -> value i32 1");
+    edit(
+        &file,
+        "effects() {\n    return 1;",
+        "effects(ffi, unsafe) {\n    return unsafe { abs(-2) };",
+    );
+    until(&rx, "call to extern function `abs`");
+    // A changed declaration that is still never called is adopted.
+    std::thread::sleep(Duration::from_millis(30));
+    std::fs::write(
+        &file,
+        src.replace("fn abs(x: i32) -> i32", "fn abs(x: i64) -> i64")
+            .replace("return 1;", "return 3;"),
+    )
+    .unwrap();
+    let lines = until(&rx, "check() -> ");
+    assert!(lines.last().unwrap().ends_with("value i32 3"), "{lines:?}");
+    assert!(child.wait().unwrap().success());
+}

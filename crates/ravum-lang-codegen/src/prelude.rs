@@ -26,6 +26,15 @@ pub const PRELUDE: &str = concat!(
 // weakens a check.
 // ---------------------------------------------------------------------------
 
+/// Mentions the type parameters `M` in a field of type `T`.
+pub trait RvUse<M> {
+    type Out;
+}
+
+impl<T, M> RvUse<M> for T {
+    type Out = T;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub message: String,

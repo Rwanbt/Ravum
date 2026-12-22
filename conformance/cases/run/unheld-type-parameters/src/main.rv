@@ -1,0 +1,50 @@
+use std::io;
+use std::sync;
+
+struct Tag<T> { n: i64 }
+
+struct Empty<T> {}
+
+enum Side<T> { Left, Right }
+
+enum Sized<T> { Some(i64), Nothing }
+
+struct Tree<T> { kids: Vec<Tree<T>> }
+
+struct Link<T> { to: Option<Handle<T>>, n: i64 }
+
+struct Holder { tag: Tag<Sender<i64>>, side: Side<String>, empty: Empty<i64> }
+
+fn take(t: Tag<String>) -> i64 {
+    t.n
+}
+
+fn follow(l: Link<String>) -> i64 {
+    l.n
+}
+
+fn weigh(s: &Side<i64>) -> i64 {
+    match s {
+        Side::Left => 1,
+        Side::Right => 2,
+    }
+}
+
+fn main() {
+    let t: Tag<String> = Tag { n: 1 };
+    let first: i64 = take(t);
+    let _again: i64 = take(t);
+    io::println(&first.to_string());
+
+    let side: Side<i64> = Side::Right;
+    io::println(&weigh(&side).to_string());
+
+    let l: Link<String> = Link { to: Option::None, n: 3 };
+    let _once: i64 = follow(l);
+    io::println(&follow(l).to_string());
+
+    let h = Holder { tag: Tag { n: 4 }, side: Side::Left, empty: Empty {} };
+    let _copy = h.clone();
+    let _tree: Tree<i64> = Tree { kids: Vec::new() };
+    let _sized: Sized<bool> = Sized::Nothing;
+}

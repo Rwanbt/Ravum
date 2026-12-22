@@ -270,6 +270,7 @@ impl Buf {
 mod builtins;
 mod index;
 mod names;
+mod phantom;
 
 use builtins::*;
 use index::*;

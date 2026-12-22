@@ -69,7 +69,7 @@ pub mod number_parse {
 mod own;
 pub mod reload;
 
-pub use own::{check_ownership, copy_types, is_copy_type};
+pub use own::{check_ownership, copy_types, held_params, holds_resource, is_copy_type};
 pub mod resolve;
 mod traps;
 pub mod typeck;

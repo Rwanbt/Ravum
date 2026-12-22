@@ -149,6 +149,20 @@ pub fn chandle_type() -> Type {
     opaque_type(PRELUDE_CHANDLE_DEF, "CHandle")
 }
 
+/// OWN-6.14: the opaque runtime resources of the prelude. Their Rust types are
+/// neither `Clone`, `PartialEq` nor `Debug`.
+pub(crate) const RESOURCE_DEFS: &[NodeId] = &[
+    PRELUDE_TCP_LISTENER_DEF,
+    PRELUDE_TCP_STREAM_DEF,
+    PRELUDE_JOIN_HANDLE_DEF,
+    PRELUDE_CHANNEL_DEF,
+    PRELUDE_SENDER_DEF,
+    PRELUDE_RECEIVER_DEF,
+    PRELUDE_HTTP_REQUEST_DEF,
+    PRELUDE_HTTP_RESPONSE_DEF,
+    PRELUDE_FUTURE_DEF,
+];
+
 /// Types opaques génériques du prélude : nom et `NodeId` réservé.
 pub const PRELUDE_GENERIC_OPAQUES: &[(&str, NodeId)] = &[
     ("JoinHandle", PRELUDE_JOIN_HANDLE_DEF),
