@@ -20,11 +20,12 @@ const IR_CONSTRUCTS: &[(&str, &str)] = &[
     ("std::io::println", "Inst::Print"),
     ("std::io::eprintln", "Inst::Print"),
     ("std::process::exit", "Term::Exit (IR 1.22)"),
+    ("std::thread::spawn", "Inst::Spawn (IR 1.25)"),
+    ("std::thread::join", "Inst::Join (IR 1.25)"),
 ];
 
 /// Module prefixes the IR refuses by design, with the decision behind it.
 const REFUSED: &[(&str, &str)] = &[
-    ("std::thread::", "D1b: no thread in the IR"),
     // `std::sync` channels of `i64` and blocking `std::net` are
     // [`HANDLE_LOWERED`] (DEC-1220-1); what returns a `Future` is not.
     ("std::net::accept_async", "opaque `Future`: lot c"),
@@ -346,7 +347,7 @@ fn v3_appends_the_handle_operations_without_reindexing() {
 fn http_preserves_the_v3_prefix() {
     let v3 = std_host_table_v3();
     let current = std_host_table();
-    assert_eq!(current.version, "ravum-std-host-4");
+    assert_eq!(current.version, "ravum-std-host-5");
     assert_eq!(&current.ops[..v3.ops.len()], v3.ops);
     assert_eq!(StdHost::legacy_v3(vec![]).table(), &v3);
 }

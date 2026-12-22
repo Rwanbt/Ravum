@@ -1,6 +1,6 @@
 //! `lower_for` / `compile_source_for`: only what the entry reaches must be
-//! covered by the IR. An uncovered construct elsewhere (here `thread::spawn`,
-//! which the IR still refuses by design, decision D1b; `env::args` and
+//! covered by the IR. An uncovered construct elsewhere (here a tuple
+//! argument of `thread::spawn`, still refused in IR 1.25; `env::args` and
 //! `process::exit` lower since UI-D30 and IR 1.22) does not
 //! block an entry that never calls it; an entry that does reach an uncovered
 //! construct is refused, naming the function; the strict `compile_source`
@@ -22,9 +22,9 @@ fn total(n: i64) -> i64 {
 }
 fn helper(i: i64) -> i64 { i * 2 }
 fn compute() -> i64 { total(10) }
-fn work(x: i64) -> i64 { x }
+fn work(x: (i64, i64)) -> i64 { x.0 }
 fn argc() -> usize {
-    let h: JoinHandle<i64> = thread::spawn(work, 1);
+    let h: JoinHandle<i64> = thread::spawn(work, (1, 2));
     thread::join(h) as usize
 }
 fn uses_argc() -> i64 { argc() as i64 }
@@ -63,11 +63,11 @@ fn an_entry_that_avoids_host_io_lowers_and_runs() {
 fn an_entry_that_reaches_host_io_is_refused_naming_the_function() {
     let w = unsupported(compile_source_for(SOURCE, &["uses_argc"]));
     assert!(
-        w.contains("std::thread::spawn") && w.contains("in `argc`"),
+        w.contains("aggregate argument") && w.contains("in `argc`"),
         "{w}"
     );
     let w = unsupported(compile_source_for(SOURCE, &["main"]));
-    assert!(w.contains("std::thread::spawn"), "{w}");
+    assert!(w.contains("aggregate argument"), "{w}");
     // Several entries: one reaching host I/O is enough to refuse.
     let w = unsupported(compile_source_for(SOURCE, &["compute", "uses_argc"]));
     assert!(w.contains("in `argc`"), "{w}");
@@ -76,7 +76,7 @@ fn an_entry_that_reaches_host_io_is_refused_naming_the_function() {
 #[test]
 fn the_strict_lowering_still_refuses_the_whole_program() {
     let w = unsupported(compile_source(SOURCE));
-    assert!(w.contains("std::thread::spawn"), "{w}");
+    assert!(w.contains("aggregate argument"), "{w}");
 }
 
 #[test]

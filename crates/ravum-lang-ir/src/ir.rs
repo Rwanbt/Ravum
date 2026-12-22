@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.24";
+pub const IR_VERSION: &str = "ravum-ir-1.25";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -59,9 +59,13 @@ pub enum Opaque {
     HttpRequest,
     /// A received HTTP response.
     HttpResponse,
+    /// IR v1.25: `JoinHandle<T>`. Owned by the engine's scheduler, never by
+    /// the host: it has no host operation and is not in [`Opaque::ALL`].
+    JoinHandle,
 }
 
 impl Opaque {
+    /// The kinds the standard host manages.
     pub const ALL: [Opaque; 7] = [
         Opaque::ChannelI64,
         Opaque::SenderI64,
@@ -81,6 +85,7 @@ impl Opaque {
             Opaque::TcpStream => "TcpStream",
             Opaque::HttpRequest => "HttpRequest",
             Opaque::HttpResponse => "HttpResponse",
+            Opaque::JoinHandle => "JoinHandle",
         }
     }
     /// Kind tag stored in the top byte of a handle word (never 0).
@@ -93,6 +98,7 @@ impl Opaque {
             Opaque::TcpStream => 0xA5,
             Opaque::HttpRequest => 0xA6,
             Opaque::HttpResponse => 0xA7,
+            Opaque::JoinHandle => 0xA8,
         }
     }
 }
@@ -529,16 +535,27 @@ pub struct HostOpSig {
 }
 
 /// Version of [`std_host_table`].
-pub const STD_HOST_VERSION: &str = "ravum-std-host-4";
+pub const STD_HOST_VERSION: &str = "ravum-std-host-5";
 
-/// The current standard host table (UI-D30, D6 and DEC-1220-1). Indices are
+/// The current standard host table: the operations of v4, run under the
+/// deterministic scheduler (RFC-IR-DET-SCHEDULER, IRS-1).
+pub fn std_host_table() -> HostTable {
+    HostTable {
+        version: STD_HOST_VERSION.into(),
+        scheduler: true,
+        ..std_host_table_v4()
+    }
+}
+
+/// The v4 standard host table (blocking HTTP, no threads), for modules
+/// lowered against it. The current standard host table (UI-D30, D6 and DEC-1220-1). Indices are
 /// part of the wire format: append only. The table version is checked
 /// exactly.
-pub fn std_host_table() -> HostTable {
+pub fn std_host_table_v4() -> HostTable {
     use HostTy::{Handle, Str, Unit};
     use Opaque::{HttpRequest, HttpResponse, TcpStream};
     let mut table = std_host_table_v3();
-    table.version = STD_HOST_VERSION.into();
+    table.version = "ravum-std-host-4".into();
     let mut add = |name: &str, kind, ret| {
         table.ops.push(HostOpSig {
             name: name.into(),
@@ -664,6 +681,7 @@ pub fn std_host_table_v1() -> HostTable {
         ret,
     };
     HostTable {
+        scheduler: false,
         version: "ravum-std-host-1".into(),
         ops: vec![
             op("std::env::args", vec![], HostTy::StrVec),
@@ -687,6 +705,11 @@ pub fn std_host_table_v1() -> HostTable {
 pub struct HostTable {
     pub version: String,
     pub ops: Vec<HostOpSig>,
+    /// IR v1.25 (IRS-1): the host accepts to run under the deterministic
+    /// scheduler. A module with threads declares it, so a host without it is
+    /// refused, like any other table mismatch, before the first instruction.
+    #[serde(default)]
+    pub scheduler: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -768,6 +791,20 @@ pub enum Inst {
         ok: Local,
         value: Option<Local>,
         message: Local,
+    },
+    /// IR v1.25 (IRS-2): start `func(args)` on a new fiber and yield. `dst`
+    /// is its `JoinHandle`. Arguments are scalars and heap handles: a frame
+    /// address belongs to the fiber that made it.
+    Spawn {
+        dst: Local,
+        func: FuncId,
+        args: Vec<Local>,
+    },
+    /// Yield, wait for the fiber of `handle` to end, and consume the handle.
+    /// `dst` receives its result; `None` discards it (the handle's drop).
+    Join {
+        dst: Option<Local>,
+        handle: Local,
     },
     /// IR v1.3: `h[i] = x` (traps `index out of bounds`).
     VecSet {
@@ -909,6 +946,8 @@ impl Inst {
             | Inst::StrReplace { .. }
             | Inst::StrParse { .. }
             | Inst::HostOpCall { .. }
+            | Inst::Spawn { .. }
+            | Inst::Join { .. }
             | Inst::UiNode { .. }
             | Inst::UiRetire { .. }
             | Inst::UiEmit { .. }
@@ -1222,6 +1261,65 @@ impl Module {
                                 || f.locals[*message as usize] != Ty::Obj
                             {
                                 return Err(format!("{}: mistyped string parse", f.name));
+                            }
+                        }
+                        Inst::Spawn { dst, func, args } => {
+                            let local = |l: Local| {
+                                f.locals
+                                    .get(l as usize)
+                                    .copied()
+                                    .ok_or_else(|| format!("{}: local {l} out of range", f.name))
+                            };
+                            if !self.host.as_ref().is_some_and(|h| h.scheduler) {
+                                return Err(format!(
+                                    "{}: thread without a scheduler in the host table",
+                                    f.name
+                                ));
+                            }
+                            let callee = self.functions.get(*func as usize).ok_or_else(|| {
+                                format!("{}: spawn of an unknown function", f.name)
+                            })?;
+                            if args.len() != callee.params as usize {
+                                return Err(format!(
+                                    "{}: wrong arity spawning {}",
+                                    f.name, callee.name
+                                ));
+                            }
+                            for (i, a) in args.iter().enumerate() {
+                                let t = local(*a)?;
+                                if t == Ty::Ptr || t != callee.locals[i] {
+                                    return Err(format!(
+                                        "{}: argument of the fiber {} cannot cross",
+                                        f.name, callee.name
+                                    ));
+                                }
+                            }
+                            if callee.ret == Ty::Ptr
+                                || local(*dst)? != Ty::Handle(Opaque::JoinHandle)
+                            {
+                                return Err(format!(
+                                    "{}: mistyped spawn of {}",
+                                    f.name, callee.name
+                                ));
+                            }
+                        }
+                        Inst::Join { dst, handle } => {
+                            let local = |l: Local| {
+                                f.locals
+                                    .get(l as usize)
+                                    .copied()
+                                    .ok_or_else(|| format!("{}: local {l} out of range", f.name))
+                            };
+                            if local(*handle)? != Ty::Handle(Opaque::JoinHandle) {
+                                return Err(format!(
+                                    "{}: join of something else than a handle",
+                                    f.name
+                                ));
+                            }
+                            if let Some(d) = dst {
+                                if local(*d)? == Ty::Ptr {
+                                    return Err(format!("{}: join result cannot cross", f.name));
+                                }
                             }
                         }
                         Inst::HostOpCall {

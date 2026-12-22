@@ -404,6 +404,7 @@ impl HotEngine {
                 scratch2: 0,
                 stack_floor: 0,
                 stack_budget: 0,
+                fiber: 0,
             },
             kind,
             // A real-time entry gets a bounded budget per call; editor-side
@@ -449,6 +450,7 @@ impl HotEngine {
             scratch2: 0,
             stack_floor: 0,
             stack_budget: 0,
+            fiber: 0,
         };
         exec::call1::<usize, u8>(
             v.table[slot] as *const u8,
@@ -590,6 +592,12 @@ impl HotEngine {
     ) -> Result<(Box<Version>, UpdateReport), Refusal> {
         let started = Instant::now();
         ir.validate().map_err(Refusal::Invalid)?;
+        // IRS-6: replacing code under suspended threads is not covered yet.
+        if let Some(f) = crate::first_thread_use(ir) {
+            return Err(Refusal::Invalid(format!(
+                "threads are not supported under hot swap yet (IRS-6), in `{f}`"
+            )));
+        }
         // UI-D30: host operations only in an on-demand entry run by the
         // editor with a host; real-time and UI host-call entries refuse them
         // by name (INV-05: no host call on the audio thread).
@@ -896,6 +904,7 @@ impl HotEngine {
             scratch2: 0,
             stack_floor: 0,
             stack_budget: 0,
+            fiber: 0,
         };
         exec::call2::<usize, usize, u8>(
             version.table[slot] as *const u8,

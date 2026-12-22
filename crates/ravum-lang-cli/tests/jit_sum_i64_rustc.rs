@@ -1,6 +1,6 @@
 //! Decision D6 (2026-12-08), STD-6.9: `math::sum_i64(&v) -> i128` is an
 //! exact sum. The publication runtime and the standard host may sum large
-//! vectors in parallel (no thread in the IR, D1b). The three engines print
+//! vectors in parallel (no thread in the program, D6). The three engines print
 //! the same bytes, including sums beyond `i64` and 300,000 elements.
 
 use std::process::Command;
@@ -85,7 +85,7 @@ fn sum_i64_is_exact_and_byte_identical_on_three_engines() {
 
     let ir = compile_source(SOURCE).unwrap();
     let table = ir.host.as_ref().expect("sum requires the standard host");
-    assert_eq!(table.version, "ravum-std-host-4");
+    assert_eq!(table.version, "ravum-std-host-5");
     let (sum_op, sig) = table
         .ops
         .iter()

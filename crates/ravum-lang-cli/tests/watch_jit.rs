@@ -385,8 +385,8 @@ fn watch_jit_watches_a_multi_file_package() {
     let lines = until(&rx, "check() -> ");
     assert!(lines.last().unwrap().ends_with("value i64 37"), "{lines:?}");
 
-    // Adversarial: the entry now reaches a construct the IR still refuses
-    // (`thread::spawn`, decision D1b): refused, naming the construct and the function;
+    // Adversarial: the entry now starts a thread, which hot swap does not
+    // cover yet (IRS-6): refused, naming the reason and the function;
     // the previous version stays active.
     let text = std::fs::read_to_string(&root).unwrap().replace(
         "fn check() -> i64 {\n    calc::square(6) + env::args().len() as i64",
@@ -398,7 +398,8 @@ fn watch_jit_watches_a_multi_file_package() {
     assert!(
         lines
             .iter()
-            .any(|l| l.contains("std::thread::spawn") && l.contains("(in `bye`)")),
+            .any(|l| l.contains("threads are not supported under hot swap")
+                && l.contains("in `bye`")),
         "{lines:?}"
     );
     let _ = child.wait();
