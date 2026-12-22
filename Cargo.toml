@@ -65,3 +65,8 @@ ravum-lang-lsp = { path = "crates/ravum-lang-lsp" }
 [profile.dev]
 debug = 1
 incremental = false
+
+# Artifacts are hashed at every activation (P0: exact identity). Unoptimized,
+# SHA-256 runs at ~16 MB/s and a Linux module is ~4 MiB: about 0.25 s each.
+[profile.dev.package.sha2]
+opt-level = 3
