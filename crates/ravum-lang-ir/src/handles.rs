@@ -318,7 +318,7 @@ impl Handles {
         }
         self.waiting = true;
         Err(Fault(
-            "deadlock: `sync::recv` would wait forever: the channel is empty, a `Sender<i64>` \
+            "deadlock: `sync::recv` would wait forever: the channel is empty, a `Sender` \
              is still alive and no thread of this program can use it"
                 .into(),
         ))

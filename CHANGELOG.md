@@ -13,6 +13,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   delivery. A live local peer with no outstanding bytes still faults.
 
 ### Added
+- IR channels carry scalars of at most 64 bits, `String` and arena
+  `Handle`s, and a thread can take a tuple holding channel ends (159/163).
+  Assigning a host handle, previously lowered into a runtime fault, is now
+  refused.
 - IR 1.26 runs `task::block_on`, `task::spawn`, `task::yield_now` and
   `.await` of an `async fn` with the publication's FIFO order in the
   interpreter and the JIT. Standard host v6 adds directly awaited TCP and
