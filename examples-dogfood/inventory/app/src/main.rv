@@ -1,0 +1,20 @@
+// Stock valuation across modules and a local dependency.
+mod stock;
+
+use std::io;
+use stock::Item;
+use units::money::Cents;
+
+fn main() {
+    let mut items: Vec<Item> = Vec::new();
+    items.push(Item::new("bolt", 12, 400));
+    items.push(Item::new("saw", 1999, 3));
+    let total: Cents = stock::value(&items);
+    io::println(total.show().as_str());
+}
+
+test fn values_stock() {
+    let mut items: Vec<Item> = Vec::new();
+    items.push(Item::new("a", 5, 3));
+    assert_eq(stock::value(&items).value, 15);
+}

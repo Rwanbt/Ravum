@@ -1,0 +1,59 @@
+// Order life cycle as a state machine with rejected transitions.
+use std::io;
+
+enum State {
+    Created,
+    Paid(i64),
+    Shipped(String),
+    Cancelled,
+}
+
+enum Event {
+    Pay(i64),
+    Ship(String),
+    Cancel,
+}
+
+fn step(state: State, event: Event) -> Result<State, Error> {
+    match state {
+        State::Created => match event {
+            Event::Pay(amount) => Ok(State::Paid(amount)),
+            Event::Cancel => Ok(State::Cancelled),
+            _ => Err(Error::new("order not paid")),
+        },
+        State::Paid(amount) => match event {
+            Event::Ship(code) => Ok(State::Shipped(code)),
+            Event::Cancel => Ok(State::Cancelled),
+            _ => Err(Error::new("already paid")),
+        },
+        _ => Err(Error::new("order closed")),
+    }
+}
+
+fn name(state: &State) -> String {
+    match state {
+        State::Created => String::from("created"),
+        State::Paid(_) => String::from("paid"),
+        State::Shipped(_) => String::from("shipped"),
+        State::Cancelled => String::from("cancelled"),
+    }
+}
+
+fn main() -> Result<(), Error> {
+    let mut s = State::Created;
+    io::println(name(&s).as_str());
+    s = step(s, Event::Pay(40))?;
+    io::println(name(&s).as_str());
+    s = step(s, Event::Ship(String::from("TRK1")))?;
+    io::println(name(&s).as_str());
+    match step(s, Event::Cancel) {
+        Ok(_) => io::println("unexpected"),
+        Err(e) => io::println(e.message.as_str()),
+    }
+    Ok(())
+}
+
+test fn cannot_ship_unpaid() {
+    let r = step(State::Created, Event::Ship(String::from("t")));
+    assert(r.is_err());
+}

@@ -1,0 +1,32 @@
+// Hot-reloadable word counter driven by stdin.
+struct State {
+    lines: i64,
+    words: i64,
+}
+
+fn init() -> State {
+    State {
+        lines: 0,
+        words: 0
+    }
+}
+
+fn step(state: State, line: String) -> State {
+    let mut words = state.words;
+    for w in line.split(" ") {
+        if !w.is_empty() {
+            words += 1;
+        }
+    }
+    State {
+        lines: state.lines + 1,
+        words: words
+    }
+}
+
+fn main() {}
+
+test fn counts_words() {
+    let s = step(init(), String::from("a  b c"));
+    assert_eq(s.words, 3);
+}

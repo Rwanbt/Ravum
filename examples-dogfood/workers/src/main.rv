@@ -1,0 +1,59 @@
+// Fan work out to threads and collect results through a channel.
+use std::io;
+use std::sync;
+use std::thread;
+
+// A tuple, not a struct: see finding F1 in the dogfood report.
+fn count_primes(job: (i64, i64, Sender<i64>)) -> () {
+    match job {
+        (low, high, out) => count(low, high, &out),
+    }
+}
+
+fn count(low: i64, high: i64, out: &Sender<i64>) {
+    let mut found: i64 = 0;
+    let mut n = low;
+    while n < high {
+        let mut d: i64 = 2;
+        let mut prime = n > 1;
+        while prime && d * d <= n {
+            if n % d == 0 {
+                prime = false;
+            }
+            d += 1;
+        }
+        if prime {
+            found += 1;
+        }
+        n += 1;
+    }
+    let _sent = sync::send(out, found);
+}
+
+fn run(limit: i64) -> i64 {
+    let ch: Channel<i64> = sync::channel();
+    let mut handles: Vec<JoinHandle<()>> = Vec::new();
+    let quarter = limit / 4;
+    for i in 0..4 {
+        let k = i as i64;
+        let job = (k * quarter, (k + 1) * quarter, sync::sender(&ch));
+        handles.push(thread::spawn(count_primes, job));
+    }
+    let rx = sync::receiver(ch);
+    let mut total: i64 = 0;
+    loop {
+        match sync::recv(&rx) {
+            Some(v) => total += v,
+            None => break,
+        }
+    }
+    total
+}
+
+fn main() {
+    io::println(run(40000).to_string().as_str());
+}
+
+test fn small_range() {
+    assert_eq(run(100), 25);
+}

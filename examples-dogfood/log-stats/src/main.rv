@@ -1,0 +1,58 @@
+// Count log lines per level and report the slowest request.
+use std::io;
+use std::string;
+
+struct Report {
+    levels: Map<String, i64>,
+    slowest_ms: i64,
+    slowest_path: String,
+}
+
+fn analyse(log: &str) -> Result<Report, Error> {
+    let mut r = Report {
+        levels: Map::new(),
+        slowest_ms: 0,
+        slowest_path: String::new()
+    };
+    for line in log.lines() {
+        let parts = line.split(" ");
+        if parts.len() != 3 {
+            continue;
+        }
+        let n = match r.levels.get(&parts[0]) {
+            Some(c) => *c,
+            None => 0,
+        };
+        let _old = r.levels.insert(parts[0].clone(), n + 1);
+        let ms = string::parse_i64(parts[2].as_str())?;
+        if ms > r.slowest_ms {
+            r.slowest_ms = ms;
+            r.slowest_path = parts[1].clone();
+        }
+    }
+    Ok(r)
+}
+
+fn sample() -> String {
+    String::from("INFO /a 12\nWARN /b 250\nINFO /c 3\nERROR /d 90")
+}
+
+fn main() -> Result<(), Error> {
+    let r = analyse(sample().as_str())?;
+    for (level, count) in &r.levels {
+        let mut row = level.clone();
+        row.push_str(": ");
+        row.push_str((*count).to_string().as_str());
+        io::println(row.as_str());
+    }
+    io::println(r.slowest_path.as_str());
+    io::println(r.slowest_ms.to_string().as_str());
+    Ok(())
+}
+
+test fn finds_slowest() -> Result<(), Error> {
+    let r = analyse("INFO /x 1\nINFO /y 9")?;
+    assert_eq(r.slowest_path, "/y");
+    assert_eq(r.levels.len(), 1);
+    Ok(())
+}
