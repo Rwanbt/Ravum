@@ -5,7 +5,7 @@
 >
 > Ce document est une **candidate**. Il **ne ratifie aucun ADR** (notamment pas ADR-008 « concurrence, synchronisation et annulation » ni ADR-024 « thread audio »).
 >
-> **Révision du 2026-11-19.** Les décisions [D-18-2](../../docs/decision/DECISIONS-2026-11-18.md) et [D-19-3](../../docs/decision/DECISIONS-2026-11-19.md) mettent la concurrence dans la 1.0 ([`RFC-E11-CONCURRENCY`](../../docs/rfc/RFC-E11-CONCURRENCY.md)). La phase 1 (threads et canaux, [`stdlib.md`](stdlib.md) §18) est implémentée ; la phase 2 (`async`) ne l'est pas encore.
+> **Révision du 2026-11-19.** Les décisions [D-18-2](../../docs/decision/DECISIONS-2026-11-18.md) et [D-19-3](../../docs/decision/DECISIONS-2026-11-19.md) mettent la concurrence dans la 1.0 ([`RFC-E11-CONCURRENCY`](../../docs/rfc/RFC-E11-CONCURRENCY.md)). La phase 1 (threads et canaux, [`stdlib.md`](stdlib.md) §18) est implémentée ; la phase 2 (`async`) aussi (§6).
 
 ## 1. Décision : threads et canaux, sans état partagé
 
@@ -19,6 +19,8 @@
 
 ```rv
 // POSITIF — un thread de calcul, résultat rendu par join
+use std::io;
+use std::thread;
 fn carre(n: i64) -> i64 effects() { return n * n; }
 fn main() -> () effects(io, thread, alloc) {
     let h: JoinHandle<i64> = thread::spawn(carre, 12);

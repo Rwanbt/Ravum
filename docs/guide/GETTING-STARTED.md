@@ -7,6 +7,11 @@
 > `214bf5e` est le HEAD au moment des mesures ; il peut avoir avancé depuis, et
 > ce guide ne décrit alors pas les commits postérieurs.
 >
+> **Mise à jour du 2026-12-22.** Les passages sur la concurrence, le réseau,
+> l'asynchrone (§1, §9.2, §10.1) et `watch` (§4.5, §10.6) ont été corrigés
+> contre le binaire de la branche `fix/watch-jit-packages` sur Linux x86-64 ;
+> le reste du guide date de la passe ci-dessous et n'a pas été rejoué.
+>
 > **Les commandes de ce guide ont été exécutées le 2026-11-14** sur Windows 11
 > x86-64, sous la forme indiquée ou — pour les exemples — sur des copies (voir
 > §4), sauf mention explicite `NOT_RUN`. Les **commandes génériques**
@@ -34,7 +39,7 @@
 | Paquet minimal, `check`/`build`/`run`/`test`/`fmt`/`lint`/`doc`/`cache`/`doctor`/`lsp` | `watch` en fonctionnement continu, `--filter`, profils `pure`, débogueur, couverture |
 | Sortie texte, sortie JSON `schema_version: 1`, timings | Mesures de performance de référence (voir [`../reports/LANG-TIMINGS.md`](../reports/LANG-TIMINGS.md)) |
 | Les 10 exemples de [`examples/`](../../examples/) exécutés | LSP à l'échelle en profil release : **mesuré** (p95 163,5 ms à 5 110 lignes), cible 50 ms non tenue |
-| Refus explicites (threads, `async`, traits, FFI non scalaire) | Audit externe, signature, Go/No-Go humain |
+| Threads et canaux, réseau local, `async` (§10.1) ; refus explicites (traits, closures, FFI non scalaire) | Audit externe, signature, Go/No-Go humain |
 
 Ce guide décrit **un sous-ensemble**. La surface exacte est
 [`../../spec/language/unsupported.md`](../../spec/language/unsupported.md)
@@ -351,12 +356,16 @@ n'a **pas** été exercé ici (`NOT_RUN`).
 
 ### 4.5 `watch` — reconstruction sur modification
 
-`watch` (alias `dev`) reconstruit à chaque changement de source, avec
-`--run` pour relancer. **Le rechargement à chaud du langage est un redémarrage :
-aucun état n'est préservé** ([`../reports/LANGUAGE-CORE-STATUS.md`](../reports/LANGUAGE-CORE-STATUS.md)
-§1.4, [`unsupported.md`](../../spec/language/unsupported.md) §5). Cette commande
-n'a **pas** été exercée dans cette passe (`NOT_RUN`) ; voir
-`scripts/watch-fail-closed-check.ps1` pour le contrat fail-closed déjà outillé.
+`watch` (alias `dev`) reconstruit à chaque changement de source
+(`ravum-lang help watch`) :
+
+| Commande | Effet |
+|---|---|
+| `watch [PATH] [--run]` | reconstruit ; `--run` relance le programme. C'est un **redémarrage**, sans état préservé |
+| `watch [PATH] --reload` | remplace le code dans le processus en cours et **conserve l'état**, pour un programme avec contrat de rechargement (`State`, `init`, `step`, [`reload.md`](../../spec/language/reload.md)) |
+| `watch [PATH] --backend jit [--entry NAME]` | backend de développement : recompile les seules fonctions modifiées et rejoue l'entrée ; ce qu'il ne couvre pas est refusé par son nom |
+
+Dans tous les modes, une version refusée laisse la précédente en place.
 
 ### 4.6 Cible `wasm32-wasip1` — `NOT_RUN` en local
 
@@ -615,8 +624,8 @@ R10). Aucun code n'est donc promis comme définitif.
 | Programme | Diagnostic | Où |
 |---|---|---|
 | `let x: i32 = "texte";` | `E-TYP-MISMATCH` + `W-OWN-UNUSED-VARIABLE` | texte (stderr) et JSON (stdout), exit 1 |
-| `let t = thread::spawn(work);` | `E-RES-UNKNOWN` (nom `thread`) + `E-TYP-CALL` (fonction utilisée comme valeur) | exit 1 |
-| `async fn f()` | `E-UNSUPPORTED-ASYNC` | exit 1 |
+| `thread::spawn(work)` sans `use std::thread;` | `E-RES-UNKNOWN` (module hors portée) | exit 1 |
+| `async { 1 }` (bloc) | `E-UNSUPPORTED-ASYNC` | exit 1 |
 | `trait T { ... }` | `E-UNSUPPORTED-TRAIT` | exit 1 |
 | paquet sans lockfile + `--locked` | `E-MOD-MISSING` | exit 1 |
 | `io` sous profil `rt` | `E-EFF-PROFILE` | exit 1 |
@@ -637,16 +646,36 @@ lire `diagnostics[].code`, pas le message.
 
 ### 10.1 Concurrence, réseau, asynchrone
 
-**`UNSUPPORTED`, refusé par le vérificateur, jamais silencieux** :
+Disponibles, dans des limites précises :
 
-- **threads** : `thread::spawn`, `JoinHandle`, `AtomicUsize`, `Mutex`, `RwLock`,
-  `Arc`, canaux → `E-RES-UNKNOWN` (§9.2) ; `CONC-1.1` : mono-thread ;
-- **réseau** : effet `net`, toute API réseau → `E-UNSUPPORTED-EFFECT` ;
-- **async/await** : `async fn`, `.await` → `E-UNSUPPORTED-ASYNC` ;
-- **macros** (`macro_rules!`, `#[derive]`, attributs), **traits**, **closures**,
-  `static`, alias de type, `union`, `where`, génériques bornés → codes dédiés.
+| Besoin | API | Exemple |
+|---|---|---|
+| Threads et canaux, sans état partagé | `use std::thread;`, `use std::sync;` ([`stdlib.md`](../../spec/language/stdlib.md) §18) | [`workers`](../../examples-dogfood/workers) |
+| TCP texte et HTTP/1.1 en clair, bloquants | `use std::net;`, `use std::http;` (§17, §19) | [`http-service`](../../examples-dogfood/http-service) |
+| `async fn`, `.await`, exécuteur mono-thread | `use std::task;` ([`concurrency.md`](../../spec/language/concurrency.md) §6) | [`async-echo`](../../examples-dogfood/async-echo) |
 
-Table exhaustive : [`unsupported.md`](../../spec/language/unsupported.md) §2–§5.
+```rv
+use std::io;
+use std::thread;
+
+fn carre(n: i64) -> i64 { return n * n; }
+
+fn main() {
+    let h: JoinHandle<i64> = thread::spawn(carre, 12);
+    io::println(thread::join(h).to_string().as_str());
+}
+```
+
+Le prélude fournit aussi `Map<K, V>` (§20 de `stdlib.md`) et les
+`Arena`/`Handle` ([`log-stats`](../../examples-dogfood/log-stats),
+[`scene-tree`](../../examples-dogfood/scene-tree)).
+
+**Refusés par le vérificateur** : `Mutex`, `RwLock`, `Arc`, atomiques
+(`E-RES-UNKNOWN`), bloc `async` et méthode `async` (`E-UNSUPPORTED-ASYNC`),
+macros, traits, closures, `static`, alias de type, `union`, `where`,
+génériques bornés (codes dédiés). Pas de TLS, d'UDP ni de HTTP/2.
+
+Table : [`unsupported.md`](../../spec/language/unsupported.md) §2–§5.
 
 ### 10.2 FFI : scalaire uniquement, et phrase TCB
 
@@ -741,7 +770,7 @@ petits paquets, `check` reste à l'échelle de la milliseconde
   ratifiée ;
 - **aucun moteur de preuves Ravum**, **aucun prouveur externe installé**, **aucun
   audit externe** ;
-- **aucune préservation d'état** au rechargement (redémarrage) ;
+- **aucune préservation d'état** hors `watch --reload` et le backend `jit` (§4.5) ;
 - **aucune revendication d'ABI stable**, **aucun support macOS x86-64 / Linux
   ARM64 / Android / iOS / navigateur WASM**
   ([`../qualification/PLATFORMS-MATRIX.md`](../qualification/PLATFORMS-MATRIX.md)
