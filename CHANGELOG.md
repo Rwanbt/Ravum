@@ -13,6 +13,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   delivery. A live local peer with no outstanding bytes still faults.
 
 ### Added
+- IR 1.25 and standard host v5 run `thread::spawn`/`join` and `i64` channels
+  between threads under the deterministic scheduler: for a seed, the
+  interpreter and the JIT print the same bytes as `run --profile det`
+  (151/163). Hot swap, aggregate values across threads and threads with
+  blocking sockets are refused by name. T14/T15 stay `PARTIAL`.
 - IR 1.24 and standard host v4 support blocking HTTP request parsing,
   request accessors and responses. The interpreter and JIT share the
   publication parser and preserve the v3 operation indices. The blocking

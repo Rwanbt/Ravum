@@ -23,6 +23,7 @@ pub mod interp;
 pub mod ir;
 pub mod lower;
 pub mod mono;
+pub mod scheduler;
 
 pub use ir::{Module, IR_VERSION};
 pub use ravum_lang_sema::ui_runtime::{UiError, UiEvent, UiQueue};

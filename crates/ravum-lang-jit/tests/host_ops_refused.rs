@@ -11,6 +11,7 @@ use ravum_lang_jit::DEFAULT_FUEL;
 
 fn table() -> HostTable {
     HostTable {
+        scheduler: false,
         version: "t".into(),
         ops: vec![
             HostOpSig {

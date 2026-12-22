@@ -938,22 +938,10 @@ impl<T> Drop for JoinHandle<T> {
 // variable nothing changes (the functions below return at once).
 mod rv_det {
     use std::cell::Cell;
-    use std::collections::BTreeSet;
     use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
-    struct State {
-        current: u64,
-        runnable: BTreeSet<u64>,
-        blocked: BTreeSet<u64>,
-        finished: BTreeSet<u64>,
-        next: u64,
-        rng: u64,
-        seed: u64,
-        clock_ms: u128,
-    }
-
     pub struct DetSched {
-        state: Mutex<State>,
+        state: Mutex<Turns>,
         turn: Condvar,
     }
 
@@ -972,47 +960,22 @@ mod rv_det {
                     Err(_) => panic!("RAVUM_DET_SEED is not a u64: {text:?}"),
                 };
                 Some(DetSched {
-                    state: Mutex::new(State {
-                        current: 0,
-                        runnable: BTreeSet::from([0]),
-                        blocked: BTreeSet::new(),
-                        finished: BTreeSet::new(),
-                        next: 1,
-                        rng: seed,
-                        seed,
-                        clock_ms: 0,
-                    }),
+                    state: Mutex::new(Turns::new(seed)),
                     turn: Condvar::new(),
                 })
             })
             .as_ref()
     }
 
-    /// SplitMix64. Its arithmetic is modulo 2^64 by definition: it is done in
-    /// `u128`, where it cannot overflow, then truncated explicitly — the
-    /// overflow checks of the program are untouched.
-    fn mod64_add(a: u64, b: u64) -> u64 {
-        ((a as u128 + b as u128) & 0xFFFF_FFFF_FFFF_FFFF) as u64
-    }
-
-    fn mod64_mul(a: u64, b: u64) -> u64 {
-        ((a as u128 * b as u128) & 0xFFFF_FFFF_FFFF_FFFF) as u64
-    }
-
-    fn splitmix64(x: &mut u64) -> u64 {
-        *x = mod64_add(*x, 0x9E37_79B9_7F4A_7C15);
-        let mut z = *x;
-        z = mod64_mul(z ^ (z >> 30), 0xBF58_476D_1CE4_E5B9);
-        z = mod64_mul(z ^ (z >> 27), 0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn me() -> u64 {
+"##,
+    include_str!("det_choice.rs"),
+    include_str!("det_state.rs"),
+    r##"    fn me() -> u64 {
         ME.with(|m| m.get())
     }
 
     impl DetSched {
-        fn lock(&self) -> MutexGuard<'_, State> {
+        fn lock(&self) -> MutexGuard<'_, Turns> {
             match self.state.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
@@ -1029,8 +992,8 @@ mod rv_det {
         }
 
         /// Choose the next thread; DET-6 when none can run but some wait.
-        fn pick<'a>(&'a self, mut st: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-            if st.runnable.is_empty() {
+        fn pick<'a>(&'a self, mut st: MutexGuard<'a, Turns>) -> MutexGuard<'a, Turns> {
+            if !st.choose_turn() {
                 if st.blocked.is_empty() {
                     return st;
                 }
@@ -1038,14 +1001,11 @@ mod rv_det {
                 drop(st);
                 panic!("deadlock (det, seed={seed})");
             }
-            let n = st.runnable.len() as u64;
-            let k = (splitmix64(&mut st.rng) % n) as usize;
-            st.current = st.runnable.iter().copied().nth(k).unwrap_or(0);
             self.turn.notify_all();
             st
         }
 
-        fn wait_turn<'a>(&'a self, mut st: MutexGuard<'a, State>, id: u64) {
+        fn wait_turn<'a>(&'a self, mut st: MutexGuard<'a, Turns>, id: u64) {
             while st.current != id {
                 st = match self.turn.wait(st) {
                     Ok(guard) => guard,
@@ -1065,8 +1025,7 @@ mod rv_det {
         pub fn block(&self) {
             let id = me();
             let mut st = self.lock();
-            st.runnable.remove(&id);
-            st.blocked.insert(id);
+            st.park(id);
             let st = self.pick(st);
             self.wait_turn(st, id);
         }
@@ -1074,16 +1033,11 @@ mod rv_det {
         /// Something a waiting thread may need happened: all of them retry.
         pub fn event(&self) {
             let mut st = self.lock();
-            let woken: Vec<u64> = std::mem::take(&mut st.blocked).into_iter().collect();
-            st.runnable.extend(woken);
+            st.wake_all();
         }
 
         pub fn spawn_id(&self) -> u64 {
-            let mut st = self.lock();
-            let id = st.next;
-            st.next += 1;
-            st.runnable.insert(id);
-            id
+            self.lock().spawn()
         }
 
         /// First instruction of a spawned thread: wait to be chosen.
@@ -1097,10 +1051,7 @@ mod rv_det {
         pub fn exit(&self) {
             let id = me();
             let mut st = self.lock();
-            st.runnable.remove(&id);
-            st.finished.insert(id);
-            let woken: Vec<u64> = std::mem::take(&mut st.blocked).into_iter().collect();
-            st.runnable.extend(woken);
+            st.finish(id);
             drop(self.pick(st));
         }
 
