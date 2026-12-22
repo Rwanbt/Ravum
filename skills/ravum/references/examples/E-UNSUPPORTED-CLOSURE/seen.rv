@@ -1,0 +1,4 @@
+fn main() {
+    let double = |x: i32| x * 2;
+    let _y = double(2);
+}
