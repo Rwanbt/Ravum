@@ -8,6 +8,15 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Fixed
+- IR: an unhandled `Err` from `main` ends the run with exit code 1 in the
+  interpreter and the JIT, as published (it printed `error: …` and returned
+  normally). `watch --backend jit` now shows `main() -> exit 1`.
+- IR: a call of type `!` coerces to any type (`let x: i32 = stop();` failed to
+  lower with an internal `mistyped copy`).
+- Published programs word their arithmetic panics as the spec does:
+  `division by zero`, `remainder by zero`, `shift out of range` (EXPR-3.2,
+  core-machine §5) instead of rustc's texts. A program's own `panic` message
+  is unchanged.
 - `watch --backend jit` withdraws a published candidate (`HotEngine::withdraw`)
   when a source or path dependency changes before the runner adopts it,
   instead of adopting code built from a superseded text.
