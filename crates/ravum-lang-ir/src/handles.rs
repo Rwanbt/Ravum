@@ -1,8 +1,7 @@
 //! IR v1.23 (DEC-1220-1): the opaque objects of [`crate::interp::StdHost`]
 //! — channels of `i64` and blocking TCP sockets — behind typed handles.
 //! `Future` and the async builtins stay refused by name (`opaque runtime
-//! type Future`): an async task scheduler has no place in the single-
-//! threaded IR (D1b), so no host handle is issued for it.
+//! type Future`) until lot 3 of RFC-IR-DET-SCHEDULER.
 //!
 //! A handle word is `tag << 56 | generation << 32 | index`: the kind tag
 //! (never 0) makes a handle of one kind useless where another is expected,
@@ -10,8 +9,9 @@
 //! reused. Every misuse is a [`Fault`]: it stops the run, it is never a
 //! value the program could take for a real answer.
 //!
-//! The IR is single-threaded (decision D1b: no thread in the IR). A blocking
-//! wait that no other part of the program could ever end — a `recv` while a
+//! One thread of the program runs at a time (IR v1.25, DEC-1221). An empty
+//! `recv` is reported as a wait ([`Handles::take_wait`]): the engine lets the
+//! other threads run first. A blocking wait that no part of the program could ever end — a `recv` while a
 //! `Sender` is still held, a read whose peer socket belongs to this same
 //! run — is therefore a deadlock: a fault naming the operation, never an
 //! invented `None` or end of stream.
@@ -153,6 +153,8 @@ impl Slot {
 /// The host-owned objects of one run. Dropping it releases them all.
 #[derive(Default)]
 pub struct Handles {
+    /// The last fault is a `recv` that another fiber may still satisfy.
+    waiting: bool,
     slots: Vec<Slot>,
     free: Vec<u32>,
     channels: Vec<ChannelState>,
@@ -309,11 +311,17 @@ impl Handles {
         if ch.senders == 0 {
             return Ok(false);
         }
+        self.waiting = true;
         Err(Fault(
             "deadlock: `sync::recv` would wait forever: the channel is empty, a `Sender<i64>` \
-             is still alive and nothing else runs in this program (no thread in the IR)"
+             is still alive and no thread of this program can use it"
                 .into(),
         ))
+    }
+
+    /// Whether the last fault is only a wait (reading clears it).
+    pub fn take_wait(&mut self) -> bool {
+        std::mem::take(&mut self.waiting)
     }
 
     pub fn recv_take(&mut self, receiver: u64) -> Result<i64, Fault> {

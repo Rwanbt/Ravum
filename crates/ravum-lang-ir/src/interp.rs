@@ -6,6 +6,8 @@
 //! either is reported, never turned into a value.
 
 use crate::ir::*;
+use crate::scheduler::{CancelOnDrop, Refusal, Relay};
+use std::sync::Mutex;
 
 /// A runtime value.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,6 +82,8 @@ enum Stop {
     Diverge,
     Fault(String),
     Exit(i32),
+    /// The fiber did not get its turn back: the run is over.
+    Relay(Refusal),
 }
 
 /// Inclusive range of an integer whose bounds fit in `i128`. `u128` deliberately
@@ -144,7 +148,7 @@ fn on_interp_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 
 /// [`run`], also returning what the program printed (up to the stop).
 pub fn run_with_output(module: &Module, entry: &str, steps: u64) -> (RunOutcome, Output) {
-    on_interp_stack(|| run_with_output_here(module, entry, steps, None))
+    on_interp_stack(|| run_with_output_here(module, entry, steps, None, 0))
 }
 
 /// IR v1.20 (UI-D30): a value crossing the host boundary, by contents.
@@ -193,6 +197,11 @@ pub trait Host {
     fn take_fault(&mut self) -> Option<String> {
         None
     }
+    /// IR v1.25: whether that fault is only a wait that another fiber may
+    /// end. The engine then lets the others run and calls again.
+    fn take_wait(&mut self) -> bool {
+        false
+    }
 }
 
 /// [`run_with_output`] for a module that calls host operations. The host's
@@ -204,7 +213,19 @@ pub fn run_with_host<'a>(
     steps: u64,
     host: &'a mut (dyn Host + Send + 'a),
 ) -> (RunOutcome, Output) {
-    on_interp_stack(|| run_with_output_here(module, entry, steps, Some(host)))
+    run_with_host_seeded(module, entry, steps, host, 0)
+}
+
+/// [`run_with_host`] with the seed that orders the fibers: the same order as
+/// the publication under `run --profile det --seed <seed>` (IRS-3).
+pub fn run_with_host_seeded<'a>(
+    module: &'a Module,
+    entry: &str,
+    steps: u64,
+    host: &'a mut (dyn Host + Send + 'a),
+    seed: u64,
+) -> (RunOutcome, Output) {
+    on_interp_stack(|| run_with_output_here(module, entry, steps, Some(host), seed))
 }
 
 fn run_with_output_here<'a>(
@@ -212,6 +233,7 @@ fn run_with_output_here<'a>(
     entry: &str,
     steps: u64,
     host: Option<&'a mut (dyn Host + Send + 'a)>,
+    seed: u64,
 ) -> (RunOutcome, Output) {
     // Fail-closed: a malformed module never runs (same check as the JIT).
     if let Err(e) = module.validate() {
@@ -251,23 +273,46 @@ fn run_with_output_here<'a>(
             Output::default(),
         );
     }
-    let mut m = Machine::new(module, steps, 0);
-    m.host = host;
-    let r = match m.call(id, &[], 0) {
-        Ok(v) => RunOutcome::Value(v),
-        Err(Stop::Panic(s)) => RunOutcome::Panic(s),
-        Err(Stop::Diverge) => RunOutcome::Diverge,
-        Err(Stop::Fault(s)) => RunOutcome::Fault(s),
-        Err(Stop::Exit(c)) => RunOutcome::Exit(c),
-    };
+    let relay = Relay::new(seed);
+    let slot = Mutex::new(None);
+    let (r, out) = std::thread::scope(|scope| {
+        // Whatever ends the entry ends the program: fibers still waiting
+        // must leave before the scope joins their threads.
+        let _cancel = CancelOnDrop(&relay);
+        let mut m = Machine::new(module, steps, 0);
+        m.sh.host = host;
+        m.fiber = Some(Fiber {
+            relay: &relay,
+            scope,
+            slot: &slot,
+            id: 0,
+        });
+        let mut r = m.call(id, &[], 0);
+        if m.gone {
+            m.sh = lock(&slot).take().expect("left by the last switch");
+            // Another fiber ended the program; else the entry's own reason.
+            if let Some(stop) = m.sh.stop.take() {
+                r = Err(stop);
+            }
+        }
+        let r = match r {
+            Ok(v) => RunOutcome::Value(v),
+            Err(Stop::Panic(s)) => RunOutcome::Panic(s),
+            Err(Stop::Diverge) => RunOutcome::Diverge,
+            Err(Stop::Fault(s)) => RunOutcome::Fault(s),
+            Err(Stop::Exit(c)) => RunOutcome::Exit(c),
+            Err(Stop::Relay(reason)) => RunOutcome::Fault(format!("scheduler: {reason:?}")),
+        };
+        (r, std::mem::take(&mut m.sh.out))
+    });
     let r = match r {
-        RunOutcome::Value(_) => match m.out.ui.finish() {
+        RunOutcome::Value(_) => match out.ui.finish() {
             Ok(()) => r,
             Err(e) => RunOutcome::Panic(e.message().to_string()),
         },
         other => other,
     };
-    (r, m.out)
+    (r, out)
 }
 
 /// Bytes of memory the interpreter gives a run (stack + host state).
@@ -312,6 +357,7 @@ fn run_dsp_here(
         Stop::Diverge => RunOutcome::Diverge,
         Stop::Exit(c) => RunOutcome::Exit(c),
         Stop::Fault(s) => RunOutcome::Fault(s),
+        Stop::Relay(reason) => RunOutcome::Fault(format!("scheduler: {reason:?}")),
     };
     if let Some(init) = init {
         let id = module
@@ -332,17 +378,57 @@ fn run_dsp_here(
     Ok(out)
 }
 
-struct Machine<'m> {
-    module: &'m Module,
+/// What all fibers of a run share. Exactly one of them, the one holding the
+/// relay's turn, has it; it leaves it in [`Fiber::slot`] at each switch.
+#[derive(Default)]
+struct Shared<'m> {
     steps: u64,
-    mem: Vec<u8>,
-    sp: usize,
     /// `io::print*` output, in program order.
     out: Output,
-    /// IR v1.3 run heap (freed with the machine).
+    /// IR v1.3 run heap (freed with the run).
     heap: crate::heap::Heap,
     /// IR v1.20: the application host, when the run has one.
     host: Option<&'m mut (dyn Host + Send + 'm)>,
+    /// Results of ended fibers whose handle is not consumed yet.
+    results: std::collections::BTreeMap<u64, Val>,
+    /// Why a fiber other than the entry ended the program.
+    stop: Option<Stop>,
+}
+
+/// The place of one machine in the relay (RFC-IR-DET-SCHEDULER, IRS-2).
+struct Fiber<'s, 'e, 'm> {
+    relay: &'s Relay,
+    scope: &'s std::thread::Scope<'s, 'e>,
+    slot: &'s Mutex<Option<Shared<'m>>>,
+    id: u64,
+}
+
+impl Clone for Fiber<'_, '_, '_> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl Copy for Fiber<'_, '_, '_> {}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Native stack of a fiber. The interpreter fits its own depth limit in
+/// 1 MiB (`rt_budget.rs`, stack margins), so this keeps a margin; it is
+/// reserved, only touched pages are used.
+const FIBER_STACK: usize = 4 << 20;
+
+struct Machine<'s, 'e, 'm> {
+    module: &'m Module,
+    /// Frames of this fiber only: no address crosses to another one.
+    mem: Vec<u8>,
+    sp: usize,
+    sh: Shared<'m>,
+    /// `None` for a run without a scheduler (DSP entries).
+    fiber: Option<Fiber<'s, 'e, 'm>>,
+    /// A switch failed: the shared state stayed in the slot, for the entry.
+    gone: bool,
 }
 
 /// Raw 64-bit word of a scalar (the encoding heap vectors store). Wide
@@ -408,17 +494,124 @@ pub struct Output {
     pub ui: ravum_lang_sema::ui_runtime::UiQueue,
 }
 
-impl<'m> Machine<'m> {
+/// Body of a fiber's native thread.
+fn run_fiber<'s, 'e, 'm: 's>(
+    module: &'m Module,
+    f: Fiber<'s, 'e, 'm>,
+    func: FuncId,
+    args: Vec<Val>,
+) {
+    // A Rust panic here must not leave the others waiting for their turn.
+    let guard = CancelOnDrop(f.relay);
+    if f.relay.enter(f.id).is_ok() {
+        let mut m = Machine::new(module, 0, 0);
+        m.sh = lock(f.slot).take().expect("the turn comes with the state");
+        m.fiber = Some(f);
+        match m.call(func, &args, 0) {
+            Ok(v) => {
+                m.sh.results.insert(f.id, v);
+                *lock(f.slot) = Some(std::mem::take(&mut m.sh));
+                let _ = f.relay.finish(f.id);
+            }
+            // The run ended elsewhere, or no fiber can go on (the entry is
+            // then waiting too, and reports it): the state is not ours.
+            Err(_) if m.gone => {}
+            // CONC-2.6: this ends the program, from whichever thread.
+            Err(stop) => {
+                m.sh.stop = Some(stop);
+                *lock(f.slot) = Some(std::mem::take(&mut m.sh));
+                f.relay.cancel();
+            }
+        }
+    }
+    std::mem::forget(guard);
+}
+
+impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
     fn new(module: &'m Module, steps: u64, state_size: usize) -> Self {
         Machine {
             module,
-            steps,
             mem: vec![0; MEMORY],
             sp: (STATE_BASE + state_size).div_ceil(16) * 16,
-            out: Output::default(),
-            heap: Default::default(),
-            host: None,
+            sh: Shared {
+                steps,
+                ..Shared::default()
+            },
+            fiber: None,
+            gone: false,
         }
+    }
+
+    /// Leave the shared state, let the relay choose, and take it back.
+    fn switch(
+        &mut self,
+        wait: impl FnOnce(&Relay, u64) -> Result<(), Refusal>,
+    ) -> Result<(), Stop> {
+        let Some(f) = self.fiber else { return Ok(()) };
+        *lock(f.slot) = Some(std::mem::take(&mut self.sh));
+        if let Err(reason) = wait(f.relay, f.id) {
+            self.gone = true;
+            return Err(Stop::Relay(reason));
+        }
+        self.sh = lock(f.slot).take().expect("the turn comes with the state");
+        Ok(())
+    }
+
+    /// A fiber waiting for something may go on: they all look again.
+    fn wake(&self) -> Result<(), Stop> {
+        match self.fiber {
+            Some(f) => f.relay.wake_all(f.id).map_err(Stop::Relay),
+            None => Ok(()),
+        }
+    }
+
+    fn spawn(&mut self, func: FuncId, args: Vec<Val>) -> Result<Val, Stop> {
+        let Some(f) = self.fiber else {
+            return Err(Stop::Fault("thread outside a scheduled run".into()));
+        };
+        let id = f.relay.register(f.id).map_err(|e| match e {
+            Refusal::Limit => Stop::Fault(crate::scheduler::limit_text()),
+            e => Stop::Relay(e),
+        })?;
+        let (module, worker) = (self.module, Fiber { id, ..f });
+        std::thread::Builder::new()
+            .name(format!("ravum-ir-fiber-{id}"))
+            .stack_size(FIBER_STACK)
+            .spawn_scoped(f.scope, move || run_fiber(module, worker, func, args))
+            .map_err(|e| Stop::Fault(format!("cannot start a thread: {e}")))?;
+        self.switch(|r, me| r.yield_turn(me))?;
+        Ok(Val::Int(
+            Ty::Handle(Opaque::JoinHandle),
+            crate::scheduler::handle_word(id) as i128,
+        ))
+    }
+
+    fn join(&mut self, handle: Val) -> Result<Val, Stop> {
+        let (Some(f), Val::Int(Ty::Handle(Opaque::JoinHandle), word)) = (self.fiber, handle) else {
+            return Err(Stop::Fault("join of something else than a thread".into()));
+        };
+        let id = crate::scheduler::handle_id(word as u64);
+        if !f.relay.knows(id) {
+            return Err(Stop::Fault(crate::scheduler::JOIN_CONSUMED.into()));
+        }
+        self.switch(|r, me| r.yield_turn(me))?;
+        while !f.relay.take_finished(f.id, id).map_err(Stop::Relay)? {
+            self.park()?;
+        }
+        self.sh
+            .results
+            .remove(&id)
+            .ok_or_else(|| Stop::Fault("ended thread without a result".into()))
+    }
+
+    /// Wait until another fiber did something; a fault when none can (IRS-4).
+    fn park(&mut self) -> Result<(), Stop> {
+        self.switch(|r, me| r.park(me)).map_err(|e| match e {
+            Stop::Relay(Refusal::Deadlock { seed }) => {
+                Stop::Fault(crate::scheduler::join_deadlock_text(seed))
+            }
+            e => e,
+        })
     }
 
     fn check(&self, addr: i128, size: u32) -> Result<usize, Stop> {
@@ -484,10 +677,10 @@ impl<'m> Machine<'m> {
     }
 
     fn tick(&mut self) -> Result<(), Stop> {
-        if self.steps == 0 {
+        if self.sh.steps == 0 {
             return Err(Stop::Diverge);
         }
-        self.steps -= 1;
+        self.sh.steps -= 1;
         Ok(())
     }
 
@@ -501,6 +694,7 @@ impl<'m> Machine<'m> {
         let text = match arg {
             PrintArg::Text(t) => t.clone(),
             PrintArg::Obj(h) => self
+                .sh
                 .heap
                 .str(to_word(slots[*h as usize]).map_err(heap_stop)?)
                 .map_err(heap_stop)?
@@ -508,9 +702,9 @@ impl<'m> Machine<'m> {
             PrintArg::Value { src, .. } => slots[*src as usize].text(),
         };
         match stream {
-            Stream::Stdout => self.out.stdout.push_str(&text),
-            Stream::Stderr => self.out.stderr.push_str(&text),
-            Stream::Note => self.out.note.push_str(&text),
+            Stream::Stdout => self.sh.out.stdout.push_str(&text),
+            Stream::Stderr => self.sh.out.stderr.push_str(&text),
+            Stream::Note => self.sh.out.note.push_str(&text),
         }
         Ok(())
     }
@@ -518,7 +712,7 @@ impl<'m> Machine<'m> {
     /// A trap's panic, with the note written before it (IR v1.4).
     #[inline(never)]
     fn trap(&self, m: &str) -> Stop {
-        Stop::Panic(format!("{m}{}", self.out.note))
+        Stop::Panic(format!("{m}{}", self.sh.out.note))
     }
 
     #[inline(never)]
@@ -529,23 +723,24 @@ impl<'m> Machine<'m> {
                     x.map(|l| to_word(slots[l as usize]).map_err(heap_stop))
                         .unwrap_or(Ok(0))
                 };
-                let r = self.heap.op(*op, w(a)?, w(b)?).map_err(heap_stop)?;
+                let r = self.sh.heap.op(*op, w(a)?, w(b)?).map_err(heap_stop)?;
                 if let Some(d) = dst {
                     let t = locals[*d as usize];
                     slots[*d as usize] = from_word(t, r).map_err(heap_stop)?;
                 }
             }
             Inst::HeapText { dst, text } => {
-                let h = self.heap.text(text).map_err(heap_stop)?;
+                let h = self.sh.heap.text(text).map_err(heap_stop)?;
                 slots[*dst as usize] = Val::Int(Ty::Obj, h as i128);
             }
             Inst::HeapOfValue { dst, src, .. } => {
                 let t = slots[*src as usize].text();
-                let h = self.heap.text(&t).map_err(heap_stop)?;
+                let h = self.sh.heap.text(&t).map_err(heap_stop)?;
                 slots[*dst as usize] = Val::Int(Ty::Obj, h as i128);
             }
             Inst::StrReplace { dst, h, from, to } => {
                 let out = self
+                    .sh
                     .heap
                     .str_replace(
                         to_word(slots[*h as usize]).map_err(heap_stop)?,
@@ -563,7 +758,7 @@ impl<'m> Machine<'m> {
                 message,
             } => {
                 let h = to_word(slots[*h as usize]).map_err(heap_stop)?;
-                let (bits, msg) = self.heap.str_parse(h, *ty).map_err(heap_stop)?;
+                let (bits, msg) = self.sh.heap.str_parse(h, *ty).map_err(heap_stop)?;
                 slots[*ok as usize] = Val::Bool(msg == 0);
                 slots[*value as usize] = from_word(*ty, bits).map_err(heap_stop)?;
                 slots[*message as usize] = Val::Int(Ty::Obj, msg as i128);
@@ -575,19 +770,29 @@ impl<'m> Machine<'m> {
                 value,
                 message,
             } => self.host_call(*op, args, *ok, *value, *message, slots)?,
+            Inst::Spawn { dst, func, args } => {
+                let args = args.iter().map(|a| slots[*a as usize]).collect();
+                slots[*dst as usize] = self.spawn(*func, args)?;
+            }
+            Inst::Join { dst, handle } => {
+                let v = self.join(slots[*handle as usize])?;
+                if let Some(d) = dst {
+                    slots[*d as usize] = v;
+                }
+            }
             Inst::UiNode { dst, key } => {
                 let key = to_word(slots[*key as usize]).map_err(heap_stop)?;
-                let id = self.out.ui.node(key).map_err(ui_stop)?;
+                let id = self.sh.out.ui.node(key).map_err(ui_stop)?;
                 slots[*dst as usize] = Val::Int(Ty::U64, id as i128);
             }
             Inst::UiRetire { dst, id } => {
                 let id = to_word(slots[*id as usize]).map_err(heap_stop)?;
-                let retired = self.out.ui.retire(id).map_err(ui_stop)?;
+                let retired = self.sh.out.ui.retire(id).map_err(ui_stop)?;
                 slots[*dst as usize] = Val::Bool(retired);
             }
             Inst::UiSnapshot { dst } => {
-                let text = self.out.ui.snapshot().map_err(ui_stop)?;
-                let h = self.heap.text(&text).map_err(heap_stop)?;
+                let text = self.sh.out.ui.snapshot().map_err(ui_stop)?;
+                let h = self.sh.heap.text(&text).map_err(heap_stop)?;
                 slots[*dst as usize] = Val::Int(Ty::Obj, h as i128);
             }
             Inst::UiEmit { op, id, a, b, c } => {
@@ -597,38 +802,45 @@ impl<'m> Machine<'m> {
                         .unwrap_or(Ok(0))
                 };
                 let result = match op {
-                    UiOp::Begin => self.out.ui.begin(id),
-                    UiOp::End => self.out.ui.end(id),
-                    UiOp::Dir => self.out.ui.dir(id, word(a)? as u32),
-                    UiOp::Len => self.out.ui.len(
+                    UiOp::Begin => self.sh.out.ui.begin(id),
+                    UiOp::End => self.sh.out.ui.end(id),
+                    UiOp::Dir => self.sh.out.ui.dir(id, word(a)? as u32),
+                    UiOp::Len => self.sh.out.ui.len(
                         id,
                         word(a)? as u32,
                         word(b)? as u32,
                         f32::from_bits(word(c)? as u32),
                     ),
                     UiOp::Style => {
-                        self.out
+                        self.sh
+                            .out
                             .ui
                             .style(id, word(a)? as u32, f32::from_bits(word(b)? as u32))
                     }
                     UiOp::Text => {
-                        let text = self.heap.str(word(a)?).map_err(heap_stop)?.to_string();
-                        self.out.ui.text(id, &text)
+                        let text = self.sh.heap.str(word(a)?).map_err(heap_stop)?.to_string();
+                        self.sh.out.ui.text(id, &text)
                     }
-                    UiOp::StyleU32 => self.out.ui.style_u32(id, word(a)? as u32, word(b)? as u32),
-                    UiOp::Style3 => self.out.ui.style3(
+                    UiOp::StyleU32 => {
+                        self.sh
+                            .out
+                            .ui
+                            .style_u32(id, word(a)? as u32, word(b)? as u32)
+                    }
+                    UiOp::Style3 => self.sh.out.ui.style3(
                         id,
                         word(a)? as u32,
                         f32::from_bits(word(b)? as u32),
                         f32::from_bits(word(c)? as u32),
                         0.0,
                     ),
-                    UiOp::Cursor => self.out.ui.cursor(id, word(a)? as u32),
+                    UiOp::Cursor => self.sh.out.ui.cursor(id, word(a)? as u32),
                 };
                 result.map_err(ui_stop)?;
             }
             Inst::VecSet { h, i, x } => {
-                self.heap
+                self.sh
+                    .heap
                     .vec_set(
                         to_word(slots[*h as usize]).map_err(heap_stop)?,
                         to_word(slots[*i as usize]).map_err(heap_stop)?,
@@ -638,6 +850,7 @@ impl<'m> Machine<'m> {
             }
             Inst::VecPop { present, value, h } => {
                 let (p, w) = self
+                    .sh
                     .heap
                     .vec_pop(to_word(slots[*h as usize]).map_err(heap_stop)?)
                     .map_err(heap_stop)?;
@@ -652,7 +865,7 @@ impl<'m> Machine<'m> {
                 value,
             } => {
                 let w = |l: &Local| to_word(slots[*l as usize]).map_err(heap_stop);
-                let (p, x) = self.heap.map_get(w(h)?, w(key)?).map_err(heap_stop)?;
+                let (p, x) = self.sh.heap.map_get(w(h)?, w(key)?).map_err(heap_stop)?;
                 slots[*present as usize] = Val::Bool(p);
                 slots[*value as usize] =
                     from_word(locals[*value as usize], x).map_err(heap_stop)?;
@@ -666,6 +879,7 @@ impl<'m> Machine<'m> {
             } => {
                 let w = |l: &Local| to_word(slots[*l as usize]).map_err(heap_stop);
                 let (p, x) = self
+                    .sh
                     .heap
                     .map_insert(w(h)?, w(key)?, w(val)?)
                     .map_err(heap_stop)?;
@@ -679,7 +893,7 @@ impl<'m> Machine<'m> {
                 old,
             } => {
                 let w = |l: &Local| to_word(slots[*l as usize]).map_err(heap_stop);
-                let (p, x) = self.heap.map_remove(w(h)?, w(key)?).map_err(heap_stop)?;
+                let (p, x) = self.sh.heap.map_remove(w(h)?, w(key)?).map_err(heap_stop)?;
                 slots[*present as usize] = Val::Bool(p);
                 slots[*old as usize] = from_word(locals[*old as usize], x).map_err(heap_stop)?;
             }
@@ -719,17 +933,19 @@ impl<'m> Machine<'m> {
                 (HostTy::Handle(k), Val::Int(Ty::Handle(t), x)) if *k == t => {
                     HostVal::Handle(t, x as u64)
                 }
-                (HostTy::VecI64, _) => HostVal::VecI64(self.heap.vec_i64(w()?).map_err(heap_stop)?),
+                (HostTy::VecI64, _) => {
+                    HostVal::VecI64(self.sh.heap.vec_i64(w()?).map_err(heap_stop)?)
+                }
                 (HostTy::Str, _) => {
-                    HostVal::Str(self.heap.str(w()?).map_err(heap_stop)?.to_string())
+                    HostVal::Str(self.sh.heap.str(w()?).map_err(heap_stop)?.to_string())
                 }
                 (HostTy::StrVec, _) => {
                     let h = w()?;
-                    let n = self.heap.op(HeapOp::VecLen, h, 0).map_err(heap_stop)?;
+                    let n = self.sh.heap.op(HeapOp::VecLen, h, 0).map_err(heap_stop)?;
                     let mut items = Vec::with_capacity(n as usize);
                     for i in 0..n {
-                        let s = self.heap.op(HeapOp::VecGet, h, i).map_err(heap_stop)?;
-                        items.push(self.heap.str(s).map_err(heap_stop)?.to_string());
+                        let s = self.sh.heap.op(HeapOp::VecGet, h, i).map_err(heap_stop)?;
+                        items.push(self.sh.heap.str(s).map_err(heap_stop)?.to_string());
                     }
                     HostVal::StrVec(items)
                 }
@@ -738,13 +954,36 @@ impl<'m> Machine<'m> {
         }
         let ret = sig.ret;
         let name = sig.name.clone();
-        let host = self
-            .host
-            .as_deref_mut()
-            .ok_or_else(|| Stop::Fault("host operation without a host".into()))?;
-        let answer = host.call(op, vals);
-        if let Some(fault) = host.take_fault() {
-            return Err(Stop::Fault(format!("host operation `{name}`: {fault}")));
+        // IRS-2: the switches of `sync` in the publication, in its order.
+        if name == "std::sync::recv_ready" {
+            self.switch(|r, me| r.yield_turn(me))?;
+        }
+        let answer = loop {
+            let host = self
+                .sh
+                .host
+                .as_deref_mut()
+                .ok_or_else(|| Stop::Fault("host operation without a host".into()))?;
+            let answer = host.call(op, vals.clone());
+            let Some(fault) = host.take_fault() else {
+                break answer;
+            };
+            let wait = host.take_wait() && self.fiber.is_some();
+            let fault = Stop::Fault(format!("host operation `{name}`: {fault}"));
+            if !wait {
+                return Err(fault);
+            }
+            match self.switch(|r, me| r.park(me)) {
+                Ok(()) => {}
+                Err(Stop::Relay(Refusal::Deadlock { .. })) => return Err(fault),
+                Err(e) => return Err(e),
+            }
+        };
+        if name == "std::sync::send" {
+            self.wake()?;
+            self.switch(|r, me| r.yield_turn(me))?;
+        } else if name == drop_op_name(Opaque::SenderI64) {
+            self.wake()?;
         }
         match answer {
             Ok(v) if v.kind() == ret => {
@@ -759,20 +998,21 @@ impl<'m> Machine<'m> {
                         HostVal::Handle(k, w) => Val::Int(Ty::Handle(k), w as i128),
                         HostVal::VecI64(items) => Val::Int(
                             Ty::Obj,
-                            self.heap
+                            self.sh
+                                .heap
                                 .alloc(crate::heap::Object::Vec(
                                     items.into_iter().map(|x| x as u64).collect(),
                                 ))
                                 .map_err(heap_stop)? as i128,
                         ),
                         HostVal::Str(t) => {
-                            Val::Int(Ty::Obj, self.heap.text(&t).map_err(heap_stop)? as i128)
+                            Val::Int(Ty::Obj, self.sh.heap.text(&t).map_err(heap_stop)? as i128)
                         }
                         HostVal::StrVec(items) => {
-                            let h = self.heap.op(HeapOp::VecNew, 0, 0).map_err(heap_stop)?;
+                            let h = self.sh.heap.op(HeapOp::VecNew, 0, 0).map_err(heap_stop)?;
                             for t in items {
-                                let s = self.heap.text(&t).map_err(heap_stop)?;
-                                self.heap.op(HeapOp::VecPush, h, s).map_err(heap_stop)?;
+                                let s = self.sh.heap.text(&t).map_err(heap_stop)?;
+                                self.sh.heap.op(HeapOp::VecPush, h, s).map_err(heap_stop)?;
                             }
                             Val::Int(Ty::Obj, h as i128)
                         }
@@ -792,7 +1032,7 @@ impl<'m> Machine<'m> {
                     slots[d as usize] = zero(ret.local_ty());
                 }
                 slots[ok as usize] = Val::Bool(false);
-                let h = self.heap.text(&text).map_err(heap_stop)?;
+                let h = self.sh.heap.text(&text).map_err(heap_stop)?;
                 slots[message as usize] = Val::Int(Ty::Obj, h as i128);
             }
         }
@@ -896,6 +1136,8 @@ impl<'m> Machine<'m> {
                     | Inst::StrReplace { .. }
                     | Inst::StrParse { .. }
                     | Inst::HostOpCall { .. }
+                    | Inst::Spawn { .. }
+                    | Inst::Join { .. }
                     | Inst::UiNode { .. }
                     | Inst::UiRetire { .. }
                     | Inst::UiEmit { .. }
@@ -1419,6 +1661,9 @@ impl Host for StdHost {
     }
     fn take_fault(&mut self) -> Option<String> {
         self.fault.take()
+    }
+    fn take_wait(&mut self) -> bool {
+        self.handles.take_wait()
     }
     fn call(&mut self, op: u32, args: Vec<HostVal>) -> Result<HostVal, String> {
         match self.handle_call(op, &args) {

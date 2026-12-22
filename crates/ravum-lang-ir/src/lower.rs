@@ -162,6 +162,15 @@ fn opaque_kind(t: &Type) -> Option<R<Opaque>> {
         }
     };
     Some(match *def {
+        // IR v1.25: a result crosses fibers as one word. An aggregate lives
+        // in the frame of the fiber that made it, and nobody would drop a
+        // host handle a discarded result holds.
+        d if d == b::PRELUDE_JOIN_HANDLE_DEF => match args.first() {
+            Some(r) if !Layouts::is_agg(r) && opaque_kind(r).is_none() => Ok(Opaque::JoinHandle),
+            _ => unsupported(format!(
+                "opaque runtime type `{t}` (only scalar and heap results cross threads)"
+            )),
+        },
         d if d == b::PRELUDE_TCP_LISTENER_DEF => Ok(Opaque::TcpListener),
         d if d == b::PRELUDE_HTTP_REQUEST_DEF => Ok(Opaque::HttpRequest),
         d if d == b::PRELUDE_HTTP_RESPONSE_DEF => Ok(Opaque::HttpResponse),
@@ -730,11 +739,27 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     }
     // UI-D30: the only host calls the lowering emits target the standard
     // table; a module that makes one carries it.
-    let calls_host = functions.iter().any(|f| {
-        f.blocks
+    let any = |p: &dyn Fn(&Inst) -> bool| {
+        functions
             .iter()
-            .any(|b| b.insts.iter().any(|i| matches!(i, Inst::HostOpCall { .. })))
-    });
+            .any(|f| f.blocks.iter().any(|b| b.insts.iter().any(p)))
+    };
+    let threads = any(&|i| matches!(i, Inst::Spawn { .. }));
+    let calls_host = threads || any(&|i| matches!(i, Inst::HostOpCall { .. }));
+    if threads {
+        // A blocking socket would keep the turn while it waits: a program
+        // whose server and client are two of its own threads would hang.
+        let table = crate::ir::std_host_table();
+        let blocking = |i: &Inst| match i {
+            Inst::HostOpCall { op, .. } => table.ops.get(*op as usize).is_some_and(|o| {
+                o.name.starts_with("std::net::") || o.name.starts_with("std::http::")
+            }),
+            _ => false,
+        };
+        if any(&blocking) {
+            return unsupported("threads with blocking `std::net`/`std::http` (IRS-7)");
+        }
+    }
     let mut m = Module {
         version: IR_VERSION.to_string(),
         functions,
@@ -811,7 +836,7 @@ fn refuse_reachable_stubs(
         }
         for b in &m.functions[id as usize].blocks {
             for inst in &b.insts {
-                if let Inst::Call { func, .. } = inst {
+                if let Inst::Call { func, .. } | Inst::Spawn { func, .. } = inst {
                     todo.push(*func);
                 }
             }
@@ -1169,6 +1194,14 @@ impl<'a> FnLower<'a> {
     }
 
     fn host_drop(&mut self, k: Opaque, h: Local) -> R<()> {
+        if k == Opaque::JoinHandle {
+            // CONC-3.5: an unjoined thread is waited for.
+            self.emit(Inst::Join {
+                dst: None,
+                handle: h,
+            });
+            return Ok(());
+        }
         let name = drop_op_name(k);
         let (ok, _, message) = self.host_op(&name, vec![h])?;
         self.stop_unless(&name, ok, message);
@@ -1237,6 +1270,37 @@ impl<'a> FnLower<'a> {
         };
         let missing = || LowerError::MissingFact(format!("value of `{path}`"));
         match path {
+            "std::thread::spawn" => {
+                arity(2)?;
+                self.handle_shape(&self.type_of(e)?)?;
+                let item =
+                    *self.checked.facts.spawn_targets.get(&e.id).ok_or_else(|| {
+                        LowerError::MissingFact("target of `thread::spawn`".into())
+                    })?;
+                let t = self.type_of(&args[1])?;
+                if Layouts::is_agg(&t) {
+                    return unsupported(format!("`thread::spawn` of an aggregate argument `{t}`"));
+                }
+                let func = self.func_for_call(e, item, &[t])?;
+                let arg = self.moved_value(&args[1])?;
+                let dst = self.new_local(Ty::Handle(Opaque::JoinHandle));
+                self.emit(Inst::Spawn {
+                    dst,
+                    func,
+                    args: vec![arg],
+                });
+                Ok(dst)
+            }
+            "std::thread::join" => {
+                arity(1)?;
+                let handle = self.moved_value(&args[0])?;
+                let dst = self.new_local(map_ty(&self.type_of(e)?)?);
+                self.emit(Inst::Join {
+                    dst: Some(dst),
+                    handle,
+                });
+                Ok(dst)
+            }
             "std::sync::channel" => {
                 arity(0)?;
                 let (ok, v, m) = self.host_op(path, vec![])?;
@@ -6685,6 +6749,7 @@ impl<'a> FnLower<'a> {
             // IR v1.23 (DEC-1220-1): channels and TCP through host handles.
             Some(CallTarget::BuiltinFn { path })
                 if path.starts_with("std::sync::")
+                    || path.starts_with("std::thread::")
                     || path.starts_with("std::net::")
                     || path.starts_with("std::http::") =>
             {

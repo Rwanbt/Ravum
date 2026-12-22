@@ -34,6 +34,8 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module as _};
 use ravum_lang_ir::interp::{range, RunOutcome, Val};
 use ravum_lang_ir::ir::{BinOp, Const, Inst, Module, PrintArg, Stream, Term, Ty, UiOp, UnOp};
+use ravum_lang_ir::scheduler::{Refusal, Relay};
+use std::sync::mpsc::{Receiver, Sender};
 
 /// Runtime context shared by all compiled functions of one run.
 #[repr(C)]
@@ -65,6 +67,9 @@ pub struct Ctx {
     /// Stack bytes compiled code may use below the caller (0 = the default
     /// [`STACK_BUDGET`]); read by `exec::call*` only, never by compiled code.
     pub stack_budget: usize,
+    /// IR v1.25: which fiber of the run this context belongs to (0 = the
+    /// entry). Never read by compiled code.
+    pub fiber: u64,
 }
 
 pub const MAX_DEPTH: u32 = 512;
@@ -93,6 +98,12 @@ pub(crate) const CODE_UI_PANIC: u32 = u32::MAX - 5;
 pub(crate) const CODE_HOST_FAULT: u32 = u32::MAX - 6;
 /// IR v1.22: `process::exit`; the code is in `scratch`.
 pub(crate) const CODE_EXIT: u32 = u32::MAX - 7;
+/// IR v1.25: this fiber did not get its turn back; the run ended elsewhere
+/// and nothing of it may be touched any more.
+pub(crate) const CODE_RELAY: u32 = u32::MAX - 8;
+/// Native stack of a fiber: [`STACK_BUDGET`] for compiled code and as much
+/// for the host functions below it. Reserved; only touched pages are used.
+const FIBER_STACK: usize = 2 * STACK_BUDGET;
 pub(crate) const HEAP_PANICS: [&str; 2] = ["too many arenas in this run", "arena is full"];
 
 /// A compiled IR module, ready to run.
@@ -195,6 +206,8 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     jb.symbol("rv_print", exec::rv_print as *const u8);
     jb.symbol("rv_print128", exec::rv_print128 as *const u8);
     jb.symbol("rv_heap", exec::rv_heap as *const u8);
+    jb.symbol("rv_spawn", exec::rv_spawn as *const u8);
+    jb.symbol("rv_join", exec::rv_join as *const u8);
     jb.symbol("rv_i128_divrem", exec::rv_i128_divrem as *const u8);
     jb.symbol("rv_i128_mul", exec::rv_i128_mul as *const u8);
     jb.symbol("rv_i128_from_float", exec::rv_i128_from_float as *const u8);
@@ -225,6 +238,14 @@ pub fn refuse_host_ops(ir: &Module) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// IR v1.25: the first function that starts or joins a thread.
+pub(crate) fn first_thread_use(ir: &Module) -> Option<&str> {
+    let thread = |i: &Inst| matches!(i, Inst::Spawn { .. } | Inst::Join { .. });
+    let mut fs = ir.functions.iter();
+    fs.find(|f| f.blocks.iter().any(|b| b.insts.iter().any(thread)))
+        .map(|f| f.name.as_str())
 }
 
 /// Compile every function of `ir`.
@@ -325,6 +346,42 @@ pub(crate) fn compile_funcs(
     let host_call = module
         .declare_function("rv_host_call", Linkage::Import, &host_call_sig)
         .map_err(|e| JitError::Codegen(e.to_string()))?;
+    let mut spawn_sig = module.make_signature();
+    for t in [ptr_ty, ptr_ty, ptr_ty, types::I32] {
+        spawn_sig.params.push(AbiParam::new(t));
+    }
+    spawn_sig.returns.push(AbiParam::new(types::I64));
+    let spawn = module
+        .declare_function("rv_spawn", Linkage::Import, &spawn_sig)
+        .map_err(|e| JitError::Codegen(e.to_string()))?;
+    let mut join_sig = module.make_signature();
+    for t in [ptr_ty, types::I64, ptr_ty] {
+        join_sig.params.push(AbiParam::new(t));
+    }
+    join_sig.returns.push(AbiParam::new(types::I64));
+    let join = module
+        .declare_function("rv_join", Linkage::Import, &join_sig)
+        .map_err(|e| JitError::Codegen(e.to_string()))?;
+    // `(words: *const u64, *mut Ctx) -> u64` adapters of spawned functions.
+    let mut fiber_entries: BTreeMap<u32, FuncId> = BTreeMap::new();
+    for &i in which {
+        for inst in ir.functions[i].blocks.iter().flat_map(|b| &b.insts) {
+            let Inst::Spawn { func, .. } = inst else {
+                continue;
+            };
+            if fiber_entries.contains_key(func) {
+                continue;
+            }
+            let mut sig = module.make_signature();
+            sig.params.push(AbiParam::new(ptr_ty));
+            sig.params.push(AbiParam::new(ptr_ty));
+            sig.returns.push(AbiParam::new(types::I64));
+            let id = module
+                .declare_function(&format!("rv_fiber_f{func}"), Linkage::Local, &sig)
+                .map_err(|e| JitError::Codegen(e.to_string()))?;
+            fiber_entries.insert(*func, id);
+        }
+    }
     let mut print_sig = module.make_signature();
     for t in [ptr_ty, types::I32, types::I32, types::I64] {
         print_sig.params.push(AbiParam::new(t));
@@ -444,6 +501,16 @@ pub(crate) fn compile_funcs(
             let wide_mul_ref = module.declare_func_in_func(wide_mul, b.func);
             let libm_ref = module.declare_func_in_func(libm, b.func);
             let host_call_ref = module.declare_func_in_func(host_call, b.func);
+            let spawn_ref = module.declare_func_in_func(spawn, b.func);
+            let join_ref = module.declare_func_in_func(join, b.func);
+            let mut fiber_refs = BTreeMap::new();
+            for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+                if let Inst::Spawn { func, .. } = inst {
+                    fiber_refs.entry(*func).or_insert_with(|| {
+                        module.declare_func_in_func(fiber_entries[func], b.func)
+                    });
+                }
+            }
             let from_float_ref = module.declare_func_in_func(from_float, b.func);
             let to_f32_ref = module.declare_func_in_func(to_f32, b.func);
             let to_f64_ref = module.declare_func_in_func(to_f64, b.func);
@@ -497,6 +564,9 @@ pub(crate) fn compile_funcs(
                 divrem: divrem_ref,
                 libm: libm_ref,
                 host_call: host_call_ref,
+                spawn: spawn_ref,
+                join: join_ref,
+                fiber_refs,
             };
             // Depth check on entry.
             let depth = g.b.ins().load(types::I32, MemFlags::trusted(), ctxp, 4);
@@ -662,6 +732,73 @@ pub(crate) fn compile_funcs(
         module.clear_context(&mut ctx);
         wide_host.push((i, id));
     }
+    for (&k, &id) in &fiber_entries {
+        let f = &ir.functions[k as usize];
+        ctx.func.signature = module
+            .declarations()
+            .get_function_decl(id)
+            .signature
+            .clone();
+        {
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let (words, ctxp) = (b.block_params(entry)[0], b.block_params(entry)[1]);
+            let mut offset = 0;
+            let mut word = |b: &mut FunctionBuilder| {
+                let w = b.ins().load(types::I64, MemFlags::trusted(), words, offset);
+                offset += 8;
+                w
+            };
+            let mut args = Vec::new();
+            for &t in &f.locals[..f.params as usize] {
+                let lo = word(&mut b);
+                args.push(if t.is_wide() {
+                    let hi = word(&mut b);
+                    b.ins().iconcat(lo, hi)
+                } else {
+                    from_word(&mut b, t, lo)
+                });
+            }
+            args.push(ctxp);
+            let table = b.ins().load(types::I64, MemFlags::trusted(), ctxp, 16);
+            let slot = (slot_of[k as usize] as i32) * 8;
+            let addr = b.ins().load(types::I64, MemFlags::trusted(), table, slot);
+            let callee = b.import_signature(signature_of(module, f));
+            let call = b.ins().call_indirect(callee, addr, &args);
+            let r = b.inst_results(call)[0];
+            let lo = match f.ret {
+                t if t.is_wide() => {
+                    // A stop left its own words in `scratch`.
+                    let (lo, hi) = b.ins().isplit(r);
+                    let (done, end) = (b.create_block(), b.create_block());
+                    let code = b.ins().load(types::I32, MemFlags::trusted(), ctxp, 0);
+                    b.ins().brif(code, end, &[], done, &[]);
+                    b.switch_to_block(done);
+                    b.ins().store(MemFlags::trusted(), hi, ctxp, 32);
+                    b.ins().jump(end, &[]);
+                    b.switch_to_block(end);
+                    lo
+                }
+                Ty::F64 => b.ins().bitcast(types::I64, MemFlags::new(), r),
+                Ty::F32 => {
+                    let n = b.ins().bitcast(types::I32, MemFlags::new(), r);
+                    b.ins().uextend(types::I64, n)
+                }
+                t if cl_ty(t) == types::I64 => r,
+                t if t.is_signed() => b.ins().sextend(types::I64, r),
+                _ => b.ins().uextend(types::I64, r),
+            };
+            b.ins().return_(&[lo]);
+            b.seal_all_blocks();
+            b.finalize();
+        }
+        module
+            .define_function(id, &mut ctx)
+            .map_err(|e| JitError::Codegen(format!("{} fiber entry: {e:?}", f.name)))?;
+        module.clear_context(&mut ctx);
+    }
     module
         .finalize_definitions()
         .map_err(|e| JitError::Codegen(e.to_string()))?;
@@ -674,6 +811,23 @@ fn iconst128(b: &mut FunctionBuilder, bits: u128) -> Value {
     let lo = b.ins().iconst(types::I64, bits as u64 as i64);
     let hi = b.ins().iconst(types::I64, (bits >> 64) as u64 as i64);
     b.ins().iconcat(lo, hi)
+}
+
+/// The scalar of type `ty` (not wide) a raw word holds.
+fn from_word(b: &mut FunctionBuilder, ty: Ty, w: Value) -> Value {
+    match ty {
+        Ty::F64 => b.ins().bitcast(types::F64, MemFlags::new(), w),
+        Ty::F32 => {
+            let n = b.ins().ireduce(types::I32, w);
+            b.ins().bitcast(types::F32, MemFlags::new(), n)
+        }
+        Ty::Bool => {
+            let one = b.ins().band_imm(w, 1);
+            b.ins().ireduce(types::I8, one)
+        }
+        t if cl_ty(t) == types::I64 => w,
+        t => b.ins().ireduce(cl_ty(t), w),
+    }
 }
 
 fn zero(b: &mut FunctionBuilder, t: Ty) -> Value {
@@ -704,6 +858,10 @@ struct Gen<'a, 'f> {
     libm: cranelift_codegen::ir::FuncRef,
     /// IR v1.20: `rv_host_call(ctx, op, args, n)`.
     host_call: cranelift_codegen::ir::FuncRef,
+    spawn: cranelift_codegen::ir::FuncRef,
+    join: cranelift_codegen::ir::FuncRef,
+    /// Adapters of the functions this one starts on a fiber.
+    fiber_refs: BTreeMap<u32, cranelift_codegen::ir::FuncRef>,
 }
 
 impl Gen<'_, '_> {
@@ -763,19 +921,49 @@ impl Gen<'_, '_> {
             !ty.is_wide(),
             "a 64-bit heap word cannot hold a wide scalar"
         );
-        match ty {
-            Ty::F64 => self.b.ins().bitcast(types::F64, MemFlags::new(), w),
-            Ty::F32 => {
-                let n = self.b.ins().ireduce(types::I32, w);
-                self.b.ins().bitcast(types::F32, MemFlags::new(), n)
+        from_word(&mut self.b, ty, w)
+    }
+
+    /// The words of `args` in a stack slot of at least one word (two for a
+    /// wide scalar, low first): the slot, its address, the word count.
+    fn word_slot(&mut self, args: &[u32]) -> (cranelift_codegen::ir::StackSlot, Value, usize) {
+        use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
+        let wide = |t: Ty| if t.is_wide() { 2 } else { 1 };
+        let n: usize = args.iter().map(|&a| wide(self.local_ty(a))).sum();
+        let slot = self.b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            (8 * n.max(1)) as u32,
+            3,
+        ));
+        let mut offset = 0;
+        for a in args {
+            let t = self.local_ty(*a);
+            let v = self.get(*a);
+            if t.is_wide() {
+                let (lo, hi) = self.b.ins().isplit(v);
+                self.b.ins().stack_store(lo, slot, offset);
+                self.b.ins().stack_store(hi, slot, offset + 8);
+                offset += 16;
+            } else {
+                let w = self.emit_word(t, v);
+                self.b.ins().stack_store(w, slot, offset);
+                offset += 8;
             }
-            Ty::Bool => {
-                let one = self.b.ins().band_imm(w, 1);
-                self.b.ins().ireduce(types::I8, one)
-            }
-            t if cl_ty(t) == types::I64 => w,
-            t => self.b.ins().ireduce(cl_ty(t), w),
         }
+        let addr = self.b.ins().stack_addr(types::I64, slot, 0);
+        (slot, addr, n)
+    }
+
+    /// Leave the function if the host call just made set a code.
+    fn stop_if_code(&mut self) {
+        let code = self
+            .b
+            .ins()
+            .load(types::I32, MemFlags::trusted(), self.ctxp, 0);
+        let stop = self.stop_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(code, stop, &[code], cont, &[]);
+        self.b.switch_to_block(cont);
     }
 
     /// Call `rv_heap`, then stop if it set a code (trap or heap fault).
@@ -917,6 +1105,33 @@ impl Gen<'_, '_> {
             // except i128 (low then high). After dispatch the first stack
             // word holds the high result word; the C return is the low word.
             // `scratch` = ok, `scratch2` = message.
+            Inst::Spawn { dst, func, args } => {
+                let (_, words, n) = self.word_slot(args);
+                let entry = self.fiber_refs[func];
+                let entry = self.b.ins().func_addr(types::I64, entry);
+                let n = self.b.ins().iconst(types::I32, n as i64);
+                let call = self.b.ins().call(self.spawn, &[self.ctxp, entry, words, n]);
+                let r = self.b.inst_results(call)[0];
+                self.stop_if_code();
+                self.set(*dst, r);
+            }
+            Inst::Join { dst, handle } => {
+                let h = self.get(*handle);
+                let (slot, high, _) = self.word_slot(&[]);
+                let call = self.b.ins().call(self.join, &[self.ctxp, h, high]);
+                let r = self.b.inst_results(call)[0];
+                self.stop_if_code();
+                if let Some(d) = dst {
+                    let t = self.local_ty(*d);
+                    let v = if t.is_wide() {
+                        let hi = self.b.ins().stack_load(types::I64, slot, 0);
+                        self.b.ins().iconcat(r, hi)
+                    } else {
+                        self.emit_unword(t, r)
+                    };
+                    self.set(*d, v);
+                }
+            }
             Inst::HostOpCall {
                 op,
                 args,
@@ -924,33 +1139,7 @@ impl Gen<'_, '_> {
                 value,
                 message,
             } => {
-                let n: usize = args
-                    .iter()
-                    .map(|&a| if self.local_ty(a) == Ty::I128 { 2 } else { 1 })
-                    .sum();
-                let slot =
-                    self.b
-                        .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                            (8 * n.max(1)) as u32,
-                            3,
-                        ));
-                let mut offset = 0;
-                for a in args {
-                    let t = self.local_ty(*a);
-                    let v = self.get(*a);
-                    if t == Ty::I128 {
-                        let (lo, hi) = self.b.ins().isplit(v);
-                        self.b.ins().stack_store(lo, slot, offset);
-                        self.b.ins().stack_store(hi, slot, offset + 8);
-                        offset += 16;
-                    } else {
-                        let w = self.emit_word(t, v);
-                        self.b.ins().stack_store(w, slot, offset);
-                        offset += 8;
-                    }
-                }
-                let addr = self.b.ins().stack_addr(types::I64, slot, 0);
+                let (slot, addr, n) = self.word_slot(args);
                 let opv = self.b.ins().iconst(types::I32, *op as i64);
                 let nv = self.b.ins().iconst(types::I32, n as i64);
                 let ctxp = self.ctxp;
@@ -1819,8 +2008,12 @@ pub(crate) mod exec {
     #![allow(unsafe_code)]
 
     use super::Ctx;
+    use ravum_lang_ir::interp::RunOutcome;
     use ravum_lang_ir::interp::{Host, HostVal};
-    use ravum_lang_ir::ir::HostOpSig;
+    use ravum_lang_ir::ir::{drop_op_name, HostOpSig, Opaque};
+    use ravum_lang_ir::scheduler::{self, Refusal, Relay};
+    use std::collections::BTreeMap;
+    use std::sync::{mpsc::Sender, Arc};
 
     /// Arm the stack guard of `ctx` from the current stack position.
     fn arm(ctx: &mut Ctx) {
@@ -1885,6 +2078,35 @@ pub(crate) mod exec {
         /// IR v1.23: the message of a host fault (`Host::take_fault`),
         /// reported instead of the generic `CODE_HOST_FAULT` text.
         pub(crate) host_fault: Option<String>,
+        /// That fault is only a wait another fiber may end.
+        waiting: bool,
+        /// IR v1.25: the scheduler, when the module has threads.
+        pub(crate) fibers: Option<Fibers>,
+    }
+
+    /// Run-wide side of the scheduler (RFC-IR-DET-SCHEDULER). It lives in the
+    /// sink: like the heap and the output, only the fiber holding the
+    /// relay's turn touches it.
+    pub(crate) struct Fibers {
+        pub relay: Arc<Relay>,
+        /// Threads are started by the thread that owns their scope.
+        pub launch: Sender<Option<Launch>>,
+        /// Result words of ended fibers whose handle is not consumed.
+        pub results: BTreeMap<u64, (u64, u64)>,
+        /// Why a fiber other than the entry ended the program.
+        pub stop: Option<RunOutcome>,
+        /// The run's remaining fuel, between two turns.
+        pub fuel: u64,
+    }
+
+    /// A fiber to start: plain words and addresses that live as long as the
+    /// run (the code, the call table, the sink).
+    pub(crate) struct Launch {
+        id: u64,
+        entry: usize,
+        words: Vec<u64>,
+        table: usize,
+        out: usize,
     }
 
     impl OutputSink {
@@ -1896,6 +2118,8 @@ pub(crate) mod exec {
                 n: texts.len(),
                 host: None,
                 host_fault: None,
+                waiting: false,
+                fibers: None,
             }
         }
 
@@ -1950,6 +2174,8 @@ pub(crate) mod exec {
             // SAFETY: as above.
             if let Some(fault) = unsafe { (*host).take_fault() } {
                 self.host_fault = Some(format!("host operation `{}`: {fault}", sig.name));
+                // SAFETY: as above.
+                self.waiting = unsafe { (*host).take_wait() };
                 return Err(super::CODE_HOST_FAULT);
             }
             match answer {
@@ -2176,12 +2402,54 @@ pub(crate) mod exec {
             ctx.code = super::CODE_NO_HEAP;
             return 0;
         }
-        let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
-        let answer = {
-            // SAFETY: the live caller slot contains these argument words.
-            let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
-            sink.host_call(op, words)
+        // IRS-2: the switches of `sync` in the publication, in its order.
+        let (relay, name) = {
+            let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
+            let relay = sink.fibers.as_ref().map(|f| f.relay.clone());
+            let sig = sink.host.as_ref().and_then(|(_, t)| t.get(op as usize));
+            let name = sig.filter(|_| relay.is_some()).map(|s| s.name.clone());
+            (relay, name.unwrap_or_default())
         };
+        if let Some(r) = relay.as_ref().filter(|_| name == "std::sync::recv_ready") {
+            if switch(ctx, r, Relay::yield_turn).is_err() {
+                return 0;
+            }
+        }
+        let answer = loop {
+            let (answer, fault) = {
+                let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
+                // SAFETY: the live caller slot contains these argument words.
+                let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
+                let answer = sink.host_call(op, words);
+                if !std::mem::take(&mut sink.waiting) || relay.is_none() {
+                    break answer;
+                }
+                (answer, sink.host_fault.take())
+            };
+            let Some(r) = &relay else { break answer };
+            match switch(ctx, r, Relay::park) {
+                Ok(()) => {}
+                // No fiber can go on: the entry reports it (IRS-4).
+                Err(Refusal::Deadlock { .. }) if ctx.fiber == 0 => {
+                    let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
+                    sink.host_fault = fault;
+                    break answer;
+                }
+                Err(_) => return 0,
+            }
+        };
+        if let (Some(r), Ok(_)) = (&relay, &answer) {
+            let sent = name == "std::sync::send";
+            if sent || name == drop_op_name(Opaque::SenderI64) {
+                if r.wake_all(ctx.fiber).is_err() {
+                    ctx.code = super::CODE_RELAY;
+                    return 0;
+                }
+                if sent && switch(ctx, r, Relay::yield_turn).is_err() {
+                    return 0;
+                }
+            }
+        }
         match answer {
             Ok((ok, value, high, message)) => {
                 // SAFETY: the argument borrow has ended, and even a nullary
@@ -2197,6 +2465,176 @@ pub(crate) mod exec {
                 0
             }
         }
+    }
+
+    /// Let the relay choose the next fiber and wait for the turn. After an
+    /// error the run is over: `code` is set and the sink belongs to another.
+    ///
+    /// SAFETY of the sink accesses here and in `rv_spawn`, `rv_join`,
+    /// `run_fiber`: the sink outlives the scope of all fibers; a fiber only
+    /// touches it between taking the turn and giving it back, no reference
+    /// to it is kept across a switch, and the relay's mutex orders each
+    /// access after those of the previous holder.
+    fn switch(
+        ctx: &mut Ctx,
+        relay: &Relay,
+        wait: fn(&Relay, u64) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let out = ctx.out as *mut OutputSink;
+        if let Some(f) = unsafe { &mut (*out).fibers } {
+            f.fuel = ctx.fuel;
+        }
+        if let Err(reason) = wait(relay, ctx.fiber) {
+            ctx.code = super::CODE_RELAY;
+            return Err(reason);
+        }
+        if let Some(f) = unsafe { &(*out).fibers } {
+            ctx.fuel = f.fuel;
+        }
+        Ok(())
+    }
+
+    /// Stop this fiber with a fault text (it holds the turn, or nobody can).
+    fn fault(ctx: &mut Ctx, text: String) -> u64 {
+        // SAFETY: see `switch`.
+        unsafe { (*(ctx.out as *mut OutputSink)).host_fault = Some(text) };
+        ctx.code = super::CODE_HOST_FAULT;
+        0
+    }
+
+    fn relay_of(ctx: &Ctx) -> Option<Arc<Relay>> {
+        if ctx.out == 0 {
+            return None;
+        }
+        // SAFETY: see `switch`.
+        let fibers = unsafe { &(*(ctx.out as *const OutputSink)).fibers };
+        fibers.as_ref().map(|f| f.relay.clone())
+    }
+
+    /// IR v1.25: start `entry` (a fiber adapter of this module) on the `n`
+    /// argument words at `args`, a live slot of the caller.
+    pub extern "C" fn rv_spawn(ctx: *mut Ctx, entry: usize, args: *const u64, n: u32) -> u64 {
+        let ctx = unsafe { &mut *ctx };
+        let Some(relay) = relay_of(ctx) else {
+            ctx.code = super::CODE_HOST_FAULT;
+            return 0;
+        };
+        let id = match relay.register(ctx.fiber) {
+            Ok(id) => id,
+            Err(Refusal::Limit) => return fault(ctx, scheduler::limit_text()),
+            Err(_) => {
+                ctx.code = super::CODE_RELAY;
+                return 0;
+            }
+        };
+        let launch = Launch {
+            id,
+            entry,
+            // SAFETY: `n` initialized words, copied before returning.
+            words: unsafe { std::slice::from_raw_parts(args, n as usize) }.to_vec(),
+            table: ctx.table,
+            out: ctx.out,
+        };
+        // SAFETY: see `switch`.
+        let fibers = unsafe { &(*(ctx.out as *const OutputSink)).fibers };
+        let sent = fibers
+            .as_ref()
+            .is_some_and(|f| f.launch.send(Some(launch)).is_ok());
+        if !sent {
+            relay.stop(Refusal::WorkerStart);
+        }
+        if switch(ctx, &relay, Relay::yield_turn).is_err() {
+            return 0;
+        }
+        scheduler::handle_word(id)
+    }
+
+    /// IR v1.25: wait for a fiber, consume its handle, and return its result
+    /// (the high word at `high`, a live slot of the caller).
+    pub extern "C" fn rv_join(ctx: *mut Ctx, handle: u64, high: *mut u64) -> u64 {
+        let ctx = unsafe { &mut *ctx };
+        let Some(relay) = relay_of(ctx) else {
+            ctx.code = super::CODE_HOST_FAULT;
+            return 0;
+        };
+        let id = scheduler::handle_id(handle);
+        if !relay.knows(id) {
+            return fault(ctx, scheduler::JOIN_CONSUMED.into());
+        }
+        if switch(ctx, &relay, Relay::yield_turn).is_err() {
+            return 0;
+        }
+        loop {
+            match relay.take_finished(ctx.fiber, id) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(_) => {
+                    ctx.code = super::CODE_RELAY;
+                    return 0;
+                }
+            }
+            match switch(ctx, &relay, Relay::park) {
+                Ok(()) => {}
+                Err(Refusal::Deadlock { seed }) if ctx.fiber == 0 => {
+                    return fault(ctx, scheduler::join_deadlock_text(seed));
+                }
+                Err(_) => return 0,
+            }
+        }
+        // SAFETY: see `switch`.
+        let fibers = unsafe { &mut (*(ctx.out as *mut OutputSink)).fibers };
+        let Some((lo, hi)) = fibers.as_mut().and_then(|f| f.results.remove(&id)) else {
+            return fault(ctx, "ended thread without a result".into());
+        };
+        // SAFETY: one aligned writable word of the caller.
+        unsafe { high.write(hi) };
+        lo
+    }
+
+    /// Body of a fiber's native thread.
+    pub(crate) fn run_fiber(launch: Launch, relay: &Relay, messages: &[String]) {
+        // A Rust panic here must not leave the others waiting for their turn.
+        let guard = super::EndRun(relay);
+        if relay.enter(launch.id).is_ok() {
+            let out = launch.out as *mut OutputSink;
+            let mut ctx = Ctx {
+                code: 0,
+                depth: 0,
+                // SAFETY: see `switch`.
+                fuel: unsafe { &(*out).fibers }.as_ref().map_or(0, |f| f.fuel),
+                table: launch.table,
+                out: launch.out,
+                scratch: 0,
+                scratch2: 0,
+                stack_floor: 0,
+                stack_budget: 0,
+                fiber: launch.id,
+            };
+            let words = launch.words.as_ptr() as usize;
+            let lo = call1::<usize, u64>(launch.entry as *const u8, words, &mut ctx);
+            if ctx.code != super::CODE_RELAY {
+                // SAFETY: see `switch`; this fiber still holds the turn.
+                let sink = unsafe { &mut *out };
+                let fault = sink.host_fault.take();
+                if let Some(f) = &mut sink.fibers {
+                    f.fuel = ctx.fuel;
+                    if ctx.code == 0 {
+                        f.results.insert(launch.id, (lo, ctx.scratch));
+                    } else {
+                        // CONC-2.6: this ends the program, from any thread.
+                        let unit = ravum_lang_ir::interp::Val::Unit;
+                        let r = super::decode_outcome(&ctx, unit, messages);
+                        f.stop = Some(super::with_fault(r, fault));
+                    }
+                }
+                if ctx.code == 0 {
+                    let _ = relay.finish(launch.id);
+                } else {
+                    relay.cancel();
+                }
+            }
+        }
+        std::mem::forget(guard);
     }
 
     pub extern "C" fn rv_heap(ctx: *mut Ctx, op: u32, a: u64, b: u64, c: u64, trap: u32) -> u64 {
@@ -2408,8 +2846,20 @@ impl Compiled {
         fuel: u64,
         host: &mut (dyn ravum_lang_ir::interp::Host + Send),
     ) -> (RunOutcome, ravum_lang_ir::interp::Output) {
+        self.run_with_host_seeded(entry, fuel, host, 0)
+    }
+
+    /// [`Compiled::run_with_host`] with the seed that orders the threads: the
+    /// same order as the interpreter and the publication (IRS-3).
+    pub fn run_with_host_seeded(
+        &self,
+        entry: &str,
+        fuel: u64,
+        host: &mut (dyn ravum_lang_ir::interp::Host + Send),
+        seed: u64,
+    ) -> (RunOutcome, ravum_lang_ir::interp::Output) {
         let Some(want) = &self.ir.host else {
-            return self.run_inner(entry, fuel, None);
+            return self.run_inner(entry, fuel, None, seed);
         };
         if host.table() != want {
             return (
@@ -2422,7 +2872,7 @@ impl Compiled {
             );
         }
         let raw = exec::erase_host(host);
-        self.run_inner(entry, fuel, Some((raw, want.ops.clone())))
+        self.run_inner(entry, fuel, Some((raw, want.ops.clone())), seed)
     }
 
     /// [`Compiled::run`], also returning what the program printed.
@@ -2437,7 +2887,7 @@ impl Compiled {
                 Default::default(),
             );
         }
-        self.run_inner(entry, fuel, None)
+        self.run_inner(entry, fuel, None, 0)
     }
 
     fn run_inner(
@@ -2448,6 +2898,7 @@ impl Compiled {
             *mut (dyn ravum_lang_ir::interp::Host + Send),
             Vec<ravum_lang_ir::ir::HostOpSig>,
         )>,
+        seed: u64,
     ) -> (RunOutcome, ravum_lang_ir::interp::Output) {
         let Some(id) = self.ir.func_id(entry) else {
             return (
@@ -2469,6 +2920,18 @@ impl Compiled {
         } as *const u8;
         let mut sink = exec::OutputSink::new(&self.messages);
         sink.host = host;
+        let threads = first_thread_use(&self.ir).is_some();
+        let (launch, launches) = std::sync::mpsc::channel();
+        let relay = std::sync::Arc::new(Relay::new(seed));
+        if threads {
+            sink.fibers = Some(exec::Fibers {
+                relay: relay.clone(),
+                launch: launch.clone(),
+                results: BTreeMap::new(),
+                stop: None,
+                fuel,
+            });
+        }
         let mut ctx = Ctx {
             code: 0,
             depth: 0,
@@ -2479,14 +2942,82 @@ impl Compiled {
             scratch2: 0,
             stack_floor: 0,
             stack_budget: 0,
+            fiber: 0,
         };
-        let r = call_nullary(code, &mut ctx, f.ret, &self.messages);
-        let r = match (r, sink.host_fault.take()) {
-            (RunOutcome::Fault(_), Some(m)) => RunOutcome::Fault(m),
-            (r, _) => r,
+        let (ret, messages) = (f.ret, self.messages.as_slice());
+        let r = if threads {
+            let code = code as usize;
+            let main = move || call_nullary(code as *const u8, &mut ctx, ret, messages);
+            run_fibers(&relay, launch, launches, messages, main)
+        } else {
+            call_nullary(code, &mut ctx, ret, messages)
         };
+        let r = with_fault(r, sink.host_fault.take());
+        // A thread ended the program while the entry was waiting.
+        let r = sink.fibers.take().and_then(|f| f.stop).unwrap_or(r);
         let r = finish_ui(r, &sink.out);
         (with_note(r, &sink.out), sink.out)
+    }
+}
+
+/// Ends the run when dropped, so that no fiber waits for a turn forever.
+struct EndRun<'a>(&'a Relay);
+
+impl Drop for EndRun<'_> {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Run `main` as the entry fiber. The calling thread owns the scope of all
+/// fibers and starts them on request: none outlives this call, and no
+/// lifetime has to be erased to start one from compiled code.
+fn run_fibers(
+    relay: &Relay,
+    launch: Sender<Option<exec::Launch>>,
+    launches: Receiver<Option<exec::Launch>>,
+    messages: &[String],
+    main: impl FnOnce() -> RunOutcome + Send,
+) -> RunOutcome {
+    let thread = || std::thread::Builder::new().stack_size(FIBER_STACK);
+    std::thread::scope(|scope| {
+        let entry = thread().spawn_scoped(scope, move || {
+            // Whatever ends the entry ends the program: first the fibers,
+            // then (dropped last) the loop below.
+            let _launch = SendEnd(launch);
+            let _end = EndRun(relay);
+            main()
+        });
+        let entry = match entry {
+            Ok(h) => h,
+            Err(e) => return RunOutcome::Fault(format!("cannot start a thread: {e}")),
+        };
+        while let Ok(Some(l)) = launches.recv() {
+            let body = move || exec::run_fiber(l, relay, messages);
+            if thread().spawn_scoped(scope, body).is_err() {
+                relay.stop(Refusal::WorkerStart);
+            }
+        }
+        match entry.join() {
+            Ok(r) => r,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    })
+}
+
+struct SendEnd(Sender<Option<exec::Launch>>);
+
+impl Drop for SendEnd {
+    fn drop(&mut self) {
+        let _ = self.0.send(None);
+    }
+}
+
+/// A host fault carries the host's message.
+pub(crate) fn with_fault(r: RunOutcome, fault: Option<String>) -> RunOutcome {
+    match (r, fault) {
+        (RunOutcome::Fault(_), Some(m)) => RunOutcome::Fault(m),
+        (r, _) => r,
     }
 }
 
@@ -2574,6 +3105,7 @@ pub(crate) fn decode_outcome(ctx: &Ctx, val: Val, messages: &[String]) -> RunOut
         CODE_BAD_HANDLE => RunOutcome::Fault("invalid object handle".into()),
         CODE_NO_HEAP => RunOutcome::Fault("heap use in a real-time entry".into()),
         CODE_EXIT => RunOutcome::Exit(ctx.scratch as u32 as i32),
+        CODE_RELAY => RunOutcome::Fault("the scheduler stopped the run".into()),
         CODE_HOST_FAULT => RunOutcome::Fault(format!(
             "host operation {} broke its declared signature, or no host was given",
             ctx.scratch
