@@ -11,6 +11,15 @@ include!("../../ravum-lang-codegen/src/det_state.rs");
 pub const MAX_FIBERS: usize = 256;
 
 /// Fault texts, the same in the interpreter and the JIT.
+/// End of an executor round. When something waited on I/O and no task
+/// finished, sleep as the publication does: retrying at full speed would spend
+/// the step budget on the peer's latency.
+pub fn end_round(io_waiting: &mut bool, progressed: bool) {
+    if std::mem::take(io_waiting) && !progressed {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 pub const SPAWN_OUTSIDE: &str = "task::spawn outside task::block_on";
 pub const JOIN_CONSUMED: &str = "use of a consumed `JoinHandle`";
 pub fn limit_text() -> String {

@@ -406,6 +406,7 @@ struct Shared<'m> {
     tasks: Vec<std::collections::VecDeque<Task>>,
     /// The task that just gave the turn back is not finished.
     yielded: bool,
+    io_waiting: bool,
 }
 
 struct Task {
@@ -630,6 +631,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
     /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
     fn task_round(&mut self) -> Result<(), Stop> {
         let queued = self.sh.tasks.last().map_or(0, |q| q.len());
+        let mut progressed = false;
         for _ in 0..queued {
             let Some(mut task) = self.sh.tasks.last_mut().and_then(|q| q.pop_front()) else {
                 break;
@@ -649,8 +651,11 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                 if let Some(q) = self.sh.tasks.last_mut() {
                     q.push_back(task);
                 }
+            } else {
+                progressed = true;
             }
         }
+        crate::scheduler::end_round(&mut self.sh.io_waiting, progressed);
         Ok(())
     }
 
@@ -1071,9 +1076,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     return Err(Stop::Fault("pending I/O outside block_on".into()));
                 }
                 self.tick()?;
-                if self.open > 0 && self.sh.tasks.last().is_some_and(|q| q.is_empty()) {
-                    std::thread::yield_now();
-                }
+                self.sh.io_waiting = true;
                 self.task_yield()?;
                 continue;
             };

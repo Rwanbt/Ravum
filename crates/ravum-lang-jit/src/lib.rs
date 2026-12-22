@@ -2154,6 +2154,7 @@ pub(crate) mod exec {
         pub tasks: Vec<VecDeque<Task>>,
         /// The task that just gave the turn back is not finished.
         pub yielded: bool,
+        pub io_waiting: bool,
         /// Per fiber: the fiber that runs it, when it is a task, and the
         /// `block_on` calls it has open.
         pub roles: BTreeMap<u64, (Option<u64>, u32)>,
@@ -2523,11 +2524,8 @@ pub(crate) mod exec {
                         return 0;
                     }
                     ctx.fuel -= 1;
-                    if sink.fibers.as_ref().is_some_and(|f| {
-                        f.tasks.last().is_some_and(|q| q.is_empty())
-                            && f.roles.get(&ctx.fiber).is_some_and(|(_, open)| *open > 0)
-                    }) {
-                        std::thread::yield_now();
+                    if let Some(f) = &mut sink.fibers {
+                        f.io_waiting = true;
                     }
                     // The sink and argument borrows end before handing off.
                     rv_task(ctx, TASK_YIELD);
@@ -2738,6 +2736,7 @@ pub(crate) mod exec {
 
     /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
     fn task_round(ctx: &mut Ctx, relay: &Relay) -> bool {
+        let mut progressed = false;
         for _ in 0..queued(ctx) {
             let next = fibers(ctx)
                 .and_then(|f| f.tasks.last_mut())
@@ -2772,8 +2771,13 @@ pub(crate) mod exec {
                     if let Some(q) = f.tasks.last_mut() {
                         q.push_back(task);
                     }
+                } else {
+                    progressed = true;
                 }
             }
+        }
+        if let Some(f) = fibers(ctx) {
+            scheduler::end_round(&mut f.io_waiting, progressed);
         }
         true
     }
@@ -3191,6 +3195,7 @@ impl Compiled {
                 stop: None,
                 tasks: Vec::new(),
                 yielded: false,
+                io_waiting: false,
                 roles: BTreeMap::new(),
                 fuel,
             });

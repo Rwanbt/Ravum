@@ -317,3 +317,51 @@ fn main() -> () effects(net, async, alloc) { task::block_on(run()); }
     assert_eq!(a.render(), b.render());
     assert!(matches!(a, ravum_lang_ir::interp::RunOutcome::Diverge));
 }
+
+/// A slow peer costs time, not the step budget: an idle executor sleeps
+/// instead of retrying at full speed (a refused connection takes seconds on
+/// Windows).
+#[test]
+fn waiting_for_a_slow_peer_does_not_exhaust_the_budget() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let replies = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut peer, _) = server.accept().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::io::Write::write_all(&mut peer, b"slow\n").unwrap();
+        }
+    });
+    let source = format!(
+        r#"use std::io;
+use std::net;
+use std::task;
+
+async fn run() -> () effects(net, async, alloc, io) {{
+    match net::connect_async("127.0.0.1:{port}").await {{
+        Ok(stream) => {{
+            let mut s: TcpStream = stream;
+            match net::read_line_async(&mut s).await {{
+                Ok(Some(line)) => io::println(&line),
+                Ok(None) => io::println("closed"),
+                Err(e) => io::println("read failed"),
+            }}
+        }}
+        Err(e) => io::println("connect failed"),
+    }}
+}}
+
+fn main() -> () effects(net, async, alloc, io) {{
+    task::block_on(run());
+}}
+"#
+    );
+    let ir = compile_source(&source).unwrap();
+    let host = || StdHost::new(vec![]);
+    let (r, out) = run_with_host_seeded(&ir, "main", 5_000, &mut host(), 0);
+    assert_eq!(out.stdout, "slow\n", "{}", r.render());
+    let jit = ravum_lang_jit::compile(&ir).unwrap();
+    let (r, out) = jit.run_with_host_seeded("main", 5_000, &mut host(), 0);
+    assert_eq!(out.stdout, "slow\n", "jit: {}", r.render());
+    replies.join().unwrap();
+}
