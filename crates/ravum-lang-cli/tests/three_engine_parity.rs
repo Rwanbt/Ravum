@@ -1,4 +1,4 @@
-//! Measure, run by hand: every single-file `run-pass` program the IR lowers,
+//! Measure, run by hand: every `run-pass` program the IR lowers,
 //! executed by the publication, the interpreter and the JIT.
 //! `cargo test -p ravum-lang-cli --test three_engine_parity -- --ignored --nocapture`
 //!
@@ -12,8 +12,32 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ravum_lang_ir::compile_source;
 use ravum_lang_ir::interp::{run_with_host_seeded, RunOutcome, StdHost, DEFAULT_STEPS};
+use ravum_lang_sema::loader::load_package;
+use ravum_lang_sema::syntax::{Severity, LANGUAGE_EDITION};
+use ravum_lang_sema::{check, CheckOptions, Profile};
+
+/// Load, check and lower the package at `root` (modules and dependencies
+/// included). Call it on a copy: the loader may write `ravum.lock`.
+fn compile(root: &Path) -> Result<ravum_lang_ir::ir::Module, String> {
+    let package = load_package(root);
+    let program = match &package.program {
+        Some(p) if !package.diags.has_errors() => p,
+        _ => return Err("the package does not load".into()),
+    };
+    let options = CheckOptions {
+        profile: Profile::Core,
+        edition: LANGUAGE_EDITION.to_string(),
+    };
+    let result = check(program, &package.sources, &options);
+    let failed = result.diags.iter().any(|d| d.severity == Severity::Error);
+    match result.checked {
+        Some(checked) if !failed => {
+            ravum_lang_ir::lower_checked(&checked).map_err(|e| format!("{e:?}"))
+        }
+        _ => Err("the package is rejected".into()),
+    }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const STEPS: u64 = 100 * DEFAULT_STEPS;
@@ -21,6 +45,10 @@ const STEPS: u64 = 100 * DEFAULT_STEPS;
 struct Case {
     name: String,
     dir: PathBuf,
+    /// The package inside the case directory (`""`: the directory itself).
+    project: String,
+    /// More than one source file, or dependencies.
+    multi: bool,
     args: Vec<String>,
     stdin: String,
 }
@@ -39,14 +67,8 @@ fn files(dir: &Path, prefix: &str, into: &mut BTreeMap<String, Vec<u8>>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if [
-            "child.out",
-            "child.err",
-            "parity.stdout",
-            "parity.code",
-            ".ravum/build",
-        ]
-        .contains(&name.as_str())
+        if ["child.out", "child.err", "parity.stdout", "parity.code"].contains(&name.as_str())
+            || name.ends_with(".ravum/build")
         {
             continue;
         }
@@ -66,7 +88,7 @@ fn written(work: &Path, original: &Path) -> BTreeMap<String, Vec<u8>> {
     // programs' probe files there are theirs.
     found.retain(|name, bytes| {
         // The publication's own files; only a program's probe files are its.
-        if name == "ravum.lock" || (name.starts_with(".ravum/") && !name.ends_with(".txt")) {
+        if name.ends_with("ravum.lock") || (name.contains(".ravum/") && !name.ends_with(".txt")) {
             return false;
         }
         std::fs::read(original.join(name)).ok().as_ref() != Some(bytes)
@@ -97,10 +119,10 @@ fn engine_child() {
     let Ok(engine) = std::env::var("RAVUM_PARITY_ENGINE") else {
         return;
     };
-    let src = std::fs::read_to_string(std::env::var("RAVUM_PARITY_SOURCE").unwrap()).unwrap();
+    let package = std::env::var("RAVUM_PARITY_PACKAGE").unwrap();
     let args: Vec<String> =
         serde_json::from_str(&std::env::var("RAVUM_PARITY_ARGS").unwrap()).unwrap();
-    let ir = compile_source(&src).unwrap();
+    let ir = compile(Path::new(&package)).unwrap();
     let mut host = StdHost::new(args);
     let (outcome, output) = if engine == "jit" {
         ravum_lang_jit::compile(&ir)
@@ -166,7 +188,7 @@ fn publication(root: &Path, case: &Case, det: bool) -> Result<Seen, String> {
     if det {
         command.args(["--profile", "det", "--seed", "0"]);
     }
-    command.arg(&work);
+    command.arg(work.join(&case.project));
     if !case.args.is_empty() {
         command.arg("--").args(&case.args);
     }
@@ -189,7 +211,7 @@ fn engine(root: &Path, case: &Case, engine: &str) -> Result<Seen, String> {
     command
         .args(["engine_child", "--exact", "--ignored", "--nocapture"])
         .env("RAVUM_PARITY_ENGINE", engine)
-        .env("RAVUM_PARITY_SOURCE", case.dir.join("src/main.rv"))
+        .env("RAVUM_PARITY_PACKAGE", work.join(&case.project))
         .env("RAVUM_PARITY_ARGS", serde_json::to_string(&args).unwrap());
     let (code, stdout, stderr) = bounded(command, &case.stdin, &work).ok_or("timeout")?;
     let read = |f| std::fs::read_to_string(work.join(f));
@@ -203,9 +225,23 @@ fn engine(root: &Path, case: &Case, engine: &str) -> Result<Seen, String> {
     }
 }
 
-fn cases() -> (Vec<Case>, usize) {
+fn sources(dir: &Path) -> String {
+    let mut all = String::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.push_str(&sources(&path));
+        } else if path.extension().is_some_and(|e| e == "rv") {
+            all.push_str(&std::fs::read_to_string(path).unwrap());
+        }
+    }
+    all
+}
+
+/// Every `run-pass` case the IR lowers, and the ones it refuses with why.
+fn cases(scratch: &Path) -> (Vec<Case>, Vec<String>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/cases");
-    let (mut found, mut refused) = (Vec::new(), 0);
+    let (mut found, mut refused) = (Vec::new(), Vec::new());
     for group in std::fs::read_dir(root).unwrap() {
         for entry in std::fs::read_dir(group.unwrap().path()).unwrap() {
             let dir = entry.unwrap().path().canonicalize().unwrap();
@@ -216,25 +252,27 @@ fn cases() -> (Vec<Case>, usize) {
             if json["mode"] != "run-pass" {
                 continue;
             }
-            let Ok(src) = std::fs::read_to_string(dir.join("src/main.rv")) else {
-                continue;
-            };
-            if std::fs::read_dir(dir.join("src")).unwrap().count() > 1 {
-                continue;
-            }
-            if compile_source(&src).is_err() {
-                refused += 1;
-                continue;
-            }
-            found.push(Case {
+            let project = json["project"].as_str().unwrap_or_default().to_string();
+            let case = Case {
                 name: dir.file_name().unwrap().to_string_lossy().into(),
+                multi: !project.is_empty()
+                    || std::fs::read_dir(dir.join("src")).unwrap().count() > 1,
                 args: serde_json::from_value(json["args"].clone()).unwrap_or_default(),
                 stdin: json["stdin"].as_str().unwrap_or_default().into(),
+                project,
                 dir,
-            });
+            };
+            let work = workdir(scratch, &case, "lower");
+            match compile(&work.join(&case.project)) {
+                Ok(_) => found.push(case),
+                Err(e) => {
+                    refused.push(format!("REFUSED {} (multi={}): {e}", case.name, case.multi))
+                }
+            }
         }
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
+    refused.sort();
     (found, refused)
 }
 
@@ -242,13 +280,13 @@ fn cases() -> (Vec<Case>, usize) {
 #[ignore = "measure: builds every case with rustc"]
 fn parity() {
     let root = std::env::temp_dir().join(format!("rv-parity-{}", std::process::id()));
-    let (cases, refused) = cases();
+    let (cases, refused) = cases(&root);
     let filter = std::env::var("RAVUM_PARITY_CASE").unwrap_or_default();
     let (mut same, mut total) = (0, 0);
     let mut problems = Vec::new();
     for case in cases.iter().filter(|c| c.name.contains(&filter)) {
         total += 1;
-        let source = std::fs::read_to_string(case.dir.join("src/main.rv")).unwrap();
+        let source = sources(&case.dir);
         // Threads print in scheduler order: only the deterministic profile
         // has the order the IR reproduces.
         // `det` refuses the network, whose programs order themselves.
@@ -279,10 +317,14 @@ fn parity() {
         }
         same += usize::from(ok);
     }
-    for p in &problems {
+    for p in refused.iter().chain(&problems) {
         println!("{}", p.chars().take(600).collect::<String>());
     }
-    println!("parity {same}/{total} (lowered), refused by the IR {refused}");
+    println!(
+        "parity {same}/{total} (lowered, {} multi-file), refused by the IR {}",
+        cases.iter().filter(|c| c.multi).count(),
+        refused.len()
+    );
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(same, total);
 }

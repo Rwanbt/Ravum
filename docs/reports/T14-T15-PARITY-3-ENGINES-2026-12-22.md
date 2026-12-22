@@ -10,12 +10,13 @@ Publication Rust, interpréteur IR et JIT, chacun dans son processus et son
 dossier, avec les arguments et l'entrée du cas. Comparés : sortie standard, code
 de fin, fichiers créés ou modifiés.
 
-**160/160 identiques**, sur deux passages. Les trois programmes `extern` sont
-refusés par l'IR et hors mesure (D1a).
+**166/166 identiques** (dont 6 multi-fichiers ou avec dépendance). Les 160
+mono-fichiers l'étaient déjà sur deux passages. Quatre programmes `extern`, sur
+170 `run-pass`, sont refusés par l'IR et hors mesure (D1a).
 
 ## Limites
 
-- Seuls les programmes mono-fichier en mode `run-pass`.
+- Seul le mode `run-pass`.
 - La sortie d'erreur n'est pas comparée ; `run-fail` n'est pas couvert.
 - Une seule graine (0). `--profile det` pour les programmes à fils sans
   réseau ; les autres tournent en profil normal.
