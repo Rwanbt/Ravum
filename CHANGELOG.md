@@ -8,6 +8,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- P0-A language latency bench: `ravum-lang-lsp` example `edit_latency` and
+  `scripts/lang-edit-latency.sh` measure p50/p95 of a function-body edit via
+  the incremental session, a full re-check and the in-process LSP `didChange`
+  on generated 1k/5k/36k-line packages, with the D8 load criterion. Report
+  `docs/reports/P0A-LANG-TIMINGS-2026-12-20.md`: P0-A (< 50 ms p95) is met at
+  1k lines only; the incremental checker is slower than a full re-check.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the
   call, so the publication, the interpreter and the JIT print the identical
