@@ -1,10 +1,16 @@
-//! Measure, run by hand: every `run-pass` program the IR lowers,
-//! executed by the publication, the interpreter and the JIT.
+//! Measure, run by hand: every `run-pass` and `run-fail` program the IR
+//! lowers, executed by the publication, the interpreter and the JIT, comparing
+//! exit code, stdout, stderr (failure message included) and files.
 //! `cargo test -p ravum-lang-cli --test three_engine_parity -- --ignored --nocapture`
 //!
 //! Each engine runs in its own process, in its own directory, with the case's
 //! arguments and standard input. Nothing is skipped silently: every case ends
-//! in exactly one of the printed buckets.
+//! in exactly one of the printed buckets (SAME, DIVERGENCE, NO-RESULT,
+//! EXPECTATION, PUBLICATION, REFUSED).
+//!
+//! An engine yields the program's output and a `RunOutcome`; the exit code and
+//! the final line of a panic are rendered as `watch --backend jit` shows the
+//! outcome (`panic: <message>`), with the publication's exit code 1.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -44,6 +50,8 @@ const STEPS: u64 = 100 * DEFAULT_STEPS;
 
 struct Case {
     name: String,
+    /// The case's `case.json`: mode and expectations.
+    json: serde_json::Value,
     dir: PathBuf,
     /// The package inside the case directory (`""`: the directory itself).
     project: String,
@@ -57,6 +65,7 @@ struct Case {
 struct Seen {
     code: i32,
     stdout: String,
+    stderr: String,
     /// Files the program left in its directory.
     files: BTreeMap<String, Vec<u8>>,
 }
@@ -67,7 +76,14 @@ fn files(dir: &Path, prefix: &str, into: &mut BTreeMap<String, Vec<u8>>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if ["child.out", "child.err", "parity.stdout", "parity.code"].contains(&name.as_str())
+        if [
+            "child.out",
+            "child.err",
+            "parity.stdout",
+            "parity.stderr",
+            "parity.code",
+        ]
+        .contains(&name.as_str())
             || name.ends_with(".ravum/build")
         {
             continue;
@@ -134,10 +150,16 @@ fn engine_child() {
     let code = match &outcome {
         RunOutcome::Value(_) => 0,
         RunOutcome::Exit(c) => *c,
-        RunOutcome::Panic(_) => 101,
+        RunOutcome::Panic(_) => 1,
         other => panic!("no result: {}", other.render()),
     };
+    let mut stderr = output.stderr;
+    if let RunOutcome::Panic(_) = &outcome {
+        stderr.push_str(&outcome.render());
+        stderr.push('\n');
+    }
     std::fs::write("parity.stdout", output.stdout).unwrap();
+    std::fs::write("parity.stderr", stderr).unwrap();
     std::fs::write("parity.code", code.to_string()).unwrap();
 }
 
@@ -199,8 +221,26 @@ fn publication(root: &Path, case: &Case, det: bool) -> Result<Seen, String> {
     Ok(Seen {
         code,
         stdout: stdout.replace("\r\n", "\n"),
+        stderr: program_stderr(&stderr.replace("\r\n", "\n"), det)?,
         files: written(&work, &case.dir),
     })
+}
+
+/// The publication's stderr without the two lines `run` itself writes before
+/// it starts the program (`commands/run.rs`). Anything else is the program's:
+/// an unexpected preamble is reported, never dropped.
+fn program_stderr(stderr: &str, det: bool) -> Result<String, String> {
+    let unexpected = || format!("unexpected `run` preamble: {stderr}");
+    let (first, mut rest) = stderr.split_once('\n').ok_or_else(unexpected)?;
+    if !first.starts_with("running: ") {
+        return Err(unexpected());
+    }
+    if det {
+        rest = rest
+            .strip_prefix("profile det: seed=0\n")
+            .ok_or_else(unexpected)?;
+    }
+    Ok(rest.to_string())
 }
 
 fn engine(root: &Path, case: &Case, engine: &str) -> Result<Seen, String> {
@@ -215,10 +255,17 @@ fn engine(root: &Path, case: &Case, engine: &str) -> Result<Seen, String> {
         .env("RAVUM_PARITY_ARGS", serde_json::to_string(&args).unwrap());
     let (code, stdout, stderr) = bounded(command, &case.stdin, &work).ok_or("timeout")?;
     let read = |f| std::fs::read_to_string(work.join(f));
-    match (read("parity.code"), read("parity.stdout")) {
-        (Ok(code), Ok(stdout)) => Ok(Seen {
+    match (
+        read("parity.code"),
+        read("parity.stdout"),
+        read("parity.stderr"),
+    ) {
+        // Nothing may bypass the captured output.
+        (Ok(_), Ok(_), Ok(_)) if !stderr.is_empty() => Err(format!("direct stderr: {stderr}")),
+        (Ok(code), Ok(out), Ok(err)) => Ok(Seen {
             code: code.parse().unwrap(),
-            stdout,
+            stdout: out,
+            stderr: err,
             files: written(&work, &case.dir),
         }),
         _ => Err(format!("child {code}: {stdout}{stderr}")),
@@ -238,7 +285,26 @@ fn sources(dir: &Path) -> String {
     all
 }
 
-/// Every `run-pass` case the IR lowers, and the ones it refuses with why.
+/// What `case.json` requires of the reference and `seen` does not meet.
+fn unmet(case: &Case, seen: &Seen) -> Option<String> {
+    let fail = case.json["mode"] == "run-fail";
+    let code = &case.json["exit_code"];
+    let code_ok = match code.as_i64() {
+        Some(c) => i64::from(seen.code) == c,
+        None => (seen.code != 0) == fail,
+    };
+    let contains = |key: &str, text: &str| {
+        case.json[key]
+            .as_str()
+            .is_none_or(|expected| text.contains(expected))
+    };
+    (!code_ok
+        || !contains("stdout_contains", &seen.stdout)
+        || !contains("stderr_contains", &seen.stderr))
+    .then(|| format!("{seen:?}"))
+}
+
+/// Every `run-pass` and `run-fail` case the IR lowers, and the ones it refuses with why.
 fn cases(scratch: &Path) -> (Vec<Case>, Vec<String>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/cases");
     let (mut found, mut refused) = (Vec::new(), Vec::new());
@@ -249,7 +315,7 @@ fn cases(scratch: &Path) -> (Vec<Case>, Vec<String>) {
                 continue;
             };
             let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-            if json["mode"] != "run-pass" {
+            if json["mode"] != "run-pass" && json["mode"] != "run-fail" {
                 continue;
             }
             let project = json["project"].as_str().unwrap_or_default().to_string();
@@ -261,13 +327,15 @@ fn cases(scratch: &Path) -> (Vec<Case>, Vec<String>) {
                 stdin: json["stdin"].as_str().unwrap_or_default().into(),
                 project,
                 dir,
+                json,
             };
             let work = workdir(scratch, &case, "lower");
             match compile(&work.join(&case.project)) {
                 Ok(_) => found.push(case),
-                Err(e) => {
-                    refused.push(format!("REFUSED {} (multi={}): {e}", case.name, case.multi))
-                }
+                Err(e) => refused.push(format!(
+                    "REFUSED {} (mode={}, multi={}): {e}",
+                    case.name, case.json["mode"], case.multi
+                )),
             }
         }
     }
@@ -283,9 +351,11 @@ fn parity() {
     let (cases, refused) = cases(&root);
     let filter = std::env::var("RAVUM_PARITY_CASE").unwrap_or_default();
     let (mut same, mut total) = (0, 0);
-    let mut problems = Vec::new();
+    let mut fail_cases = 0;
+    let mut lines = refused.clone();
     for case in cases.iter().filter(|c| c.name.contains(&filter)) {
         total += 1;
+        fail_cases += usize::from(case.json["mode"] == "run-fail");
         let source = sources(&case.dir);
         // Threads print in scheduler order: only the deterministic profile
         // has the order the IR reproduces.
@@ -294,34 +364,38 @@ fn parity() {
         let reference = match publication(&root, case, det) {
             Ok(seen) => seen,
             Err(e) => {
-                problems.push(format!("PUBLICATION {}: {e}", case.name));
+                lines.push(format!("PUBLICATION {}: {e}", case.name));
                 continue;
             }
         };
-        let mut ok = true;
+        if let Some(seen) = unmet(case, &reference) {
+            lines.push(format!("EXPECTATION {}: {seen}", case.name));
+            continue;
+        }
+        let (mut diverged, mut missing) = (String::new(), String::new());
         for name in ["interp", "jit"] {
             match engine(&root, case, name) {
                 Ok(seen) if seen == reference => {}
                 Ok(seen) => {
-                    ok = false;
-                    problems.push(format!(
-                        "DIVERGENCE {} {name}: {seen:?} != {reference:?}",
-                        case.name
-                    ));
+                    diverged.push_str(&format!(" {name}: {seen:?} != {reference:?}"));
                 }
-                Err(e) => {
-                    ok = false;
-                    problems.push(format!("NO RESULT {} {name}: {e}", case.name));
-                }
+                Err(e) => missing.push_str(&format!(" {name}: {e}")),
             }
         }
-        same += usize::from(ok);
+        lines.push(if !missing.is_empty() {
+            format!("NO-RESULT {}:{missing}{diverged}", case.name)
+        } else if !diverged.is_empty() {
+            format!("DIVERGENCE {}:{diverged}", case.name)
+        } else {
+            same += 1;
+            format!("SAME {}", case.name)
+        });
     }
-    for p in refused.iter().chain(&problems) {
-        println!("{}", p.chars().take(600).collect::<String>());
+    for line in &lines {
+        println!("{}", line.chars().take(900).collect::<String>());
     }
     println!(
-        "parity {same}/{total} (lowered, {} multi-file), refused by the IR {}",
+        "parity {same}/{total} (lowered, {fail_cases} run-fail, {} multi-file), refused by the IR {}",
         cases.iter().filter(|c| c.multi).count(),
         refused.len()
     );

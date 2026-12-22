@@ -50,7 +50,18 @@ impl std::error::Error for Error {}
 /// Human-readable text of a panic payload (safe: no `unsafe`, no raw pointers).
 fn rv_panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(text) = payload.downcast_ref::<&str>() {
-        (*text).to_string()
+        // EXPR-3.2, core-machine §5: rustc words its own arithmetic panics
+        // differently. A Ravum `panic(message)` carries a `String`, so these
+        // never rewrite a program's message.
+        match *text {
+            "attempt to divide by zero" => "division by zero",
+            "attempt to calculate the remainder with a divisor of zero" => "remainder by zero",
+            "attempt to shift left with overflow" | "attempt to shift right with overflow" => {
+                "shift out of range"
+            }
+            other => other,
+        }
+        .to_string()
     } else if let Some(text) = payload.downcast_ref::<String>() {
         text.clone()
     } else {
