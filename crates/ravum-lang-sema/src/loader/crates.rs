@@ -216,17 +216,16 @@ pub(super) fn load_file_module(
     name: Option<Ident>,
 ) -> Option<Module> {
     let file_id = ensure_source(ctx, canonical)?;
-    let text = ctx.sources.file(file_id)?.text.clone();
-    let key = (content_hash(text.as_bytes()), file_id);
-    let (program, parsed_diags) = match ctx.parse_cache.get(&key) {
+    let text = &ctx.sources.file(file_id)?.text;
+    let (program, parsed_diags) = match ctx.parse_cache.get(file_id, text) {
         Some((program, diags)) => (program, diags),
         None => {
             let parse_started = Instant::now();
-            let parsed = parse_file(file_id, &text);
+            let parsed = parse_file(file_id, text);
             *ctx.parse_time += parse_started.elapsed();
             let diags = parsed.diags.into_vec();
             ctx.parse_cache
-                .insert(key, parsed.program.clone(), diags.clone());
+                .insert(file_id, text.clone(), parsed.program.clone(), diags.clone());
             (parsed.program, diags)
         }
     };

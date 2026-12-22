@@ -167,8 +167,8 @@ fn main() {
     }
 
     // --- lsp: didChange -> publishDiagnostics, in process ---
-    let uri = format!("file://{}", file.display());
-    let root_uri = format!("file://{}", root.display());
+    let uri = ravum_lang_lsp::paths::path_to_uri(&file);
+    let root_uri = ravum_lang_lsp::paths::path_to_uri(&root);
     let mut server = Server::new();
     server.handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":root_uri,"capabilities":{}}}));
     server.handle(&json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
@@ -182,6 +182,8 @@ fn main() {
         let t0 = Instant::now();
         let out = server.handle(&msg);
         let t = ms(t0);
+        // Released after the reply, as `Server::run` does (not timed).
+        server.idle();
         let errors = out
             .iter()
             .filter(|m| m["method"] == "textDocument/publishDiagnostics")

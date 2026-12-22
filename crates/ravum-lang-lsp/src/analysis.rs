@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ravum_lang_sema::facts::{CheckOptions, CheckedProgram};
+use ravum_lang_sema::facts::{CheckOptions, CheckedProgram, Facts};
 use ravum_lang_sema::loader::{
     load_package_with_parse_cache, LoadOptions, LoadedPackage, ParseCache,
 };
@@ -33,7 +33,11 @@ pub struct Analysis {
     pub package: LoadedPackage,
     pub checked: Option<CheckedProgram>,
     pub diags: Vec<Diagnostic>,
-    pub index: AstIndex,
+    /// Built on first use: diagnostics do not need it (P0-A).
+    index: std::cell::OnceCell<AstIndex>,
+    /// The replaced incremental state, released by the server once the
+    /// diagnostics are sent (P0-A).
+    pub(crate) retired: Option<PackageState>,
 }
 
 impl Analysis {
@@ -77,12 +81,26 @@ impl Analysis {
         file_ids: &mut BTreeMap<PathBuf, FileId>,
         state: &mut Option<PackageState>,
     ) -> Self {
+        Self::run_incremental_with_facts(root, overrides, profile, cache, file_ids, state, None)
+    }
+
+    /// [`Self::run_incremental`] where the facts of the previous analysis
+    /// are moved in instead of being kept, cloned, in `state` (P0-A).
+    pub fn run_incremental_with_facts(
+        root: &Path,
+        overrides: BTreeMap<PathBuf, String>,
+        profile: Profile,
+        cache: &mut ParseCache,
+        file_ids: &mut BTreeMap<PathBuf, FileId>,
+        state: &mut Option<PackageState>,
+        prev_facts: Option<Facts>,
+    ) -> Self {
         let options = LoadOptions {
             locked: false,
             overrides,
             file_ids: Some(file_ids.clone()),
         };
-        let analysis = Self::analyse(root, &options, profile, cache, Some(state));
+        let analysis = Self::analyse(root, &options, profile, cache, Some((state, prev_facts)));
         for (path, id) in &analysis.package.file_ids {
             file_ids.insert(path.clone(), *id);
         }
@@ -124,11 +142,12 @@ impl Analysis {
         options: &LoadOptions,
         profile: Profile,
         cache: &mut ParseCache,
-        state: Option<&mut Option<PackageState>>,
+        state: Option<(&mut Option<PackageState>, Option<Facts>)>,
     ) -> Self {
         let mut package = load_package_with_parse_cache(root, options, cache);
         let mut diags = std::mem::take(&mut package.diags);
         let mut checked = None;
+        let mut retired = None;
 
         if !diags.has_errors() {
             if let Some(program) = &package.program {
@@ -137,14 +156,29 @@ impl Analysis {
                     edition: ravum_lang_syntax::LANGUAGE_EDITION.to_string(),
                 };
                 let result = match state {
-                    Some(state) => {
-                        let (r, next, _) = ravum_lang_incr::package::check_package(
-                            state.as_ref(),
-                            program,
-                            &package.sources,
-                            &check_options,
-                        );
-                        *state = Some(next);
+                    Some((state, facts)) => {
+                        let keep = facts.is_none();
+                        let (r, next, _) = if keep {
+                            ravum_lang_incr::package::check_package(
+                                state.as_ref(),
+                                program,
+                                &package.sources,
+                                &check_options,
+                            )
+                        } else {
+                            let owned = package.program.take().expect("checked above");
+                            let (r, next, stats, back) =
+                                ravum_lang_incr::package::check_package_with_facts(
+                                    state.as_ref(),
+                                    facts,
+                                    owned,
+                                    &package.sources,
+                                    &check_options,
+                                );
+                            package.program = back;
+                            (r, next, stats)
+                        };
+                        retired = state.replace(next);
                         r
                     }
                     None => check(program, &package.sources, &check_options),
@@ -153,14 +187,6 @@ impl Analysis {
                 checked = result.checked;
             }
         }
-
-        let index = match &checked {
-            Some(checked) => AstIndex::build(&checked.program),
-            None => match &package.program {
-                Some(program) => AstIndex::build(program),
-                None => AstIndex::default(),
-            },
-        };
 
         let mut collected = diags.into_vec();
         collected.sort_by(|a, b| {
@@ -176,8 +202,18 @@ impl Analysis {
             package,
             checked,
             diags: collected,
-            index,
+            index: std::cell::OnceCell::new(),
+            retired,
         }
+    }
+
+    pub fn index(&self) -> &AstIndex {
+        self.index
+            .get_or_init(|| match (&self.checked, &self.package.program) {
+                (Some(checked), _) => AstIndex::build(&checked.program),
+                (None, Some(program)) => AstIndex::build(program),
+                (None, None) => AstIndex::default(),
+            })
     }
 
     pub fn sources(&self) -> &SourceMap {
