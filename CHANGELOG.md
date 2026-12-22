@@ -44,6 +44,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   unchanged and green. Report `docs/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
 
 ### Added
+- `ravum-lang build` publishes a **build verdict** `<artifact>.verdict.json`
+  (`schema_version` 1) next to the manifest, written atomically: build
+  identity, toolchain, backend, effect profile, `extern` functions as
+  *unverified assumptions*, `unsafe` sites, and `requires`/`ensures`/
+  `invariant` contracts as `runtime-checked`. Deterministic (no timestamp,
+  relative paths); the status is never `proved`. See
+  `docs/guide/BUILD-VERDICT.md`.
 - P0-A language latency bench: `ravum-lang-lsp` example `edit_latency` and
   `scripts/lang-edit-latency.sh` measure p50/p95 of a function-body edit via
   the incremental session, a full re-check and the in-process LSP `didChange`
