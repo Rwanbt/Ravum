@@ -49,6 +49,31 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   unchanged and green. Report `docs/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
 
 ### Added
+- A deterministic, bounded random `.rv` multi-module pruning oracle for the
+  CLI: it blanks rejected source lines, then compares rustc, the IR interpreter
+  and JIT, tracking engine refusals separately from crashes and divergences.
+  Six fixed seeds run as a CI smoke; the 2,000-program campaign remains an
+  explicit local measurement and does not claim exhaustive conformance.
+- T10 coverage tests pin the loader's public crate/native kind names and the
+  code generator's directional, closed FFI type classification, including
+  rejected return/parameter combinations and non-ABI-safe types.
+- Agent skill `skills/ravum/`: `SKILL.md` documents the source → diagnostic →
+  correction loop for Core 1.0, and `references/errors.md` is a generated
+  **Vu / Cause / Écrire** table (18 rows) built by `tools/gen_error_table.py`
+  from the canonical registry `spec/language/diagnostics.md` §3 and the curated
+  fixes `references/error_fixes.json`. Every row carries a `seen.rv` that must
+  emit its code and a `write.rv` that must pass `check` with zero diagnostics,
+  compiled by `crates/ravum-lang-cli/tests/skill_error_examples.rs`. Freshness
+  is enforced in CI: `tools/tests/test_error_table.py` (gate-contracts job)
+  fails when the committed table drifts from the registry, and
+  `python tools/gen_error_table.py --check` does the same locally.
+- `ravum-lang build` publishes a **build verdict** `<artifact>.verdict.json`
+  (`schema_version` 1) next to the manifest, written atomically: build
+  identity, toolchain, backend, effect profile, `extern` functions as
+  *unverified assumptions*, `unsafe` sites, and `requires`/`ensures`/
+  `invariant` contracts as `runtime-checked`. Deterministic (no timestamp,
+  relative paths); the status is never `proved`. See
+  `docs/guide/BUILD-VERDICT.md`.
 - P0-A language latency bench: `ravum-lang-lsp` example `edit_latency` and
   `scripts/lang-edit-latency.sh` measure p50/p95 of a function-body edit via
   the incremental session, a full re-check and the in-process LSP `didChange`

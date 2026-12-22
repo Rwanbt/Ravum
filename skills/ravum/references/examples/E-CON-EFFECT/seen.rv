@@ -1,0 +1,16 @@
+use std::io;
+
+fn noisy() -> bool effects(io) {
+    io::println("x");
+    true
+}
+
+fn f(a: i64) -> i64
+    requires noisy()
+{
+    a
+}
+
+fn main() {
+    let _x = f(1);
+}

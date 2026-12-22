@@ -1,0 +1,7 @@
+fn main() {
+    let a: Option<i32> = Some(1);
+    let _same = match a {
+        Some(v) => v == 1,
+        None => false,
+    };
+}

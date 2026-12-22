@@ -281,6 +281,7 @@ generated: ...\.ravum\gen\main.rs
 built: ...\.ravum\bin\hello.exe
 identity: sha256:e035bac2f0581b3bef88cd0b838faa2423406f44fcc8634ed975a55fde95ce69
 manifest: ...\.ravum\bin\hello.exe.build.json
+verdict: ...\.ravum\bin\hello.exe.verdict.json
 isolated: ...\.ravum\build\e035bac2f0581b3b
 exit 0
 ```
@@ -290,6 +291,12 @@ et l'identité `sha256:` déterministe. `--emit-rust <FILE>` conserve le Rust g�
 pour audit ; `--timings` ajoute `codegen` et `rustc` (voir §5). La chaîne est la
 voie B : `ravum-lang` génère du Rust sûr, puis appelle `rustc`. Aucun backend
 natif direct n'existe (voie C `NOT_IMPLEMENTED`, T1 `PARTIAL`).
+
+À côté du manifeste, `build` publie (même écriture atomique) un **verdict de
+build** `<artefact>.verdict.json` : la base de confiance de l'artefact
+(fonctions `extern` comme hypothèses non vérifiées, sites `unsafe`, contrats
+`runtime-checked`). Son statut n'est **jamais** `proved`. Voir
+[BUILD-VERDICT.md](BUILD-VERDICT.md).
 
 ### 4.3 `run` — exécution
 
