@@ -80,13 +80,16 @@ Les tests (`tests/*.rs`) contiennent quelques `unsafe` de banc d'essai
 `OutputSink` vivant sur la pile de l'appelant pendant tout l'appel ; un
 module contenant `Print`/tas est refusé pour une entrée temps réel (INV-05).
 
-**#7g — fils.** 11. Aucun fil ne survit à l'appel : `std::thread::scope`
+**#7g — fils.** 11. Aucun fil du relais ne survit à l'appel : `std::thread::scope`
 les joint avant le retour, et le sink vit hors de cette portée. 12. Un fil
 ne touche le sink qu'entre la prise et la remise du tour du `Relay`, et ne
 garde aucune référence pendant une commutation. 13. Après un refus du relais
 (`CODE_RELAY`), il ne le touche plus. 14. Aucune adresse de pile ne passe
 d'un fil à l'autre (`Module::validate`). 15. Jamais sur une entrée temps réel
-ni sous hot swap (IRS-6).
+ni sous hot swap (IRS-6). 16. Hôte v6 : vérifier que les emprunts du
+sink et de la tranche d'arguments finissent avant `rv_task` dans
+`rv_host_call`, y compris en cas d'abandon. Les auxiliaires TCP et HTTP
+peuvent survivre à l'appel mais ne reçoivent aucun pointeur JIT.
 
 ## 3. Preuves existantes (toutes `TESTED`, aucune `PROVED`)
 

@@ -81,6 +81,8 @@ pub const DEFAULT_FUEL: u64 = 1_000_000_000;
 
 const CODE_DEPTH: u32 = 1;
 const CODE_FUEL: u32 = 2;
+/// Internal to the host trampoline; never returned to generated code.
+const CODE_IO_PENDING: u32 = u32::MAX - 10;
 pub(crate) const CODE_TRAP0: u32 = 3;
 /// Heap faults (IR v1.3), decoded by `call_nullary`; never trap messages.
 pub(crate) const CODE_HEAP_LIMIT: u32 = u32::MAX;
@@ -2192,7 +2194,13 @@ pub(crate) mod exec {
 
         /// One host operation on argument words; `Ok((ok, low, high, message))`
         /// or `Err(code)` to stop the run.
-        fn host_call(&mut self, op: u32, words: &[u64]) -> Result<(bool, u64, u64, u64), u32> {
+        fn host_call(
+            &mut self,
+            op: u32,
+            words: &[u64],
+            io: &mut ravum_lang_ir::handles::IoCall,
+            saved: &mut Option<Vec<HostVal>>,
+        ) -> Result<(bool, u64, u64, u64), u32> {
             use ravum_lang_ir::ir::{HeapOp, HostTy};
             let Some((host, sigs)) = self.host.as_ref() else {
                 return Err(super::CODE_HOST_FAULT);
@@ -2208,36 +2216,47 @@ pub(crate) mod exec {
                 return Err(super::CODE_HOST_FAULT);
             }
             let bad = |_| super::CODE_BAD_HANDLE;
-            let mut vals = Vec::with_capacity(sig.params.len());
-            let mut words = words.iter().copied();
-            let mut next = || words.next().ok_or(super::CODE_HOST_FAULT);
-            for kind in &sig.params {
-                let w = next()?;
-                vals.push(match kind {
-                    HostTy::Unit => HostVal::Unit,
-                    HostTy::Bool => HostVal::Bool(w & 1 == 1),
-                    HostTy::I64 => HostVal::I64(w as i64),
-                    HostTy::I128 => HostVal::I128(((next()? as i128) << 64) | w as i128),
-                    HostTy::VecI64 => HostVal::VecI64(self.heap.vec_i64(w).map_err(bad)?),
-                    HostTy::U64 => HostVal::U64(w),
-                    HostTy::F64 => HostVal::F64(f64::from_bits(w)),
-                    HostTy::Str => HostVal::Str(self.heap.str(w).map_err(bad)?.to_string()),
-                    HostTy::Handle(k) => HostVal::Handle(*k, w),
-                    HostTy::StrVec => {
-                        let n = self.heap.op(HeapOp::VecLen, w, 0).map_err(bad)?;
-                        let mut items = Vec::with_capacity(n as usize);
-                        for i in 0..n {
-                            let h = self.heap.op(HeapOp::VecGet, w, i).map_err(bad)?;
-                            items.push(self.heap.str(h).map_err(bad)?.to_string());
+            // Snapshot once: a large outgoing body must not be copied from
+            // the heap on every partial write or while waiting for a peer.
+            let vals = if let Some(vals) = saved.take() {
+                vals
+            } else {
+                let mut vals = Vec::with_capacity(sig.params.len());
+                let mut words = words.iter().copied();
+                let mut next = || words.next().ok_or(super::CODE_HOST_FAULT);
+                for kind in &sig.params {
+                    let w = next()?;
+                    vals.push(match kind {
+                        HostTy::Unit => HostVal::Unit,
+                        HostTy::Bool => HostVal::Bool(w & 1 == 1),
+                        HostTy::I64 => HostVal::I64(w as i64),
+                        HostTy::I128 => HostVal::I128(((next()? as i128) << 64) | w as i128),
+                        HostTy::VecI64 => HostVal::VecI64(self.heap.vec_i64(w).map_err(bad)?),
+                        HostTy::U64 => HostVal::U64(w),
+                        HostTy::F64 => HostVal::F64(f64::from_bits(w)),
+                        HostTy::Str => HostVal::Str(self.heap.str(w).map_err(bad)?.to_string()),
+                        HostTy::Handle(k) => HostVal::Handle(*k, w),
+                        HostTy::StrVec => {
+                            let n = self.heap.op(HeapOp::VecLen, w, 0).map_err(bad)?;
+                            let mut items = Vec::with_capacity(n as usize);
+                            for i in 0..n {
+                                let h = self.heap.op(HeapOp::VecGet, w, i).map_err(bad)?;
+                                items.push(self.heap.str(h).map_err(bad)?.to_string());
+                            }
+                            HostVal::StrVec(items)
                         }
-                        HostVal::StrVec(items)
-                    }
-                });
-            }
+                    });
+                }
+                vals
+            };
             // SAFETY: `host` points at the `&mut dyn Host` that
             // `run_with_host` borrows for the whole run; nothing else uses it
             // while compiled code runs on this thread.
-            let answer = unsafe { (*host).call(op, vals) };
+            let std::task::Poll::Ready(answer) = (unsafe { (*host).poll_call(op, &vals, io) })
+            else {
+                *saved = Some(vals);
+                return Err(super::CODE_IO_PENDING);
+            };
             // SAFETY: as above.
             if let Some(fault) = unsafe { (*host).take_fault() } {
                 self.host_fault = Some(format!("host operation `{}`: {fault}", sig.name));
@@ -2482,12 +2501,41 @@ pub(crate) mod exec {
                 return 0;
             }
         }
+        let mut io = ravum_lang_ir::handles::IoCall::default();
+        let mut saved = None;
         let answer = loop {
             let (answer, fault) = {
                 let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
                 // SAFETY: the live caller slot contains these argument words.
                 let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
-                let answer = sink.host_call(op, words);
+                let answer = sink.host_call(op, words, &mut io, &mut saved);
+                if matches!(answer, Err(super::CODE_IO_PENDING)) {
+                    if !sink.fibers.as_ref().is_some_and(|f| {
+                        f.roles
+                            .get(&ctx.fiber)
+                            .is_some_and(|(executor, open)| executor.is_some() || *open > 0)
+                    }) {
+                        sink.host_fault = Some("pending I/O outside block_on".into());
+                        break Err(super::CODE_HOST_FAULT);
+                    }
+                    if ctx.fuel == 0 {
+                        ctx.code = super::CODE_FUEL;
+                        return 0;
+                    }
+                    ctx.fuel -= 1;
+                    if sink.fibers.as_ref().is_some_and(|f| {
+                        f.tasks.last().is_some_and(|q| q.is_empty())
+                            && f.roles.get(&ctx.fiber).is_some_and(|(_, open)| *open > 0)
+                    }) {
+                        std::thread::yield_now();
+                    }
+                    // The sink and argument borrows end before handing off.
+                    rv_task(ctx, TASK_YIELD);
+                    if ctx.code != 0 {
+                        return 0;
+                    }
+                    continue;
+                }
                 if !std::mem::take(&mut sink.waiting) || relay.is_none() {
                     break answer;
                 }

@@ -535,13 +535,34 @@ pub struct HostOpSig {
 }
 
 /// Version of [`std_host_table`].
-pub const STD_HOST_VERSION: &str = "ravum-std-host-5";
+pub const STD_HOST_VERSION: &str = "ravum-std-host-6";
 
-/// The current standard host table: the operations of v4, run under the
-/// deterministic scheduler (RFC-IR-DET-SCHEDULER, IRS-1).
+/// The current standard host table: v5 plus pollable TCP and HTTP operations.
 pub fn std_host_table() -> HostTable {
+    let mut table = std_host_table_v5();
+    table.version = STD_HOST_VERSION.into();
+    for name in [
+        "std::net::accept",
+        "std::net::connect",
+        "std::net::read_line_ready",
+        "std::net::write_str",
+        "std::net::read_exact",
+        "std::http::read_request",
+        "std::http::get",
+        "std::http::post",
+        "std::http::respond",
+    ] {
+        let mut sig = table.ops.iter().find(|s| s.name == name).unwrap().clone();
+        sig.name.push_str("_async");
+        table.ops.push(sig);
+    }
+    table
+}
+
+/// Deterministic scheduler before pollable I/O.
+pub fn std_host_table_v5() -> HostTable {
     HostTable {
-        version: STD_HOST_VERSION.into(),
+        version: "ravum-std-host-5".into(),
         scheduler: true,
         ..std_host_table_v4()
     }
@@ -1392,6 +1413,11 @@ impl Module {
                                 .ok_or_else(|| {
                                     format!("{}: unknown host operation {op}", f.name)
                                 })?;
+                            if sig.name.ends_with("_async")
+                                && !self.host.as_ref().is_some_and(|h| h.scheduler)
+                            {
+                                return Err(format!("{}: async I/O without a scheduler", f.name));
+                            }
                             if args.len() != sig.params.len() {
                                 return Err(format!(
                                     "{}: host operation `{}` takes {} argument(s), got {}",

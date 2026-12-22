@@ -21,8 +21,13 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
+mod tcp_poll;
+pub use tcp_poll::IoCall;
+
 // Compile the same parser as the standalone publication runtime.
 mod http {
+    mod request_poll;
+    pub(super) use request_poll::RequestPoll;
     use std::io::BufRead;
     // Client sockets stay private to one request; the host table never sees them.
     pub(super) struct TcpStream(std::cell::RefCell<std::io::BufReader<std::net::TcpStream>>);
@@ -366,6 +371,13 @@ impl Handles {
             Object::Listener(l) => l.accept(),
             _ => unreachable!("kind checked"),
         };
+        self.accepted(accepted)
+    }
+
+    fn accepted(
+        &mut self,
+        accepted: std::io::Result<(TcpStream, std::net::SocketAddr)>,
+    ) -> Answer<u64> {
         match accepted {
             Ok((s, remote)) => {
                 let local = s.local_addr().ok();
@@ -396,7 +408,11 @@ impl Handles {
     }
 
     pub fn connect(&mut self, addr: &str) -> Answer<u64> {
-        match TcpStream::connect(addr) {
+        self.connected(addr, TcpStream::connect(addr))
+    }
+
+    fn connected(&mut self, addr: &str, result: std::io::Result<TcpStream>) -> Answer<u64> {
+        match result {
             Ok(s) => {
                 let remote = s.peer_addr().ok();
                 let peer = self.slots.iter().enumerate().find_map(|(i, slot)| {

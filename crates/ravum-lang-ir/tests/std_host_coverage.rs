@@ -25,29 +25,10 @@ const IR_CONSTRUCTS: &[(&str, &str)] = &[
 ];
 
 /// Module prefixes the IR refuses by design, with the decision behind it.
-const REFUSED: &[(&str, &str)] = &[
-    // `std::sync` channels of `i64` and blocking `std::net` are
-    // [`HANDLE_LOWERED`] (DEC-1220-1); what returns a `Future` is not.
-    ("std::net::accept_async", "opaque `Future`: lot c"),
-    ("std::net::connect_async", "opaque `Future`: lot c"),
-    ("std::net::read_line_async", "opaque `Future`: lot c"),
-    ("std::net::write_str_async", "opaque `Future`: lot c"),
-    ("std::net::read_exact_async", "opaque `Future`: lot c"),
-    (
-        "std::http::read_request_async",
-        "outside the blocking request reader",
-    ),
-    (
-        "std::http::respond_async",
-        "outside the blocking request reader",
-    ),
-    ("std::http::get_async", "opaque `Future`: lot c"),
-    ("std::http::post_async", "opaque `Future`: lot c"),
-    (
-        "std::task::",
-        "async runtime (opaque `Future`), outside Core IR",
-    ),
-];
+const REFUSED: &[(&str, &str)] = &[(
+    "std::task::",
+    "async runtime (opaque `Future`), outside Core IR",
+)];
 
 /// IR v1.23 (DEC-1220-1): builtins lowered through **typed opaque handles**
 /// of the standard table, with the table operations each one uses. The
@@ -76,6 +57,27 @@ const HANDLE_LOWERED: &[(&str, &[&str])] = &[
     ("std::http::method", &["std::http::method"]),
     ("std::http::path", &["std::http::path"]),
     ("std::http::body", &["std::http::body"]),
+    ("std::net::connect_async", &["std::net::connect_async"]),
+    ("std::net::accept_async", &["std::net::accept_async"]),
+    (
+        "std::net::read_line_async",
+        &[
+            "std::net::read_line_ready_async",
+            "std::net::read_line_take",
+        ],
+    ),
+    ("std::net::write_str_async", &["std::net::write_str_async"]),
+    (
+        "std::net::read_exact_async",
+        &["std::net::read_exact_async"],
+    ),
+    (
+        "std::http::read_request_async",
+        &["std::http::read_request_async"],
+    ),
+    ("std::http::get_async", &["std::http::get_async"]),
+    ("std::http::post_async", &["std::http::post_async"]),
+    ("std::http::respond_async", &["std::http::respond_async"]),
     ("std::net::listen", &["std::net::listen"]),
     ("std::net::local_port", &["std::net::local_port"]),
     ("std::net::accept", &["std::net::accept"]),
@@ -300,7 +302,19 @@ fn every_handle_builtin_maps_onto_typed_handle_ops() {
             "parameters of `{path}`"
         );
         if ops.len() == 1 {
-            assert_eq!(handle_kind(sig.ret), Some(first.ret), "result of `{path}`");
+            assert_eq!(
+                handle_kind(if path.ends_with("_async") {
+                    sig.ret
+                        .strip_prefix("Future<")
+                        .unwrap()
+                        .strip_suffix('>')
+                        .unwrap()
+                } else {
+                    sig.ret
+                }),
+                Some(first.ret),
+                "result of `{path}`"
+            );
         } else {
             assert_eq!(first.ret, HostTy::Bool, "`{path}`: readiness first");
             assert!(op(ops[1])
@@ -347,7 +361,49 @@ fn v3_appends_the_handle_operations_without_reindexing() {
 fn http_preserves_the_v3_prefix() {
     let v3 = std_host_table_v3();
     let current = std_host_table();
-    assert_eq!(current.version, "ravum-std-host-5");
+    assert_eq!(current.version, "ravum-std-host-6");
+    let v5 = ravum_lang_ir::ir::std_host_table_v5();
+    assert_eq!(v5.version, "ravum-std-host-5");
+    assert_eq!(StdHost::legacy_v5(vec![]).table(), &v5);
+    assert_eq!(&current.ops[..v5.ops.len()], v5.ops);
     assert_eq!(&current.ops[..v3.ops.len()], v3.ops);
     assert_eq!(StdHost::legacy_v3(vec![]).table(), &v3);
+}
+
+#[test]
+fn pending_accept_rechecks_the_generation_after_slot_reuse() {
+    use ravum_lang_ir::handles::IoCall;
+    use std::task::Poll;
+
+    let mut host = StdHost::new(vec![]);
+    let op = |name: &str| {
+        host.table()
+            .ops
+            .iter()
+            .position(|o| o.name == name)
+            .unwrap() as u32
+    };
+    let listen = op("std::net::listen");
+    let accept = op("std::net::accept_async");
+    let release = op(&drop_op_name(Opaque::TcpListener));
+    let bind = |host: &mut StdHost| {
+        host.call(listen, vec![HostVal::Str("127.0.0.1:0".into())])
+            .unwrap()
+    };
+    let old = bind(&mut host);
+    let args = [old.clone()];
+    let mut io = IoCall::default();
+    assert!(matches!(
+        host.poll_call(accept, &args, &mut io),
+        Poll::Pending
+    ));
+    host.call(release, vec![old.clone()]).unwrap();
+    let replacement = bind(&mut host);
+    assert_ne!(old, replacement);
+    assert!(matches!(
+        host.poll_call(accept, &args, &mut io),
+        Poll::Ready(Err(_))
+    ));
+    assert!(host.take_fault().unwrap().contains("released"));
+    host.call(release, vec![replacement]).unwrap();
 }
