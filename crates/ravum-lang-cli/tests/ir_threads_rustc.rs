@@ -149,12 +149,15 @@ fn every_scalar_crosses_threads_and_the_fuel_is_shared() {
 }
 
 #[test]
-fn hot_swap_refuses_threads_by_name() {
-    let ir = compile_source(&corpus("thread-spawn-join")).unwrap();
-    let e = ravum_lang_jit::hot::HotEngine::start(&ir, "main")
-        .err()
-        .expect("threads under hot swap");
-    assert!(e.to_string().contains("IRS-6"), "{e}");
+fn the_hot_engine_runs_threads_like_the_interpreter() {
+    let source = corpus("thread-spawn-join");
+    let ir = compile_source(&source).unwrap();
+    let (engine, mut rt) = ravum_lang_jit::hot::HotEngine::start(&ir, "main").unwrap();
+    let mut host = StdHost::new(vec!["threads".into()]);
+    let (r, out) = rt.run_nullary_with_host(engine.messages(), engine.host_ops(), &mut host);
+    let (expected, text) = interpreter(&source, 0);
+    assert_eq!(r.render(), expected.render());
+    assert_eq!(out.stdout, text);
 }
 
 #[test]

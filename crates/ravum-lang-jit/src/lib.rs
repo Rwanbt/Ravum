@@ -3282,49 +3282,67 @@ impl Compiled {
         } as *const u8;
         let mut sink = exec::OutputSink::new(&self.messages);
         sink.host = host;
-        let threads = first_thread_use(&self.ir).is_some();
-        let (launch, launches) = std::sync::mpsc::channel();
-        let relay = std::sync::Arc::new(Relay::new(seed));
-        if threads {
-            sink.fibers = Some(exec::Fibers {
-                relay: relay.clone(),
-                launch: launch.clone(),
-                results: BTreeMap::new(),
-                stop: None,
-                tasks: Vec::new(),
-                yielded: false,
-                clock: Default::default(),
-                deadlines: BTreeMap::new(),
-                roles: BTreeMap::new(),
-                fuel,
-            });
-        }
         let mut ctx = Ctx {
             code: 0,
             depth: 0,
             fuel,
             table: self.table.as_ptr() as usize,
-            out: &mut sink as *mut exec::OutputSink as usize,
+            out: 0,
             scratch: 0,
             scratch2: 0,
             stack_floor: 0,
             stack_budget: 0,
             fiber: 0,
         };
-        let (ret, messages) = (f.ret, self.messages.as_slice());
-        let r = if threads {
-            let code = code as usize;
-            let main = move || call_nullary(code as *const u8, &mut ctx, ret, messages);
-            run_fibers(&relay, launch, launches, messages, main)
-        } else {
-            call_nullary(code, &mut ctx, ret, messages)
-        };
-        let r = with_fault(r, sink.host_fault.take());
-        // A thread ended the program while the entry was waiting.
-        let r = sink.fibers.take().and_then(|f| f.stop).unwrap_or(r);
+        let threads = first_thread_use(&self.ir).is_some().then_some(seed);
+        let r = run_entry(code, &mut ctx, &mut sink, threads, f.ret, &self.messages);
         let r = finish_ui(r, &sink.out);
         (with_note(r, &sink.out), sink.out)
     }
+}
+
+/// One run of a no-argument entry writing to `sink`. `threads` is the
+/// scheduler seed of a module that starts threads or tasks: every fiber is
+/// joined before this returns, so no suspended stack outlives the call.
+pub(crate) fn run_entry(
+    code: *const u8,
+    ctx: &mut Ctx,
+    sink: &mut exec::OutputSink,
+    threads: Option<u64>,
+    ret: Ty,
+    messages: &[String],
+) -> RunOutcome {
+    let scheduler = threads.map(|seed| {
+        let (launch, launches) = std::sync::mpsc::channel();
+        let relay = std::sync::Arc::new(Relay::new(seed));
+        sink.fibers = Some(exec::Fibers {
+            relay: relay.clone(),
+            launch: launch.clone(),
+            results: BTreeMap::new(),
+            stop: None,
+            tasks: Vec::new(),
+            yielded: false,
+            clock: Default::default(),
+            deadlines: BTreeMap::new(),
+            roles: BTreeMap::new(),
+            fuel: ctx.fuel,
+        });
+        (relay, launch, launches)
+    });
+    ctx.out = sink as *mut exec::OutputSink as usize;
+    let r = match scheduler {
+        Some((relay, launch, launches)) => {
+            let code = code as usize;
+            let entry_ctx = &mut *ctx;
+            let main = move || call_nullary(code as *const u8, entry_ctx, ret, messages);
+            run_fibers(&relay, launch, launches, messages, main)
+        }
+        None => call_nullary(code, ctx, ret, messages),
+    };
+    ctx.out = 0;
+    let r = with_fault(r, sink.host_fault.take());
+    // A thread ended the program while the entry was waiting.
+    sink.fibers.take().and_then(|f| f.stop).unwrap_or(r)
 }
 
 /// Ends the run when dropped, so that no fiber waits for a turn forever.
