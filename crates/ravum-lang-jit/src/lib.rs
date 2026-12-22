@@ -2196,6 +2196,8 @@ pub(crate) mod exec {
         /// The task that just gave the turn back is not finished.
         pub yielded: bool,
         pub clock: ravum_lang_ir::scheduler::Clock,
+        /// Threads retrying a socket that was not ready (IRS-7).
+        pub io_waiting: std::collections::BTreeSet<u64>,
         /// Per fiber: its open `task::timeout` calls.
         pub deadlines: BTreeMap<u64, Deadlines>,
         /// Per fiber: the fiber that runs it, when it is a task, and the
@@ -2552,26 +2554,43 @@ pub(crate) mod exec {
                 let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
                 // SAFETY: the live caller slot contains these argument words.
                 let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
+                let moved = io.moved();
                 let answer = sink.host_call(op, words, &mut io, &mut saved);
                 if matches!(answer, Err(super::CODE_IO_PENDING)) {
-                    if !sink.fibers.as_ref().is_some_and(|f| {
+                    let Some(task) = sink.fibers.as_ref().map(|f| {
                         f.roles
                             .get(&ctx.fiber)
                             .is_some_and(|(executor, open)| executor.is_some() || *open > 0)
-                    }) {
-                        sink.host_fault = Some("pending I/O outside block_on".into());
+                    }) else {
+                        sink.host_fault = Some("pending I/O without a scheduler".into());
                         break Err(super::CODE_HOST_FAULT);
-                    }
+                    };
                     if ctx.fuel == 0 {
                         ctx.code = super::CODE_FUEL;
                         return 0;
                     }
                     ctx.fuel -= 1;
-                    // The sink and argument borrows end before handing off.
                     let Some(r) = relay_of(ctx) else {
                         ctx.code = super::CODE_HOST_FAULT;
                         return 0;
                     };
+                    if !task {
+                        // A thread, not a task: the other threads run first.
+                        if let Some(f) = &mut sink.fibers {
+                            ravum_lang_ir::scheduler::thread_io_wait(
+                                &r,
+                                &mut f.io_waiting,
+                                ctx.fiber,
+                                io.moved() > moved,
+                            );
+                        }
+                        // The sink and argument borrows end before handing off.
+                        if switch(ctx, &r, Relay::yield_turn).is_err() {
+                            return 0;
+                        }
+                        continue;
+                    }
+                    // The sink and argument borrows end before handing off.
                     suspend(ctx, &r, true);
                     if ctx.code != 0 {
                         return 0;
@@ -2581,6 +2600,9 @@ pub(crate) mod exec {
                         return 0;
                     }
                     continue;
+                }
+                if let Some(f) = &mut sink.fibers {
+                    f.io_waiting.remove(&ctx.fiber);
                 }
                 if !std::mem::take(&mut sink.waiting) || relay.is_none() {
                     break answer;
@@ -3294,6 +3316,7 @@ impl Compiled {
                 tasks: Vec::new(),
                 yielded: false,
                 clock: Default::default(),
+                io_waiting: Default::default(),
                 deadlines: BTreeMap::new(),
                 roles: BTreeMap::new(),
                 fuel,

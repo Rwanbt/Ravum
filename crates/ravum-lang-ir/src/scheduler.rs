@@ -31,6 +31,25 @@ impl Clock {
     }
 }
 
+/// A thread found its socket not ready (IRS-7). When no thread that could run
+/// has anything else to do, the retries would only spin and spend the budget:
+/// sleep first, holding the turn nobody else can use.
+pub fn thread_io_wait(
+    relay: &Relay,
+    waiting: &mut std::collections::BTreeSet<u64>,
+    id: u64,
+    moved_bytes: bool,
+) {
+    if moved_bytes {
+        waiting.remove(&id);
+        return;
+    }
+    waiting.insert(id);
+    if relay.all_runnable_in(waiting) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// The `task::timeout` calls open in one fiber.
 #[derive(Debug, Default, Clone)]
 pub struct Deadlines {
@@ -297,6 +316,15 @@ impl Relay {
         let run = self.lock();
         let s = &run.state;
         s.runnable.contains(&worker) || s.blocked.contains(&worker) || s.finished.contains(&worker)
+    }
+
+    /// Whether every thread that could take a turn is in `waiting`.
+    pub fn all_runnable_in(&self, waiting: &std::collections::BTreeSet<u64>) -> bool {
+        self.lock()
+            .state
+            .runnable
+            .iter()
+            .all(|id| waiting.contains(id))
     }
 
     pub fn clock_ms(&self) -> u128 {

@@ -273,8 +273,6 @@ fn the_thread_limit_and_the_uncovered_shapes_are_refused_by_name() {
     assert!(e.contains("aggregate argument"), "{e}");
     let e = refused("use std::thread;\nfn w(n: i64) -> (i64, i64) { return (n, n); }\nfn main() -> () effects(thread, alloc) {\n    let h: JoinHandle<(i64, i64)> = thread::spawn(w, 1);\n    drop(h);\n}\n");
     assert!(e.contains("only scalar and heap results"), "{e}");
-    let e = refused(&corpus("http-loopback-server"));
-    assert!(e.contains("IRS-7"), "{e}");
 }
 
 /// IRS-1: a host that does not run a scheduler is refused before the first

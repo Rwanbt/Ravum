@@ -844,18 +844,7 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     }
     let calls_host = tasks || threads || any(&|i| matches!(i, Inst::HostOpCall { .. }));
     if threads {
-        // A blocking socket would keep the turn while it waits: a program
-        // whose server and client are two of its own threads would hang.
-        let table = crate::ir::std_host_table();
-        let blocking = |i: &Inst| match i {
-            Inst::HostOpCall { op, .. } => table.ops.get(*op as usize).is_some_and(|o| {
-                o.name.starts_with("std::net::") || o.name.starts_with("std::http::")
-            }),
-            _ => false,
-        };
-        if any(&blocking) {
-            return unsupported("threads with blocking `std::net`/`std::http` (IRS-7)");
-        }
+        wait_without_the_turn(&mut functions);
     }
     let mut m = Module {
         version: IR_VERSION.to_string(),
@@ -883,6 +872,28 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     }
     m.validate().map_err(LowerError::MissingFact)?;
     Ok(m)
+}
+
+/// IRS-7: a socket call that blocked would keep the turn, and a program whose
+/// server and client are two of its own threads would hang. In a module with
+/// threads every such call is the pollable form, which the engines retry
+/// while the other threads run.
+fn wait_without_the_turn(functions: &mut [Function]) {
+    let table = crate::ir::std_host_table();
+    for block in functions.iter_mut().flat_map(|f| f.blocks.iter_mut()) {
+        for inst in &mut block.insts {
+            let Inst::HostOpCall { op, .. } = inst else {
+                continue;
+            };
+            let Some(sig) = table.ops.get(*op as usize) else {
+                continue;
+            };
+            let pollable = format!("{}_async", sig.name);
+            if let Some(i) = table.ops.iter().position(|o| o.name == pollable) {
+                *op = i as u32;
+            }
+        }
+    }
 }
 
 /// A function the IR does not cover, kept only so that ids stay dense: it

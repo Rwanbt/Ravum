@@ -13,6 +13,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   delivery. A live local peer with no outstanding bytes still faults.
 
 ### Added
+- The IR runs threads with blocking `std::net`/`std::http`: a socket that is
+  not ready gives the turn away, and a round where nothing moves sleeps
+  instead of spending the step budget (160/163; only `extern` is refused).
+  Socket deadlocks between threads end on the budget, not with a diagnosis.
 - IR channels carry scalars of at most 64 bits, `String` and arena
   `Handle`s, and a thread can take a tuple holding channel ends (159/163).
   Assigning a host handle, previously lowered into a runtime fault, is now
