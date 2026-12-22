@@ -481,6 +481,16 @@ fn skip_poll(settled: bool, bytes: &Snapshot, seen: &Snapshot) -> bool {
     settled && bytes == seen
 }
 
+/// Take back the published version the runner has not adopted yet when the
+/// sources moved (a dependency edited or broken since the snapshot).
+fn withdraw_if_stale(engine: &mut HotEngine, fresh: impl FnOnce() -> bool) -> bool {
+    if fresh() || !engine.withdraw() {
+        return false;
+    }
+    say("[ravum] sources changed before adoption: candidate withdrawn; previous version kept");
+    true
+}
+
 /// One attempt: compile the current text; start or update the session.
 /// Returns `true` when a new version became active.
 fn attempt(
@@ -573,12 +583,19 @@ fn attempt(
         }
         Some(s) => match s.engine.update_if(&ir, || fresh(target)) {
             Ok(report) => {
+                // H2: an edit may land between publication and adoption.
+                if !report.migration_pending && withdraw_if_stale(&mut s.engine, || fresh(target)) {
+                    return false;
+                }
                 s.runner.poll();
                 if report.migration_pending {
                     // HR-1.7, editor side: the poll above took the state
                     // snapshot; convert it with `migrate`, then adopt.
                     if let Err(r) = s.engine.collect_migration_if(|| fresh(target)) {
                         say(&format!("[ravum] refused: {r}; previous version kept"));
+                        return false;
+                    }
+                    if withdraw_if_stale(&mut s.engine, || fresh(target)) {
                         return false;
                     }
                     s.runner.poll();

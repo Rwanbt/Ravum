@@ -8,6 +8,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Fixed
+- `watch --backend jit` withdraws a published candidate (`HotEngine::withdraw`)
+  when a source or path dependency changes before the runner adopts it,
+  instead of adopting code built from a superseded text.
 - Loopback TCP reads in the development host distinguish pending bytes and
   connection close from a single-threaded deadlock, including on delayed
   delivery. A live local peer with no outstanding bytes still faults.
