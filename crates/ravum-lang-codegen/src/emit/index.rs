@@ -77,6 +77,8 @@ pub(super) struct Index {
     /// Ravum module paths (`""` for the root) used to rewrite `item_paths`.
     pub(super) module_paths: BTreeSet<String>,
     pub(super) params: super::phantom::Params,
+    /// Method item id → the `Self` type node of its `impl`.
+    pub(super) impl_self: BTreeMap<NodeId, NodeId>,
 }
 
 impl Index {
@@ -274,6 +276,7 @@ impl Index {
                 ItemKind::Impl(implementation) => {
                     let owner = impl_owner_hint(checked, implementation);
                     for (sub, fun) in implementation.methods() {
+                        self.impl_self.insert(sub.id, implementation.self_ty.id);
                         raws.push(RawItem {
                             id: sub.id,
                             name: fun.name.name.clone(),

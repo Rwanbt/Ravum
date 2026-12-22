@@ -2559,6 +2559,9 @@ impl<'a> FnLower<'a> {
             });
         }
         ok &= crate::mono::bind(&sig.ret, &self.type_of(e)?, &mut s);
+        for i in sig.unused_generics() {
+            s.entry(i).or_insert(Type::Unit);
+        }
         let complete =
             (0..sig.generics.len()).all(|i| s.get(&i).is_some_and(|t| !crate::mono::has_param(t)));
         if !ok || !complete {
