@@ -28,7 +28,44 @@ fn serve_one(listener: &TcpListener) -> Result<(), Error> effects(net, alloc) {
     Ok(())
 }
 
+fn early() -> String effects(net, alloc) {
+    match net::listen("127.0.0.1:0") {
+        Ok(l) => {
+            let mut addr: String = String::from("127.0.0.1:");
+            addr.push_str(net::local_port(&l).to_string().as_str());
+            return addr;
+        }
+        Err(e) => drop(e),
+    }
+    return String::new();
+}
+
 fn main() -> Result<(), Error> effects(io, net, thread, alloc) {
+    match net::listen("127.0.0.1:0") {
+        Ok(l) => drop(l),
+        Err(e) => io::println(e.message.as_str()),
+    }
+    let mut attempt: i32 = 0;
+    let mut endpoint: String = early();
+    while attempt < 2 {
+        match net::connect(endpoint.as_str()) {
+            Ok(conn) => { drop(conn); io::println("leaked"); }
+            Err(e) => drop(e),
+        }
+        attempt = attempt + 1;
+        match net::listen("127.0.0.1:0") {
+            Ok(l) => {
+                let owner: TcpListener = l;
+                endpoint = String::from("127.0.0.1:");
+                endpoint.push_str(net::local_port(&owner).to_string().as_str());
+                if attempt == 1 { continue; }
+                break;
+            }
+            Err(e) => io::println(e.message.as_str()),
+        }
+    }
+    let probe: Result<TcpStream, Error> = net::connect(endpoint.as_str());
+    io::println(if probe.is_err() { "closed on break" } else { "leaked" });
     let c: Channel<i64> = sync::channel();
     let tx: Sender<i64> = sync::sender(&c);
     let tx2: Sender<i64> = sync::clone_sender(&tx);
@@ -95,7 +132,7 @@ fn main() -> Result<(), Error> effects(io, net, thread, alloc) {
 }
 "#;
 
-const EXPECTED: &str = "96\n6\nsent\nclosed\nline: hello\nline: wörld\neof\n\
+const EXPECTED: &str = "closed on break\n96\n6\nsent\nclosed\nline: hello\nline: wörld\neof\n\
 cannot read from the connection: failed to fill whole buffer\nabcdé\nconnect: err\nbad address: err\n";
 
 fn package(tag: &str, source: &str) -> std::path::PathBuf {
@@ -278,11 +315,11 @@ fn handles_in_positions_the_ir_cannot_drop_are_refused_by_name() {
         e.contains("opaque runtime handle `TcpListener` bound in an inner scope"),
         "{e}"
     );
-    // Bound by a pattern.
+    // Named scrutinees require conditional move analysis.
     let e = refused(
-        "fn main() -> () effects(io, net, alloc) {\n    match net::listen(\"127.0.0.1:0\") {\n        Ok(l) => drop(l),\n        Err(e) => io::println(e.message.as_str()),\n    }\n}",
+        "fn main() -> () effects(io, net, alloc) {\n    let result: Result<TcpListener, Error> = net::listen(\"127.0.0.1:0\");\n    match result {\n        Ok(l) => drop(l),\n        Err(e) => io::println(e.message.as_str()),\n    }\n}",
     );
-    assert!(e.contains("temporary") || e.contains("pattern"), "{e}");
+    assert!(e.contains("non-temporary or escaping match pattern"), "{e}");
     // A temporary borrowed then dropped mid-statement.
     let e = refused(
         "fn main() -> Result<(), Error> effects(io, net, alloc) {\n    io::println(net::local_port(&net::listen(\"127.0.0.1:0\")?).to_string().as_str());\n    Ok(())\n}",

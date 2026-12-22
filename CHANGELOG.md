@@ -13,6 +13,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   delivery. A live local peer with no outstanding bytes still faults.
 
 ### Added
+- IR: match arms can own temporary host handles and move them into local
+  bindings. Scope exits release live owners in reverse declaration order.
 - IR slice support for `Vec::as_slice()` keeps the borrowed vector handle
   shared across function calls; `slice::len`, `slice::is_empty` and indexing
   use the existing checked heap operations in the interpreter and JIT. T14
