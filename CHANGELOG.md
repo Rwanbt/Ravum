@@ -15,8 +15,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ### Added
 - IR 1.26 runs `task::block_on`, `task::spawn`, `task::yield_now` and
   `.await` of an `async fn` with the publication's FIFO order in the
-  interpreter and the JIT. Stored futures, `task::timeout` and asynchronous
-  I/O are refused by name.
+  interpreter and the JIT. Standard host v6 adds directly awaited TCP and
+  HTTP operations. Stored futures and `task::timeout` are refused by name.
 - IR 1.25 and standard host v5 run `thread::spawn`/`join` and `i64` channels
   between threads under the deterministic scheduler: for a seed, the
   interpreter and the JIT print the same bytes as `run --profile det`

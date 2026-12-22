@@ -760,9 +760,34 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
         let table = crate::ir::std_host_table();
         let waits = |i: &Inst| match i {
             Inst::HostOpCall { op, .. } => table.ops.get(*op as usize).is_some_and(|o| {
-                ["std::sync::", "std::net::", "std::http::"]
-                    .iter()
-                    .any(|p| o.name.starts_with(p))
+                o.name.starts_with("std::sync::")
+                    || (o.name.starts_with("std::http::")
+                        && !matches!(
+                            o.name.as_str(),
+                            "std::http::read_request_async"
+                                | "std::http::get_async"
+                                | "std::http::post_async"
+                                | "std::http::respond_async"
+                                | "std::http::method"
+                                | "std::http::path"
+                                | "std::http::body"
+                                | "std::http::header_ready"
+                                | "std::http::header_take"
+                                | "std::http::status"
+                                | "std::http::response_body"
+                        ))
+                    || (o.name.starts_with("std::net::")
+                        && !matches!(
+                            o.name.as_str(),
+                            "std::net::listen"
+                                | "std::net::local_port"
+                                | "std::net::read_line_take"
+                                | "std::net::accept_async"
+                                | "std::net::connect_async"
+                                | "std::net::read_line_ready_async"
+                                | "std::net::read_exact_async"
+                                | "std::net::write_str_async"
+                        ))
             }),
             _ => false,
         };
@@ -1120,8 +1145,13 @@ impl<'a> FnLower<'a> {
     /// IR v1.23: evaluate `a` as a value moved into a new owner.
     /// Whether the value of `a` can be given to another fiber.
     fn crosses(&self, a: &Expr) -> bool {
-        self.type_of(a)
-            .is_ok_and(|t| !Layouts::is_agg(&t) && opaque_kind(&t).is_none())
+        self.type_of(a).is_ok_and(|t| {
+            !Layouts::is_agg(&t)
+                && matches!(
+                    opaque_kind(&t),
+                    None | Some(Ok(Opaque::TcpListener | Opaque::TcpStream))
+                )
+        })
     }
 
     fn moved_value(&mut self, a: &Expr) -> R<Local> {
@@ -1387,7 +1417,7 @@ impl<'a> FnLower<'a> {
                 let t = self.type_of(e)?;
                 self.option_of(&t, present, value)
             }
-            "std::net::listen" | "std::net::connect" => {
+            "std::net::listen" | "std::net::connect_async" | "std::net::connect" => {
                 arity(1)?;
                 let a = self.text_handle(&args[0])?;
                 let (ok, v, m) = self.host_op(path, vec![a])?;
@@ -1400,7 +1430,10 @@ impl<'a> FnLower<'a> {
                 self.stop_unless(path, ok, m);
                 v.ok_or_else(missing)
             }
-            "std::net::accept" | "std::http::read_request" => {
+            "std::net::accept_async"
+            | "std::net::accept"
+            | "std::http::read_request_async"
+            | "std::http::read_request" => {
                 arity(1)?;
                 let h = self.handle_arg(&args[0])?;
                 let (ok, v, m) = self.host_op(path, vec![h])?;
@@ -1421,7 +1454,7 @@ impl<'a> FnLower<'a> {
                 });
                 Ok(port)
             }
-            "std::net::read_line" | "std::http::header" => {
+            "std::net::read_line_async" | "std::net::read_line" | "std::http::header" => {
                 let header = path == "std::http::header";
                 arity(if header { 2 } else { 1 })?;
                 let h = self.handle_arg(&args[0])?;
@@ -1429,7 +1462,14 @@ impl<'a> FnLower<'a> {
                     let name = self.text_handle(&args[1])?;
                     self.host_op("std::http::header_ready", vec![h, name])?
                 } else {
-                    self.host_op("std::net::read_line_ready", vec![h])?
+                    self.host_op(
+                        if path.ends_with("_async") {
+                            "std::net::read_line_ready_async"
+                        } else {
+                            "std::net::read_line_ready"
+                        },
+                        vec![h],
+                    )?
                 };
                 let present = present.ok_or_else(missing)?;
                 let line = self.new_local(Ty::Obj);
@@ -1474,7 +1514,7 @@ impl<'a> FnLower<'a> {
                 let opt = self.option_of(&opt_t, present, line)?;
                 self.host_result(e, path, ok, Some(opt), m)
             }
-            "std::net::read_exact" => {
+            "std::net::read_exact_async" | "std::net::read_exact" => {
                 arity(2)?;
                 let h = self.handle_arg(&args[0])?;
                 if self.ty_of(&args[1])? != Ty::Usize {
@@ -1491,8 +1531,17 @@ impl<'a> FnLower<'a> {
                 let (ok, v, m) = self.host_op(path, vec![h, count])?;
                 self.host_result(e, path, ok, v, m)
             }
-            "std::http::get" | "std::http::post" => {
-                arity(if path == "std::http::get" { 1 } else { 3 })?;
+            "std::http::get_async"
+            | "std::http::get"
+            | "std::http::post_async"
+            | "std::http::post" => {
+                arity(
+                    if matches!(path, "std::http::get" | "std::http::get_async") {
+                        1
+                    } else {
+                        3
+                    },
+                )?;
                 let mut vals = Vec::new();
                 for a in args {
                     vals.push(self.text_handle(a)?);
@@ -1518,7 +1567,7 @@ impl<'a> FnLower<'a> {
                 });
                 Ok(status)
             }
-            "std::http::respond" => {
+            "std::http::respond_async" | "std::http::respond" => {
                 arity(4)?;
                 let h = self.handle_arg(&args[0])?;
                 let status = self.expr(&args[1])?;
@@ -1534,7 +1583,7 @@ impl<'a> FnLower<'a> {
                 let (ok, v, m) = self.host_op(path, vec![h, wide, mime, body])?;
                 self.host_result(e, path, ok, v, m)
             }
-            "std::net::write_str" => {
+            "std::net::write_str_async" | "std::net::write_str" => {
                 arity(2)?;
                 let h = self.handle_arg(&args[0])?;
                 let text = self.text_handle(&args[1])?;
@@ -2876,8 +2925,23 @@ impl<'a> FnLower<'a> {
                         return unsupported("`let` binding a reference");
                     }
                     let owning = self.handle_shape(&ty)? != HandleShape::None;
-                    if owning && self.depth != 1 && !matches!(init.kind, ExprKind::Path(_)) {
-                        // Only moves from existing owners are supported here.
+                    // A directly awaited TCP value has one new owner in this
+                    // block. Do not let the block return that owner's slot.
+                    let awaited_tcp = matches!(init.kind, ExprKind::Await(_))
+                        && matches!(
+                            opaque_kind(&ty),
+                            Some(Ok(Opaque::TcpListener | Opaque::TcpStream))
+                        )
+                        && b.tail.as_ref().is_none_or(|tail| {
+                            self.type_of(tail).is_ok_and(|t| {
+                                matches!(self.handle_shape(&t), Ok(HandleShape::None))
+                            })
+                        });
+                    if owning
+                        && self.depth != 1
+                        && !matches!(init.kind, ExprKind::Path(_))
+                        && !awaited_tcp
+                    {
                         return unsupported(format!(
                             "opaque runtime handle `{ty}` bound in an inner scope"
                         ));
@@ -3325,7 +3389,7 @@ impl<'a> FnLower<'a> {
             ExprKind::Range { .. } => unsupported("range outside `for`"),
             ExprKind::Try(inner) => self.try_expr(inner),
             ExprKind::Unsafe(_) => unsupported("unsafe"),
-            ExprKind::Await(inner) => self.await_expr(inner),
+            ExprKind::Await(inner) => self.await_expr(e, inner),
             ExprKind::SelfValue => {
                 let p = self.place(e)?;
                 self.read(p)
@@ -3457,7 +3521,7 @@ impl<'a> FnLower<'a> {
         // A temporary has no previous owner. Named scrutinees can remain
         // live after a non-moving pattern and need separate move analysis.
         let temporary = if self.handle_shape(&st)? != HandleShape::None {
-            if !matches!(scrutinee.kind, ExprKind::Call { .. })
+            if !matches!(scrutinee.kind, ExprKind::Call { .. } | ExprKind::Await(_))
                 || self.handle_shape(&t)? != HandleShape::None
             {
                 return unsupported(
@@ -6429,7 +6493,20 @@ impl<'a> FnLower<'a> {
             Type::Result(..) => 0,
             _ => return unsupported(format!("`{m}` on `{ot}`")),
         };
-        let p = self.place(recv)?;
+        // A tag-only inspection of an awaited temporary owns the result
+        // until its tag has been read. A named receiver remains borrowed.
+        let temporary = matches!(recv.kind, ExprKind::Await(_))
+            && matches!(m, "is_some" | "is_none")
+            && self.handle_shape(&ot)? != HandleShape::None;
+        let p = if temporary {
+            Place::Mem {
+                addr: self.moved_value(recv)?,
+                off: 0,
+                ty: ot.clone(),
+            }
+        } else {
+            self.place(recv)?
+        };
         let p = self.in_memory(p)?;
         let Place::Mem { addr, off, .. } = p else {
             return Err(LowerError::MissingFact("option in a register".into()));
@@ -6450,6 +6527,9 @@ impl<'a> FnLower<'a> {
             lhs: tag,
             rhs: one,
         });
+        if temporary {
+            self.drop_value(addr, &ot)?;
+        }
         match (m, args) {
             ("is_some", []) => Ok(some),
             ("is_none", []) => {
@@ -6705,13 +6785,32 @@ impl<'a> FnLower<'a> {
     }
 
     /// `task::yield_now().await` or `f(args).await`.
-    fn await_expr(&mut self, inner: &Expr) -> R<Local> {
+    fn await_expr(&mut self, e: &Expr, inner: &Expr) -> R<Local> {
         match self.checked.facts.calls.get(&inner.id) {
             Some(CallTarget::BuiltinFn { path }) if path == "std::task::yield_now" => {
                 self.emit(Inst::TaskYield);
                 Ok(self.unit())
             }
             Some(CallTarget::UserFn { .. }) => self.consume_future(inner, FutureUse::Await),
+            Some(CallTarget::BuiltinFn { path })
+                if matches!(
+                    path.as_str(),
+                    "std::net::accept_async"
+                        | "std::net::connect_async"
+                        | "std::net::read_line_async"
+                        | "std::net::read_exact_async"
+                        | "std::http::read_request_async"
+                        | "std::http::get_async"
+                        | "std::http::post_async"
+                        | "std::http::respond_async"
+                        | "std::net::write_str_async"
+                ) =>
+            {
+                let ExprKind::Call { args, .. } = &inner.kind else {
+                    return unsupported("indirect async I/O");
+                };
+                self.handle_host_call(e, path, args)
+            }
             Some(CallTarget::BuiltinFn { path }) => unsupported(format!("`await` of `{path}`")),
             _ => unsupported("`await` of a stored future"),
         }
@@ -6869,6 +6968,9 @@ impl<'a> FnLower<'a> {
                     || path.starts_with("std::http::") =>
             {
                 let path = path.clone();
+                if path.ends_with("_async") {
+                    return unsupported(format!("stored future of `{path}`"));
+                }
                 self.handle_host_call(e, &path, args)
             }
             // UI-D30: `std` host operations through the standard table.

@@ -1,7 +1,7 @@
 //! IR v1.23 (DEC-1220-1, decision of 2026-12-20): the opaque runtime types
 //! `Channel`/`Sender`/`Receiver` (of `i64`), `TcpListener` and `TcpStream`
 //! cross the IR as **typed handles** managed by the standard host table
-//! (`ravum-std-host-5`). Three engines — `ravum-lang run` (rustc), the
+//! (`ravum-std-host-6`). Three engines — `ravum-lang run` (rustc), the
 //! interpreter and the JIT with `StdHost` — print the same bytes, including
 //! the drops Rust makes when an owner returns (a `Sender` moved into a
 //! function, a connection accepted in a helper).
@@ -196,7 +196,7 @@ fn channels_and_tcp_print_the_same_bytes_on_three_engines() {
     let ir = compile_source(SOURCE).unwrap();
     assert_eq!(
         ir.host.as_ref().map(|t| t.version.as_str()),
-        Some("ravum-std-host-5")
+        Some("ravum-std-host-6")
     );
     let mut host = StdHost::new(vec!["handles".into()]);
     let (r, output) = run_with_host(&ir, "main", DEFAULT_STEPS, &mut host);

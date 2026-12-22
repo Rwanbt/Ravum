@@ -189,6 +189,15 @@ impl HostVal {
 /// module's; an operation either returns a value of its declared kind or an
 /// error message (a value for the program, never a panic).
 pub trait Host {
+    /// One poll. The engine owns the continuation until completion or cancellation.
+    fn poll_call(
+        &mut self,
+        op: u32,
+        args: &[HostVal],
+        _io: &mut crate::handles::IoCall,
+    ) -> std::task::Poll<Result<HostVal, String>> {
+        std::task::Poll::Ready(self.call(op, args.to_vec()))
+    }
     fn table(&self) -> &HostTable;
     fn call(&mut self, op: u32, args: Vec<HostVal>) -> Result<HostVal, String>;
     /// IR v1.23: a failure of the last call that is **not** a value for the
@@ -397,6 +406,7 @@ struct Shared<'m> {
     tasks: Vec<std::collections::VecDeque<Task>>,
     /// The task that just gave the turn back is not finished.
     yielded: bool,
+    io_waiting: bool,
 }
 
 struct Task {
@@ -621,6 +631,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
     /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
     fn task_round(&mut self) -> Result<(), Stop> {
         let queued = self.sh.tasks.last().map_or(0, |q| q.len());
+        let mut progressed = false;
         for _ in 0..queued {
             let Some(mut task) = self.sh.tasks.last_mut().and_then(|q| q.pop_front()) else {
                 break;
@@ -640,8 +651,11 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                 if let Some(q) = self.sh.tasks.last_mut() {
                     q.push_back(task);
                 }
+            } else {
+                progressed = true;
             }
         }
+        crate::scheduler::end_round(&mut self.sh.io_waiting, progressed);
         Ok(())
     }
 
@@ -1050,13 +1064,22 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
         if name == "std::sync::recv_ready" {
             self.switch(|r, me| r.yield_turn(me))?;
         }
+        let mut io = crate::handles::IoCall::default();
         let answer = loop {
             let host = self
                 .sh
                 .host
                 .as_deref_mut()
                 .ok_or_else(|| Stop::Fault("host operation without a host".into()))?;
-            let answer = host.call(op, vals.clone());
+            let std::task::Poll::Ready(answer) = host.poll_call(op, &vals, &mut io) else {
+                if self.open == 0 && self.executor.is_none() {
+                    return Err(Stop::Fault("pending I/O outside block_on".into()));
+                }
+                self.tick()?;
+                self.sh.io_waiting = true;
+                self.task_yield()?;
+                continue;
+            };
             let Some(fault) = host.take_fault() else {
                 break answer;
             };
@@ -1726,6 +1749,14 @@ impl StdHost {
         }
     }
 
+    /// Run a module linked before pollable sockets.
+    pub fn legacy_v5(args: Vec<String>) -> Self {
+        Self {
+            table: crate::ir::std_host_table_v5(),
+            ..Self::new(args)
+        }
+    }
+
     /// Run a module linked against the TCP-only handle table.
     pub fn legacy_v3(args: Vec<String>) -> Self {
         Self {
@@ -1752,6 +1783,29 @@ impl StdHost {
 }
 
 impl Host for StdHost {
+    fn poll_call(
+        &mut self,
+        op: u32,
+        args: &[HostVal],
+        io: &mut crate::handles::IoCall,
+    ) -> std::task::Poll<Result<HostVal, String>> {
+        use std::task::Poll;
+        let Some(sig) = self
+            .table
+            .ops
+            .get(op as usize)
+            .filter(|s| s.name.ends_with("_async"))
+        else {
+            return Poll::Ready(self.call(op, args.to_vec()));
+        };
+        match self.handles.poll_io(&sig.name, args, io) {
+            Ok(p) => p,
+            Err(crate::handles::Fault(m)) => {
+                self.fault = Some(m.clone());
+                Poll::Ready(Err(m))
+            }
+        }
+    }
     fn table(&self) -> &HostTable {
         &self.table
     }

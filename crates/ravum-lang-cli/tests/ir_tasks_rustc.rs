@@ -212,3 +212,156 @@ fn what_the_first_half_does_not_cover_is_refused_by_name() {
         .expect("tasks under hot swap");
     assert!(e.to_string().contains("IRS-6"), "{e}");
 }
+
+#[test]
+fn async_tcp_echo_shares_the_fifo() {
+    let source = include_str!("../../../conformance/cases/run/async-net-echo/src/main.rv");
+    assert_eq!(
+        same_as_publication("tcp-echo", source),
+        "echo one\necho two\ndone\n"
+    );
+}
+
+#[test]
+fn async_client_errors_are_err() {
+    let source =
+        include_str!("../../../conformance/cases/run/l7b-async-client-errors-are-err/src/main.rv");
+    assert_eq!(same_as_publication("client-errors-are-err", source),"refused connect is Err\nrefused get is Err\nrefused post is Err\nhttps is Err\nftp is Err\ndns get is Err\ndns connect is Err\n");
+}
+
+#[test]
+fn async_http_100_clients() {
+    let source =
+        include_str!("../../../conformance/cases/run/l7b-async-http-100-clients/src/main.rv");
+    assert_eq!(same_as_publication("http-100-clients", source), "100\n");
+}
+
+#[test]
+fn async_http_limits_are_err() {
+    let source =
+        include_str!("../../../conformance/cases/run/l7b-async-http-limits-are-err/src/main.rv");
+    assert_eq!(same_as_publication("http-limits-are-err", source),"small request accepted\nline over 8 KiB is Err\n101 headers is Err\nbody over 16 MiB is Err\n");
+}
+
+#[test]
+fn async_http_server() {
+    let source = include_str!("../../../conformance/cases/run/l7b-async-http-server/src/main.rv");
+    assert_eq!(same_as_publication("http-server", source),"b: HTTP/1.1 200 OK Content-Type: text/plain Content-Length: 13 Connection: close  POST /b hello\na: HTTP/1.1 200 OK Content-Type: text/plain Content-Length: 7 Connection: close  GET /a \ndone\n");
+}
+
+#[test]
+fn exact_reads_preserve_partial_bytes_and_report_eof() {
+    let source = r#"use std::io;
+use std::net;
+use std::task;
+
+async fn send(addr: String) -> () effects(net, async, alloc) {
+    match net::connect_async(&addr).await {
+        Ok(stream) => {
+            let mut s: TcpStream = stream;
+            drop(net::write_str_async(&mut s, "ab").await);
+            task::yield_now().await;
+            drop(net::write_str_async(&mut s, "cd!").await);
+        }
+        Err(e) => {}
+    }
+}
+
+async fn run() -> () effects(net, async, alloc, io) {
+    match net::listen("127.0.0.1:0") {
+        Ok(listener) => {
+            let mut addr: String = String::from("127.0.0.1:");
+            addr.push_str(&net::local_port(&listener).to_string());
+            task::spawn(send(addr));
+            match net::accept_async(&listener).await {
+                Ok(stream) => {
+                    let mut s: TcpStream = stream;
+                    match net::read_exact_async(&mut s, 4).await {
+                        Ok(text) => io::println(&text),
+                        Err(e) => io::println("unexpected error"),
+                    }
+                    if net::read_exact_async(&mut s, 2).await.is_err() {
+                        io::println("short");
+                    }
+                }
+                Err(e) => {}
+            }
+        }
+        Err(e) => {}
+    }
+}
+fn main() -> () effects(net, async, alloc, io) { task::block_on(run()); }
+"#;
+    assert_eq!(same_as_publication("exact", source), "abcd\nshort\n");
+}
+
+#[test]
+fn pending_accept_consumes_fuel_in_both_engines() {
+    let source = r#"use std::net;
+use std::task;
+async fn run() -> () effects(net, async, alloc) {
+    match net::listen("127.0.0.1:0") {
+        Ok(listener) => drop(net::accept_async(&listener).await),
+        Err(e) => {}
+    }
+}
+fn main() -> () effects(net, async, alloc) { task::block_on(run()); }
+"#;
+    let ir = compile_source(source).unwrap();
+    let host = || StdHost::new(vec![]);
+    let (a, _) = run_with_host_seeded(&ir, "main", 1000, &mut host(), 0);
+    let (b, _) =
+        ravum_lang_jit::compile(&ir)
+            .unwrap()
+            .run_with_host_seeded("main", 1000, &mut host(), 0);
+    assert_eq!(a.render(), b.render());
+    assert!(matches!(a, ravum_lang_ir::interp::RunOutcome::Diverge));
+}
+
+/// A slow peer costs time, not the step budget: an idle executor sleeps
+/// instead of retrying at full speed (a refused connection takes seconds on
+/// Windows).
+#[test]
+fn waiting_for_a_slow_peer_does_not_exhaust_the_budget() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let replies = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut peer, _) = server.accept().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::io::Write::write_all(&mut peer, b"slow\n").unwrap();
+        }
+    });
+    let source = format!(
+        r#"use std::io;
+use std::net;
+use std::task;
+
+async fn run() -> () effects(net, async, alloc, io) {{
+    match net::connect_async("127.0.0.1:{port}").await {{
+        Ok(stream) => {{
+            let mut s: TcpStream = stream;
+            match net::read_line_async(&mut s).await {{
+                Ok(Some(line)) => io::println(&line),
+                Ok(None) => io::println("closed"),
+                Err(e) => io::println("read failed"),
+            }}
+        }}
+        Err(e) => io::println("connect failed"),
+    }}
+}}
+
+fn main() -> () effects(net, async, alloc, io) {{
+    task::block_on(run());
+}}
+"#
+    );
+    let ir = compile_source(&source).unwrap();
+    let host = || StdHost::new(vec![]);
+    let (r, out) = run_with_host_seeded(&ir, "main", 5_000, &mut host(), 0);
+    assert_eq!(out.stdout, "slow\n", "{}", r.render());
+    let jit = ravum_lang_jit::compile(&ir).unwrap();
+    let (r, out) = jit.run_with_host_seeded("main", 5_000, &mut host(), 0);
+    assert_eq!(out.stdout, "slow\n", "jit: {}", r.render());
+    replies.join().unwrap();
+}
