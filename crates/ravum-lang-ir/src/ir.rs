@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.22";
+pub const IR_VERSION: &str = "ravum-ir-1.24";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -34,6 +34,67 @@ pub enum Ty {
     /// IR v1.3: handle of a run-heap object (`String`, `Vec<T>`, and the
     /// borrows of them), see `heap.rs`. 0 is never an object.
     Obj,
+    /// IR v1.23 (DEC-1220-1): an opaque runtime object owned by the
+    /// application host (a channel end, a socket). One 64-bit word that only
+    /// the host interprets; no arithmetic, comparison or cast accepts it, and
+    /// a handle of one kind is never accepted where another kind is expected.
+    Handle(Opaque),
+}
+
+/// IR v1.23 (DEC-1220-1): kinds of opaque handles. Each kind is a distinct
+/// IR type; the host also checks the kind tag carried by the word itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Opaque {
+    /// `Channel<i64>` (CONC-4).
+    ChannelI64,
+    /// `Sender<i64>`.
+    SenderI64,
+    /// `Receiver<i64>`.
+    ReceiverI64,
+    /// `TcpListener` (STD-NET).
+    TcpListener,
+    /// `TcpStream`.
+    TcpStream,
+    /// A parsed HTTP request.
+    HttpRequest,
+    /// A received HTTP response.
+    HttpResponse,
+}
+
+impl Opaque {
+    pub const ALL: [Opaque; 7] = [
+        Opaque::ChannelI64,
+        Opaque::SenderI64,
+        Opaque::ReceiverI64,
+        Opaque::TcpListener,
+        Opaque::TcpStream,
+        Opaque::HttpRequest,
+        Opaque::HttpResponse,
+    ];
+    /// Source-level name, for messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            Opaque::ChannelI64 => "Channel<i64>",
+            Opaque::SenderI64 => "Sender<i64>",
+            Opaque::ReceiverI64 => "Receiver<i64>",
+            Opaque::TcpListener => "TcpListener",
+            Opaque::TcpStream => "TcpStream",
+            Opaque::HttpRequest => "HttpRequest",
+            Opaque::HttpResponse => "HttpResponse",
+        }
+    }
+    /// Kind tag stored in the top byte of a handle word (never 0).
+    pub fn tag(self) -> u64 {
+        match self {
+            Opaque::ChannelI64 => 0xA1,
+            Opaque::SenderI64 => 0xA2,
+            Opaque::ReceiverI64 => 0xA3,
+            Opaque::TcpListener => 0xA4,
+            Opaque::TcpStream => 0xA5,
+            Opaque::HttpRequest => 0xA6,
+            Opaque::HttpResponse => 0xA7,
+        }
+    }
 }
 
 impl Ty {
@@ -44,6 +105,7 @@ impl Ty {
             Ty::I16 | Ty::U16 => 2,
             Ty::I32 | Ty::U32 | Ty::F32 => 4,
             Ty::I64 | Ty::U64 | Ty::Isize | Ty::Usize | Ty::F64 | Ty::Ptr | Ty::Obj => 8,
+            Ty::Handle(_) => 8,
             Ty::I128 | Ty::U128 => 16,
             Ty::Unit => 0,
         }
@@ -95,6 +157,7 @@ impl Ty {
             Ty::Unit => "()",
             Ty::Ptr => "ptr",
             Ty::Obj => "obj",
+            Ty::Handle(k) => k.name(),
         }
     }
 }
@@ -435,6 +498,8 @@ pub enum HostTy {
     /// A heap `Vec<i64>`, passed by contents.
     VecI64,
     I128,
+    /// IR v1.23 (DEC-1220-1): an opaque handle of this exact kind.
+    Handle(Opaque),
 }
 
 impl HostTy {
@@ -448,6 +513,7 @@ impl HostTy {
             HostTy::F64 => Ty::F64,
             HostTy::Str | HostTy::StrVec | HostTy::VecI64 => Ty::Obj,
             HostTy::I128 => Ty::I128,
+            HostTy::Handle(k) => Ty::Handle(k),
         }
     }
 }
@@ -463,13 +529,125 @@ pub struct HostOpSig {
 }
 
 /// Version of [`std_host_table`].
-pub const STD_HOST_VERSION: &str = "ravum-std-host-2";
+pub const STD_HOST_VERSION: &str = "ravum-std-host-4";
 
-/// The current standard host table (UI-D30 and D6). Indices are part of
-/// the wire format: append only. The table version is checked exactly.
+/// The current standard host table (UI-D30, D6 and DEC-1220-1). Indices are
+/// part of the wire format: append only. The table version is checked
+/// exactly.
 pub fn std_host_table() -> HostTable {
-    let mut table = std_host_table_v1();
+    use HostTy::{Handle, Str, Unit};
+    use Opaque::{HttpRequest, HttpResponse, TcpStream};
+    let mut table = std_host_table_v3();
     table.version = STD_HOST_VERSION.into();
+    let mut add = |name: &str, kind, ret| {
+        table.ops.push(HostOpSig {
+            name: name.into(),
+            params: vec![Handle(kind)],
+            ret,
+        })
+    };
+    add(&drop_op_name(HttpRequest), HttpRequest, Unit);
+    add("std::http::read_request", TcpStream, Handle(HttpRequest));
+    for name in ["std::http::method", "std::http::path", "std::http::body"] {
+        add(name, HttpRequest, Str);
+    }
+    add("std::http::header_take", HttpRequest, Str);
+    table.ops.push(HostOpSig {
+        name: "std::http::header_ready".into(),
+        params: vec![Handle(HttpRequest), Str],
+        ret: HostTy::Bool,
+    });
+    table.ops.push(HostOpSig {
+        name: "std::http::respond".into(),
+        params: vec![Handle(TcpStream), HostTy::U64, Str, Str],
+        ret: Unit,
+    });
+    let op = |name: &str, params, ret| HostOpSig {
+        name: name.into(),
+        params,
+        ret,
+    };
+    table.ops.extend([
+        op(
+            &drop_op_name(HttpResponse),
+            vec![Handle(HttpResponse)],
+            Unit,
+        ),
+        op("std::http::get", vec![Str], Handle(HttpResponse)),
+        op("std::http::post", vec![Str, Str, Str], Handle(HttpResponse)),
+        op("std::http::status", vec![Handle(HttpResponse)], HostTy::U64),
+        op("std::http::response_body", vec![Handle(HttpResponse)], Str),
+    ]);
+    table
+}
+
+/// Frozen v3 prefix for modules built before HTTP support.
+pub fn std_host_table_v3() -> HostTable {
+    let mut table = std_host_table_v2();
+    table.version = "ravum-std-host-3".into();
+    let op = |name: &str, params: Vec<HostTy>, ret: HostTy| HostOpSig {
+        name: name.into(),
+        params,
+        ret,
+    };
+    use HostTy::{Bool, Handle, Str, Unit, I64, U64};
+    use Opaque::*;
+    table.ops.extend([
+        // 7.. channels of `i64` (CONC-4).
+        op("std::sync::channel", vec![], Handle(ChannelI64)),
+        op(
+            "std::sync::sender",
+            vec![Handle(ChannelI64)],
+            Handle(SenderI64),
+        ),
+        op(
+            "std::sync::clone_sender",
+            vec![Handle(SenderI64)],
+            Handle(SenderI64),
+        ),
+        op(
+            "std::sync::receiver",
+            vec![Handle(ChannelI64)],
+            Handle(ReceiverI64),
+        ),
+        op("std::sync::send", vec![Handle(SenderI64), I64], Bool),
+        // `recv` in two steps: whether a value is there (`false`: every
+        // sender is gone and the queue is empty), then take it.
+        op("std::sync::recv_ready", vec![Handle(ReceiverI64)], Bool),
+        op("std::sync::recv_take", vec![Handle(ReceiverI64)], I64),
+        // 14.. blocking TCP (STD-NET).
+        op("std::net::listen", vec![Str], Handle(TcpListener)),
+        op("std::net::local_port", vec![Handle(TcpListener)], U64),
+        op(
+            "std::net::accept",
+            vec![Handle(TcpListener)],
+            Handle(TcpStream),
+        ),
+        op("std::net::connect", vec![Str], Handle(TcpStream)),
+        // `read_line` in two steps: read one line into the host (`false`:
+        // end of stream), then take it.
+        op("std::net::read_line_ready", vec![Handle(TcpStream)], Bool),
+        op("std::net::read_line_take", vec![Handle(TcpStream)], Str),
+        op("std::net::read_exact", vec![Handle(TcpStream), U64], Str),
+        op("std::net::write_str", vec![Handle(TcpStream), Str], Unit),
+    ]);
+    // 23.. dropping a handle releases its object (one operation per kind).
+    for k in [ChannelI64, SenderI64, ReceiverI64, TcpListener, TcpStream] {
+        table.ops.push(op(&drop_op_name(k), vec![Handle(k)], Unit));
+    }
+    table
+}
+
+/// Name of the operation that drops a handle of kind `k`.
+pub fn drop_op_name(k: Opaque) -> String {
+    format!("std::drop::{}", k.name())
+}
+
+/// The D6 standard table (`ravum-std-host-2`), for explicitly running
+/// modules lowered against it.
+pub fn std_host_table_v2() -> HostTable {
+    let mut table = std_host_table_v1();
+    table.version = "ravum-std-host-2".into();
     table.ops.push(HostOpSig {
         name: "std::math::sum_i64".into(),
         params: vec![HostTy::VecI64],
@@ -1481,6 +1659,9 @@ pub fn un_op_accepts(op: UnOp, ty: Ty) -> bool {
 /// v1/v1.1 operations are unchanged (checked by the lowering).
 pub fn bin_op_accepts(op: BinOp, ty: Ty) -> bool {
     use BinOp::*;
+    if matches!(ty, Ty::Handle(_)) {
+        return false;
+    }
     match op {
         WrappingAdd | WrappingSub | WrappingMul | SaturatingAdd | SaturatingSub | SaturatingMul
         | OverflowsAdd | OverflowsSub | OverflowsMul => ty.is_int(),

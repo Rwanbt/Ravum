@@ -894,6 +894,8 @@ pub struct Artifacts {
     pub identity: BuildIdentity,
     /// `<artifact>.build.json` next to the published artifact.
     pub manifest: PathBuf,
+    /// `<artifact>.verdict.json` next to the published artifact (trusted base).
+    pub verdict: PathBuf,
     /// Isolated intermediate directory, `.ravum/build/<identity-16-hex>/`.
     pub build_dir: PathBuf,
 }
@@ -1200,6 +1202,11 @@ pub fn compile_program_with_timings(
         &frontend.pkg.natives,
     );
     util::write_bytes_atomic(&manifest, manifest_json.as_bytes()).map_err(BuildError::Write)?;
+    // Build verdict: the trusted base of this artifact (extern assumptions,
+    // unsafe sites, runtime-checked contracts), never a proof.
+    let verdict = stable_artifact.with_file_name(format!("{file_name}.verdict.json"));
+    let verdict_json = crate::verdict::verdict_json(frontend, &identity, options, &file_name);
+    util::write_bytes_atomic(&verdict, verdict_json.as_bytes()).map_err(BuildError::Write)?;
 
     Ok(Artifacts {
         binary: stable_artifact,
@@ -1207,6 +1214,7 @@ pub fn compile_program_with_timings(
         target: options.target,
         identity,
         manifest,
+        verdict,
         build_dir: identity_dir,
     })
 }

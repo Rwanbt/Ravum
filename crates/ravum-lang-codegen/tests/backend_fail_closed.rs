@@ -76,7 +76,7 @@ fn first_main_expr(checked: &mut CheckedProgram) -> &mut Expr {
     for item in &mut checked.program.root.items {
         if let ItemKind::Fn(f) = &mut item.kind {
             if f.name.name == "main" {
-                for stmt in &mut f.body.stmts {
+                for stmt in &mut std::sync::Arc::make_mut(&mut f.body).stmts {
                     if let StmtKind::Expr { expr, .. } = &mut stmt.kind {
                         return expr;
                     }
@@ -159,7 +159,7 @@ fn a_builtin_call_missing_its_argument_is_refused() {
     );
     for item in &mut program.program.root.items {
         if let ItemKind::Fn(f) = &mut item.kind {
-            if let StmtKind::Let(l) = &mut f.body.stmts[0].kind {
+            if let StmtKind::Let(l) = &mut std::sync::Arc::make_mut(&mut f.body).stmts[0].kind {
                 if let Some(Expr {
                     kind: ExprKind::Call { args, .. },
                     ..
@@ -182,7 +182,7 @@ fn a_two_argument_builtin_missing_an_argument_is_refused() {
     );
     for item in &mut program.program.root.items {
         if let ItemKind::Fn(f) = &mut item.kind {
-            if let StmtKind::Let(l) = &mut f.body.stmts[0].kind {
+            if let StmtKind::Let(l) = &mut std::sync::Arc::make_mut(&mut f.body).stmts[0].kind {
                 if let Some(Expr {
                     kind: ExprKind::Call { args, .. },
                     ..
@@ -339,7 +339,7 @@ fn a_let_without_initializer_or_known_type_is_refused() {
     let mut program = checked("fn main() { let x: i32; x = 1; drop(x); }\n", Profile::Core);
     for item in &mut program.program.root.items {
         if let ItemKind::Fn(f) = &mut item.kind {
-            if let StmtKind::Let(l) = &mut f.body.stmts[0].kind {
+            if let StmtKind::Let(l) = &mut std::sync::Arc::make_mut(&mut f.body).stmts[0].kind {
                 l.ty = None;
                 program.facts.pat_types.remove(&l.pat.id);
             }
@@ -678,7 +678,8 @@ fn a_reinitialised_element_off_the_constant_path_is_refused() {
         panic!("expected `let j`");
     };
     let i_expr = j.init.clone().expect("the `i` read");
-    let StmtKind::Expr { expr, .. } = &mut f.body.stmts[4].kind else {
+    let StmtKind::Expr { expr, .. } = &mut std::sync::Arc::make_mut(&mut f.body).stmts[4].kind
+    else {
         panic!("expected the assignment");
     };
     let ExprKind::Assign { target, .. } = &mut expr.kind else {

@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod handles;
 pub mod heap;
 pub mod interp;
 pub mod ir;

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use ravum_lang_sema::check::{check_reusing, DriverFacts};
-use ravum_lang_sema::facts::{EffectSet, ReusedBody};
+use ravum_lang_sema::facts::{Effect, EffectSet, ReusedBody};
 use ravum_lang_sema::syntax::ast::{Item, ItemKind, NodeId};
 use ravum_lang_sema::syntax::diag::{Diagnostic, Severity};
 use ravum_lang_sema::syntax::source::SourceMap;
@@ -148,6 +148,10 @@ pub fn check_incremental(
                         continue;
                     }
                     let Some(c) = prev.fns.get(key) else { continue };
+                    // Spawn targets must be present in the global effects pass.
+                    if c.direct.contains(Effect::Thread) {
+                        continue;
+                    }
                     let edges: Option<Vec<NodeId>> =
                         c.callees.iter().map(|k| id_of.get(k).copied()).collect();
                     if let Some(edges) = edges {

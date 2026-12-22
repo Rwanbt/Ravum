@@ -102,31 +102,7 @@ pub fn infer_and_check(
     for (id, e) in &direct {
         facts.direct_effects.insert(*id, e.direct.clone());
     }
-    // Point fixe sur le graphe d'appels (monotone, borné par 12 effets).
-    let mut composed: BTreeMap<NodeId, EffectSet> = direct
-        .iter()
-        .map(|(id, e)| (*id, e.direct.clone()))
-        .collect();
-    loop {
-        let mut changed = false;
-        let ids: Vec<NodeId> = direct.keys().copied().collect();
-        for id in ids {
-            let mut set = direct[&id].direct.clone();
-            for callee in &direct[&id].edges {
-                if let Some(callee_set) = composed.get(callee) {
-                    set.extend(callee_set);
-                }
-            }
-            let previous = composed.get(&id).cloned().unwrap_or_default();
-            if set != previous {
-                composed.insert(id, set);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let composed = compose_effects(&direct);
     // STD-22.7: a spawned OS thread owns a separate thread-local UI queue.
     // Forbid UI effects on the target transitively, even when it creates its
     // own NodeId locally and no handle crosses the boundary.
@@ -645,6 +621,48 @@ fn find_violation(
     None
 }
 
+fn compose_effects(direct: &BTreeMap<NodeId, FnEffects>) -> BTreeMap<NodeId, EffectSet> {
+    let mut composed: BTreeMap<_, _> = direct
+        .iter()
+        .map(|(&id, effects)| (id, effects.direct.clone()))
+        .collect();
+    let mut work: std::collections::VecDeque<_> = composed
+        .iter()
+        .filter_map(|(&id, effects)| (!effects.effects.is_empty()).then_some(id))
+        .collect();
+    if work.is_empty() {
+        return composed;
+    }
+
+    // Propagate only along reverse edges when an effect first reaches a
+    // function. This computes the same least fixed point for recursive calls.
+    let mut callers = BTreeMap::<NodeId, Vec<NodeId>>::new();
+    for (&id, effects) in direct {
+        for &callee in &effects.edges {
+            if composed.contains_key(&callee) {
+                callers.entry(callee).or_default().push(id);
+            }
+        }
+    }
+    while let Some(callee) = work.pop_front() {
+        let Some(dependents) = callers.get(&callee) else {
+            continue;
+        };
+        let effects = composed[&callee].clone();
+        for caller in dependents {
+            let set = composed
+                .get_mut(caller)
+                .expect("caller came from direct effects");
+            let previous = set.effects.len();
+            set.extend(&effects);
+            if set.effects.len() != previous {
+                work.push_back(*caller);
+            }
+        }
+    }
+    composed
+}
+
 #[cfg(test)]
 mod tests {
     //! The effect analysis trusts the checker's facts: every call edge names
@@ -655,6 +673,48 @@ mod tests {
     use super::*;
     use crate::facts::{CallTarget, CheckOptions, CheckedProgram};
     use ravum_lang_syntax::source::SourceMap;
+
+    #[test]
+    fn effects_reach_every_caller_in_a_recursive_component() {
+        let direct = BTreeMap::from([
+            (
+                1,
+                FnEffects {
+                    edges: vec![2],
+                    ..FnEffects::default()
+                },
+            ),
+            (
+                2,
+                FnEffects {
+                    edges: vec![3],
+                    ..FnEffects::default()
+                },
+            ),
+            (
+                3,
+                FnEffects {
+                    direct: EffectSet::new([Effect::Io]),
+                    edges: vec![2, 4],
+                    ..FnEffects::default()
+                },
+            ),
+            (
+                4,
+                FnEffects {
+                    direct: EffectSet::new([Effect::Alloc]),
+                    ..FnEffects::default()
+                },
+            ),
+            (5, FnEffects::default()),
+        ]);
+        let actual = compose_effects(&direct);
+        for id in 1..=3 {
+            assert_eq!(actual[&id], EffectSet::new([Effect::Io, Effect::Alloc]));
+        }
+        assert_eq!(actual[&4], EffectSet::new([Effect::Alloc]));
+        assert_eq!(actual[&5], EffectSet::default());
+    }
 
     fn checked(src: &str) -> CheckedProgram {
         let mut sources = SourceMap::new();
