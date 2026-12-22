@@ -144,10 +144,58 @@ fn map_kv(t: &Type) -> Option<(Type, Type)> {
     }
 }
 
+/// IR v1.23 (DEC-1220-1): the handle kind of an opaque runtime type the
+/// standard host manages; `None` for any other type. A channel of another
+/// element type is refused by name (only `i64` crosses the host table).
+fn opaque_kind(t: &Type) -> Option<R<Opaque>> {
+    use ravum_lang_sema::builtins as b;
+    let Type::Nominal { def, args, .. } = t else {
+        return None;
+    };
+    let channel = |k: Opaque| {
+        if args.as_slice() == [Type::I64] {
+            Ok(k)
+        } else {
+            unsupported(format!(
+                "opaque runtime type `{t}` (only `i64` channel elements cross the host table)"
+            ))
+        }
+    };
+    Some(match *def {
+        d if d == b::PRELUDE_TCP_LISTENER_DEF => Ok(Opaque::TcpListener),
+        d if d == b::PRELUDE_TCP_STREAM_DEF => Ok(Opaque::TcpStream),
+        d if d == b::PRELUDE_CHANNEL_DEF => channel(Opaque::ChannelI64),
+        d if d == b::PRELUDE_SENDER_DEF => channel(Opaque::SenderI64),
+        d if d == b::PRELUDE_RECEIVER_DEF => channel(Opaque::ReceiverI64),
+        _ => return None,
+    })
+}
+
+/// IR v1.23: where an owned value holds a host handle. Only these shapes
+/// are lowered; a handle anywhere else (a struct field, a tuple, a `Vec`,
+/// an `Err` payload) is refused, so every handle has one owner the
+/// lowering can drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandleShape {
+    None,
+    Direct(Opaque),
+    /// `Option<H>`: the handle is the `Some` (variant 1) payload.
+    InOption(Opaque),
+    /// `Result<H, E>`: the handle is the `Ok` (variant 0) payload.
+    InResultOk(Opaque),
+}
+
 pub fn map_ty(t: &Type) -> R<Ty> {
-    // IR v1.10 heap containers still carry one 64-bit word per scalar.
-    // Refuse wide elements/keys/values explicitly, before a handle could
-    // hide their type; fixed arrays/structs use the 16-byte memory layout.
+    // IR v1.23: an opaque handle, and a borrow of one, is the handle word.
+    let direct = match t {
+        Type::Ref { inner, .. } => inner.as_ref(),
+        t => t,
+    };
+    if let Some(k) = opaque_kind(direct) {
+        return k.map(Ty::Handle);
+    } // IR v1.10 heap containers still carry one 64-bit word per scalar.
+      // Refuse wide elements/keys/values explicitly, before a handle could
+      // hide their type; fixed arrays/structs use the 16-byte memory layout.
     let wide_container = if is_wide_vec(t) {
         Some("`Vec<i128/u128>` needs a 128-bit heap word".to_string())
     } else {
@@ -241,6 +289,7 @@ impl<'a> Layouts<'a> {
         // `Map<K, V>` / `Arena<T>` are heap objects, `Handle<T>` a scalar
         // word: none is an aggregate.
         if is_map(t)
+            || matches!(opaque_kind(t), Some(Ok(_)))
             || ravum_lang_sema::builtins::is_handle_type(t)
             || ravum_lang_sema::builtins::is_ui_node_id_type(t)
         {
@@ -900,9 +949,403 @@ struct FnLower<'a> {
     state_param: Option<u32>,
     state_result: bool,
     migrate_param: bool,
+    /// IR v1.23: the owners of host handles (drop flag, slot, type), in
+    /// declaration order: the parameters and the function body's top-level
+    /// `let`s. Each one still flagged is dropped at every return, as Rust
+    /// drops it; a move clears its flag.
+    owners: Vec<(Local, Local, Type)>,
+    /// Block nesting while lowering the body (1 = the body itself).
+    depth: u32,
+    /// The next `expr` produces a value that is moved into an owner (a
+    /// binding, an argument, the result): a handle temporary is allowed.
+    consuming: bool,
+    /// Parameters owning a handle, registered by `run` once every parameter
+    /// slot exists (a drop flag is an ordinary local after them).
+    param_owners: Vec<(Local, Type)>,
 }
 
 impl<'a> FnLower<'a> {
+    /// IR v1.23: [`HandleShape`] of an owned value of type `t`.
+    fn handle_shape(&self, t: &Type) -> R<HandleShape> {
+        if let Some(k) = opaque_kind(t) {
+            return Ok(HandleShape::Direct(k?));
+        }
+        let inside = |me: &Self, t: &Type| -> R<bool> {
+            let mut seen = std::collections::BTreeSet::new();
+            me.holds_handle(t, &mut seen)
+        };
+        match t {
+            Type::Option(x) => {
+                if let Some(k) = opaque_kind(x) {
+                    return Ok(HandleShape::InOption(k?));
+                }
+            }
+            Type::Result(ok, err) => {
+                if let Some(k) = opaque_kind(ok) {
+                    if inside(self, err)? {
+                        return unsupported(format!("opaque runtime handle inside `{t}`"));
+                    }
+                    return Ok(HandleShape::InResultOk(k?));
+                }
+            }
+            _ => {}
+        }
+        if inside(self, t)? {
+            return unsupported(format!("opaque runtime handle inside `{t}`"));
+        }
+        Ok(HandleShape::None)
+    }
+
+    /// Whether a value of type `t` contains a host handle anywhere.
+    fn holds_handle(&self, t: &Type, seen: &mut std::collections::BTreeSet<NodeId>) -> R<bool> {
+        if matches!(opaque_kind(t), Some(Ok(_))) {
+            return Ok(true);
+        }
+        let parts: Vec<Type> = match t {
+            Type::Option(x) | Type::Vec(x) => vec![(**x).clone()],
+            Type::Array { elem, .. } => vec![(**elem).clone()],
+            Type::Result(a, b) => vec![(**a).clone(), (**b).clone()],
+            Type::Tuple(xs) => xs.clone(),
+            Type::Nominal { def, args, .. } => {
+                if !seen.insert(*def) {
+                    return Ok(false);
+                }
+                let subst: crate::mono::Subst = args.iter().cloned().enumerate().collect();
+                if let Some(info) = self.checked.facts.structs.get(def) {
+                    info.fields
+                        .iter()
+                        .map(|f| substitute(&f.ty, &subst))
+                        .collect()
+                } else if let Some(vs) = self.layouts.variants(t).ok().flatten() {
+                    vs.into_iter().flatten().collect()
+                } else {
+                    vec![]
+                }
+            }
+            _ => vec![],
+        };
+        for p in &parts {
+            if self.holds_handle(p, seen)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// IR v1.23: evaluate `a` as a value moved into a new owner.
+    fn moved_value(&mut self, a: &Expr) -> R<Local> {
+        self.consuming = true;
+        let v = self.expr(a);
+        self.consuming = false;
+        let v = v?;
+        self.note_move(a)?;
+        Ok(v)
+    }
+
+    /// A path to a handle owner, evaluated by value, moves it: its drop flag
+    /// is cleared (the new owner drops it).
+    fn note_move(&mut self, a: &Expr) -> R<()> {
+        let ExprKind::Path(p) = &a.kind else {
+            return Ok(());
+        };
+        if self.unit_variant(p).is_some() || self.const_of(p).is_some() {
+            return Ok(());
+        }
+        let Ok((slot, _)) = self.var_of_path(p) else {
+            return Ok(());
+        };
+        if let Some((flag, _, _)) = self.owners.iter().find(|(_, s, _)| *s == slot).cloned() {
+            self.emit(Inst::Const {
+                dst: flag,
+                value: Const::Bool(false),
+            });
+        }
+        Ok(())
+    }
+
+    /// Register a new owner of a handle, flagged as holding it.
+    fn own(&mut self, slot: Local, t: &Type) -> R<()> {
+        if self.handle_shape(t)? == HandleShape::None {
+            return Ok(());
+        }
+        let flag = self.new_local(Ty::Bool);
+        self.emit(Inst::Const {
+            dst: flag,
+            value: Const::Bool(true),
+        });
+        self.owners.push((flag, slot, t.clone()));
+        Ok(())
+    }
+
+    /// Drop every owner still flagged, last declared first (Rust's order).
+    fn drop_owners(&mut self) -> R<()> {
+        if self.dead {
+            return Ok(());
+        }
+        for (flag, slot, t) in self.owners.clone().into_iter().rev() {
+            let (yes, join) = (self.new_block(), self.new_block());
+            self.set_term(Term::Branch {
+                cond: flag,
+                then_to: yes,
+                else_to: join,
+            });
+            self.switch_to(yes);
+            self.drop_value(slot, &t)?;
+            self.set_term(Term::Jump(join));
+            self.switch_to(join);
+        }
+        Ok(())
+    }
+
+    /// Release the handle a value of type `t` holds (if its variant has one).
+    fn drop_value(&mut self, v: Local, t: &Type) -> R<()> {
+        let (k, variant) = match self.handle_shape(t)? {
+            HandleShape::None => return Ok(()),
+            HandleShape::Direct(k) => {
+                return self.host_drop(k, v);
+            }
+            HandleShape::InOption(k) => (k, 1),
+            HandleShape::InResultOk(k) => (k, 0),
+        };
+        let tag = self.new_local(Ty::U32);
+        self.emit(Inst::Load {
+            dst: tag,
+            ty: Ty::U32,
+            addr: v,
+            offset: 0,
+        });
+        let want = self.tag_const(variant);
+        let has = self.cmp(BinOp::Eq, Ty::U32, tag, want);
+        let (yes, join) = (self.new_block(), self.new_block());
+        self.set_term(Term::Branch {
+            cond: has,
+            then_to: yes,
+            else_to: join,
+        });
+        self.switch_to(yes);
+        let (off, _) = self.layouts.variant_fields(t, variant)?[0].clone();
+        let h = self.new_local(Ty::Handle(k));
+        self.emit(Inst::Load {
+            dst: h,
+            ty: Ty::Handle(k),
+            addr: v,
+            offset: off,
+        });
+        self.host_drop(k, h)?;
+        self.set_term(Term::Jump(join));
+        self.switch_to(join);
+        Ok(())
+    }
+
+    fn host_drop(&mut self, k: Opaque, h: Local) -> R<()> {
+        let name = drop_op_name(k);
+        let (ok, _, message) = self.host_op(&name, vec![h])?;
+        self.stop_unless(&name, ok, message);
+        Ok(())
+    }
+
+    /// Emit one call of the standard table's operation `name`.
+    fn host_op(&mut self, name: &str, args: Vec<Local>) -> R<(Local, Option<Local>, Local)> {
+        let table = crate::ir::std_host_table();
+        let (op, sig) = table
+            .ops
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.name == name)
+            .ok_or_else(|| LowerError::MissingFact(format!("std host op `{name}`")))?;
+        let ok = self.new_local(Ty::Bool);
+        let message = self.new_local(Ty::Obj);
+        let value = (sig.ret != HostTy::Unit).then(|| self.new_local(sig.ret.local_ty()));
+        self.emit(Inst::HostOpCall {
+            op: op as u32,
+            args,
+            ok,
+            value,
+            message,
+        });
+        Ok((ok, value, message))
+    }
+
+    /// An operation infallible in Ravum whose host fails stops the run with
+    /// the host's message (never a made-up value).
+    fn stop_unless(&mut self, path: &str, ok: Local, message: Local) {
+        let (good, bad) = (self.new_block(), self.new_block());
+        self.set_term(Term::Branch {
+            cond: ok,
+            then_to: good,
+            else_to: bad,
+        });
+        self.switch_to(bad);
+        self.emit(Inst::Print {
+            stream: Stream::Note,
+            arg: PrintArg::Obj(message),
+        });
+        self.set_term(Term::Trap(format!("host operation `{path}` failed: ")));
+        self.switch_to(good);
+    }
+
+    /// A handle operand: a borrow (`&s`, `&mut s`, a `&T` variable) is the
+    /// handle word; a value is moved into the operation.
+    fn handle_arg(&mut self, a: &Expr) -> R<Local> {
+        if matches!(self.type_of(a)?, Type::Ref { .. }) {
+            self.expr(a)
+        } else {
+            self.moved_value(a)
+        }
+    }
+
+    /// IR v1.23 (DEC-1220-1): `std::sync` channels of `i64` and blocking
+    /// `std::net` TCP through the standard table's handle operations.
+    fn handle_host_call(&mut self, e: &Expr, path: &str, args: &[Expr]) -> R<Local> {
+        let arity = |n: usize| {
+            if args.len() == n {
+                Ok(())
+            } else {
+                Err(LowerError::MissingFact(format!("arity of `{path}`")))
+            }
+        };
+        let missing = || LowerError::MissingFact(format!("value of `{path}`"));
+        match path {
+            "std::sync::channel" => {
+                arity(0)?;
+                let (ok, v, m) = self.host_op(path, vec![])?;
+                self.stop_unless(path, ok, m);
+                v.ok_or_else(missing)
+            }
+            "std::sync::sender" | "std::sync::clone_sender" | "std::sync::receiver" => {
+                arity(1)?;
+                let h = self.handle_arg(&args[0])?;
+                let (ok, v, m) = self.host_op(path, vec![h])?;
+                self.stop_unless(path, ok, m);
+                v.ok_or_else(missing)
+            }
+            "std::sync::send" => {
+                arity(2)?;
+                let h = self.handle_arg(&args[0])?;
+                if self.ty_of(&args[1])? != Ty::I64 {
+                    return unsupported("`sync::send` of a non-`i64` value");
+                }
+                let x = self.expr(&args[1])?;
+                let (ok, v, m) = self.host_op(path, vec![h, x])?;
+                self.stop_unless(path, ok, m);
+                v.ok_or_else(missing)
+            }
+            "std::sync::recv" => {
+                arity(1)?;
+                let h = self.handle_arg(&args[0])?;
+                let (ok, present, m) = self.host_op("std::sync::recv_ready", vec![h])?;
+                self.stop_unless(path, ok, m);
+                let present = present.ok_or_else(missing)?;
+                let value = self.int_const(Ty::I64, 0)?;
+                let (take, join) = (self.new_block(), self.new_block());
+                self.set_term(Term::Branch {
+                    cond: present,
+                    then_to: take,
+                    else_to: join,
+                });
+                self.switch_to(take);
+                let (ok, got, m) = self.host_op("std::sync::recv_take", vec![h])?;
+                self.stop_unless(path, ok, m);
+                let got = got.ok_or_else(missing)?;
+                self.emit(Inst::Copy {
+                    dst: value,
+                    src: got,
+                });
+                self.set_term(Term::Jump(join));
+                self.switch_to(join);
+                let t = self.type_of(e)?;
+                self.option_of(&t, present, value)
+            }
+            "std::net::listen" | "std::net::connect" => {
+                arity(1)?;
+                let a = self.text_handle(&args[0])?;
+                let (ok, v, m) = self.host_op(path, vec![a])?;
+                self.host_result(e, path, ok, v, m)
+            }
+            "std::net::accept" => {
+                arity(1)?;
+                let h = self.handle_arg(&args[0])?;
+                let (ok, v, m) = self.host_op(path, vec![h])?;
+                self.host_result(e, path, ok, v, m)
+            }
+            "std::net::local_port" => {
+                arity(1)?;
+                let h = self.handle_arg(&args[0])?;
+                let (ok, v, m) = self.host_op(path, vec![h])?;
+                self.stop_unless(path, ok, m);
+                let v = v.ok_or_else(missing)?;
+                let port = self.new_local(Ty::U16);
+                self.emit(Inst::Cast {
+                    dst: port,
+                    src: v,
+                    from: Ty::U64,
+                    to: Ty::U16,
+                });
+                Ok(port)
+            }
+            "std::net::read_line" => {
+                arity(1)?;
+                let h = self.handle_arg(&args[0])?;
+                let (ok, present, m) = self.host_op("std::net::read_line_ready", vec![h])?;
+                let present = present.ok_or_else(missing)?;
+                let line = self.new_local(Ty::Obj);
+                self.emit(Inst::HeapText {
+                    dst: line,
+                    text: String::new(),
+                });
+                let (take, join) = (self.new_block(), self.new_block());
+                self.set_term(Term::Branch {
+                    cond: present,
+                    then_to: take,
+                    else_to: join,
+                });
+                self.switch_to(take);
+                let (tok, got, tm) = self.host_op("std::net::read_line_take", vec![h])?;
+                self.stop_unless(path, tok, tm);
+                let got = got.ok_or_else(missing)?;
+                self.emit(Inst::Copy {
+                    dst: line,
+                    src: got,
+                });
+                self.set_term(Term::Jump(join));
+                self.switch_to(join);
+                let t = self.type_of(e)?;
+                let (_, opt_t) = self
+                    .layouts
+                    .variant_fields(&t, 0)?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| LowerError::MissingFact("read_line Ok payload".into()))?;
+                let opt = self.option_of(&opt_t, present, line)?;
+                self.host_result(e, path, ok, Some(opt), m)
+            }
+            "std::net::read_exact" => {
+                arity(2)?;
+                let h = self.handle_arg(&args[0])?;
+                if self.ty_of(&args[1])? != Ty::Usize {
+                    return Err(LowerError::MissingFact("read_exact count type".into()));
+                }
+                let n = self.expr(&args[1])?;
+                let count = self.new_local(Ty::U64);
+                self.emit(Inst::Cast {
+                    dst: count,
+                    src: n,
+                    from: Ty::Usize,
+                    to: Ty::U64,
+                });
+                let (ok, v, m) = self.host_op(path, vec![h, count])?;
+                self.host_result(e, path, ok, v, m)
+            }
+            "std::net::write_str" => {
+                arity(2)?;
+                let h = self.handle_arg(&args[0])?;
+                let text = self.text_handle(&args[1])?;
+                let (ok, v, m) = self.host_op(path, vec![h, text])?;
+                self.host_result(e, path, ok, v, m)
+            }
+            _ => unsupported(format!("builtin `{path}`")),
+        }
+    }
     /// IR v1.15: mark the pointers the checked types prove to be the root
     /// `State`: a `&State`/`&mut State` parameter, an aggregate result whose
     /// type is `State`, and `migrate`'s `T` parameter. The IR erases both to
@@ -1006,6 +1449,10 @@ impl<'a> FnLower<'a> {
             state_param: None,
             state_result: false,
             migrate_param: false,
+            owners: Vec::new(),
+            depth: 0,
+            consuming: false,
+            param_owners: Vec::new(),
         };
         me.mark_host_state(f, sig);
         map_ty(&sig.ret)?;
@@ -1018,9 +1465,10 @@ impl<'a> FnLower<'a> {
             layouts.layout(&sig.ret)?;
             me.sret = Some(me.new_local(Ty::Ptr));
         }
+        let mut param_owners = Vec::new();
         for p in &sig.params {
             if let Type::Ref { inner, .. } = &p.ty {
-                if map_ty(&p.ty)? == Ty::Obj {
+                if matches!(map_ty(&p.ty)?, Ty::Obj | Ty::Handle(_)) {
                     // `&String`/`&mut Vec<T>`: the handle itself.
                 } else if !Layouts::is_agg(inner) && !plain_scalar(map_ty(inner)?) {
                     return unsupported("reference to a scalar parameter");
@@ -1034,7 +1482,9 @@ impl<'a> FnLower<'a> {
             let l = me.new_local(ty);
             me.vars
                 .insert((item.span, p.name.clone()), (l, p.ty.clone()));
+            param_owners.push((l, p.ty.clone()));
         }
+        me.param_owners = param_owners;
         if matches!(sig.receiver, Some(ast::Receiver::Exclusive)) {
             let t = ids.borrow();
             if let Some(def) = t.method_owner.get(&item.id) {
@@ -1048,6 +1498,10 @@ impl<'a> FnLower<'a> {
 
     fn run(mut self, f: &FnItem) -> R<Function> {
         let params = self.locals.len() as u32;
+        // IR v1.23: a handle passed by value is owned by the callee.
+        for (l, t) in std::mem::take(&mut self.param_owners) {
+            self.own(l, &t)?;
+        }
         if f.is_async && !self.contracts.is_empty() {
             return unsupported("contracts on an `async fn`");
         }
@@ -1341,6 +1795,8 @@ impl<'a> FnLower<'a> {
     fn return_term(&mut self, v: Local) -> R<Term> {
         // Every pending `for x in &mut v` copy is stored back first.
         self.flush_wb(0)?;
+        // IR v1.23: the handles this function still owns are released.
+        self.drop_owners()?;
         self.check_ensures(v)?;
         if let Some((def, recv)) = self.inv_receiver {
             if !self.dead {
@@ -2122,6 +2578,13 @@ impl<'a> FnLower<'a> {
     // ---- statements and blocks ------------------------------------------
 
     fn block(&mut self, b: &AstBlock) -> R<Local> {
+        self.depth += 1;
+        let r = self.block_here(b);
+        self.depth -= 1;
+        r
+    }
+
+    fn block_here(&mut self, b: &AstBlock) -> R<Local> {
         for s in &b.stmts {
             match &s.kind {
                 StmtKind::Let(l) => {
@@ -2145,7 +2608,15 @@ impl<'a> FnLower<'a> {
                     if matches!(ty, Type::Ref { .. }) && map_ty(&ty)? != Ty::Obj {
                         return unsupported("`let` binding a reference");
                     }
-                    let v = self.expr(init)?;
+                    let owning = self.handle_shape(&ty)? != HandleShape::None;
+                    if owning && self.depth != 1 {
+                        // Rust drops it at the end of this inner scope; the
+                        // IR drops owners only when the function returns.
+                        return unsupported(format!(
+                            "opaque runtime handle `{ty}` bound in an inner scope"
+                        ));
+                    }
+                    let v = self.moved_value(init)?;
                     let key = (l.pat.span, name.name.clone());
                     let slot = if Layouts::is_agg(&ty) {
                         self.snapshot(v, &ty)?
@@ -2159,16 +2630,32 @@ impl<'a> FnLower<'a> {
                         self.emit(Inst::Copy { dst: slot, src: v });
                         slot
                     };
+                    if owning {
+                        self.own(slot, &ty)?;
+                    }
                     self.vars
                         .insert((l.pat.span, name.name.clone()), (slot, ty));
                 }
                 StmtKind::Expr { expr, .. } => {
-                    self.expr(expr)?;
+                    // IR v1.23: a handle temporary is dropped at the end of
+                    // its statement, as in Rust.
+                    let t = self.type_of(expr).ok();
+                    match t {
+                        Some(t) if self.handle_shape(&t)? != HandleShape::None => {
+                            let v = self.moved_value(expr)?;
+                            self.drop_value(v, &t)?;
+                        }
+                        _ => {
+                            self.expr(expr)?;
+                        }
+                    }
                 }
             }
             self.end_stmt_views()?;
         }
         match &b.tail {
+            // The function's result moves out of the body.
+            Some(t) if self.depth == 1 => self.moved_value(t),
             Some(t) => self.expr(t),
             None => Ok(self.unit()),
         }
@@ -2177,6 +2664,19 @@ impl<'a> FnLower<'a> {
     // ---- expressions -----------------------------------------------------
 
     fn expr(&mut self, e: &Expr) -> R<Local> {
+        // IR v1.23: a handle-holding value made anywhere but where an owner
+        // takes it (a binding, an argument, the result, a statement) would be
+        // dropped by Rust at a point the IR does not model: refused.
+        let consuming = std::mem::take(&mut self.consuming);
+        if !consuming && !matches!(e.kind, ExprKind::Path(_)) {
+            if let Ok(t) = self.type_of(e) {
+                if self.handle_shape(&t)? != HandleShape::None {
+                    return unsupported(format!(
+                        "opaque runtime handle `{t}` as a temporary in this position"
+                    ));
+                }
+            }
+        }
         match &e.kind {
             ExprKind::Unit => Ok(self.unit()),
             ExprKind::Int { value, .. } => {
@@ -2223,6 +2723,8 @@ impl<'a> FnLower<'a> {
                     Place::Mem { addr, off, .. } => Ok(self.offset(addr, off)),
                     // `&s` / `&mut v` of a heap object: the handle itself.
                     Place::Reg(l) if self.locals[l as usize] == Ty::Obj => Ok(l),
+                    // IR v1.23: `&s` / `&mut s` of a host handle: the word.
+                    Place::Reg(l) if matches!(self.locals[l as usize], Ty::Handle(_)) => Ok(l),
                     // `&v[i]` of a `Vec<String>`: the element is the handle.
                     p @ Place::VecElem { ty: Ty::Obj, .. } => self.read(p),
                     // `&v[i]` of an aggregate element: a private copy is a
@@ -2526,7 +3028,7 @@ impl<'a> FnLower<'a> {
             }
             ExprKind::Return(v) => {
                 let val = match v {
-                    Some(v) => self.expr(v)?,
+                    Some(v) => self.moved_value(v)?,
                     None => self.unit(),
                 };
                 let t = self.return_term(val)?;
@@ -2616,7 +3118,7 @@ impl<'a> FnLower<'a> {
         let mut out = Vec::new();
         for a in args {
             let t = self.type_of(a)?;
-            let v = self.expr(a)?;
+            let v = self.moved_value(a)?;
             out.push(if Layouts::is_agg(&t) {
                 self.snapshot(v, &t)?
             } else {
@@ -2915,6 +3417,12 @@ impl<'a> FnLower<'a> {
 
     /// Bind the variables of a pattern that matched the value at `p`.
     fn pat_bind(&mut self, pat: &ast::Pat, p: &Place, t: &Type) -> R<()> {
+        if matches!(pat.kind, PatKind::Binding { .. }) && self.handle_shape(t)? != HandleShape::None
+        {
+            return unsupported(format!(
+                "opaque runtime handle `{t}` bound by a pattern (inner scope)"
+            ));
+        }
         match &pat.kind {
             PatKind::Binding { name, .. } if self.bind_ref.is_some() => {
                 let mutable = self.bind_ref == Some(true);
@@ -4790,22 +5298,24 @@ impl<'a> FnLower<'a> {
             value,
             message,
         });
+        // Infallible in Ravum: `env::args`, `fs::exists`, `math::sum_i64`.
+        self.host_result(e, path, ok, value, message)
+    }
+
+    /// The `Result<T, Error>` of a host operation that can fail (STD-7.5):
+    /// `Ok(value)` when `ok`, else `Err(Error { message })`. An operation
+    /// infallible in Ravum stops the run with the host's message instead.
+    fn host_result(
+        &mut self,
+        e: &Expr,
+        path: &str,
+        ok: Local,
+        value: Option<Local>,
+        message: Local,
+    ) -> R<Local> {
         let t = self.type_of(e)?;
         let Type::Result(..) = &t else {
-            // Infallible in Ravum (`env::args`, `fs::exists`, `math::sum_i64`).
-            let (good, bad) = (self.new_block(), self.new_block());
-            self.set_term(Term::Branch {
-                cond: ok,
-                then_to: good,
-                else_to: bad,
-            });
-            self.switch_to(bad);
-            self.emit(Inst::Print {
-                stream: Stream::Note,
-                arg: PrintArg::Obj(message),
-            });
-            self.set_term(Term::Trap(format!("host operation `{path}` failed: ")));
-            self.switch_to(good);
+            self.stop_unless(path, ok, message);
             return value.ok_or_else(|| LowerError::MissingFact(format!("value of `{path}`")));
         };
         let (_, err_ty) = self
@@ -5519,7 +6029,11 @@ impl<'a> FnLower<'a> {
             Type::Result(..) => (0, 1),
             _ => return Err(LowerError::MissingFact("`?` on a non-Option/Result".into())),
         };
-        let p = self.place(inner)?;
+        self.consuming = true;
+        let p = self.place(inner);
+        self.consuming = false;
+        let p = p?;
+        self.note_move(inner)?;
         let Place::Mem { addr, off, .. } = self.in_memory(p)? else {
             return Err(LowerError::MissingFact("`?` operand in a register".into()));
         };
@@ -5886,7 +6400,7 @@ impl<'a> FnLower<'a> {
                 self.wb_marks.push(self.writebacks.len());
                 for a in args {
                     let at = self.type_of(a)?;
-                    let v = self.expr(a)?;
+                    let v = self.moved_value(a)?;
                     vals.push(if Layouts::is_agg(&at) {
                         self.snapshot(v, &at)?
                     } else {
@@ -5950,6 +6464,13 @@ impl<'a> FnLower<'a> {
                 let c = self.expr(code)?;
                 self.terminate(Term::Exit(c));
                 Ok(self.unit())
+            }
+            // IR v1.23 (DEC-1220-1): channels and TCP through host handles.
+            Some(CallTarget::BuiltinFn { path })
+                if path.starts_with("std::sync::") || path.starts_with("std::net::") =>
+            {
+                let path = path.clone();
+                self.handle_host_call(e, &path, args)
             }
             // UI-D30: `std` host operations through the standard table.
             Some(CallTarget::BuiltinFn { path })
@@ -6372,7 +6893,14 @@ impl<'a> FnLower<'a> {
             // `drop(x)`: the run heap is freed when the run ends (IR v1.3),
             // so dropping is evaluating the argument (O1).
             Some(CallTarget::BuiltinFn { path }) if path.ends_with("drop") && args.len() == 1 => {
-                self.expr(&args[0])?;
+                // IR v1.23: dropping a handle releases its host object.
+                let t = self.type_of(&args[0])?;
+                if self.handle_shape(&t)? != HandleShape::None {
+                    let v = self.moved_value(&args[0])?;
+                    self.drop_value(v, &t)?;
+                } else {
+                    self.expr(&args[0])?;
+                }
                 Ok(self.unit())
             }
             Some(CallTarget::BuiltinFn { path })

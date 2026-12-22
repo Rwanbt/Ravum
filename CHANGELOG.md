@@ -7,6 +7,19 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Fixed
+- Loopback TCP reads in the development host distinguish pending bytes and
+  connection close from a single-threaded deadlock, including on delayed
+  delivery. A live local peer with no outstanding bytes still faults.
+
+### Added
+- IR v1.23 adds typed opaque host handles for `std::sync` channels and
+  blocking TCP, backed by generation-checked host slots that are not
+  reindexed. The interpreter and JIT reject absent hosts, real-time calls,
+  forged/released or wrong-kind handles, and waits that cannot complete in
+  the single-threaded IR. `Future` and `std::thread::spawn` remain refused by
+  name. Local census at `609cdc4`: 141/163 lowered; after this change:
+  143/163 on the same corpus. T14 and T15 remain `PARTIAL`.
 ### Performance
 - `ravum-lang-incr` package check: the incremental path is no longer slower
   than a full re-check. Unchanged files reuse their previous fingerprint

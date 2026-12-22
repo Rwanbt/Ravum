@@ -85,7 +85,7 @@ fn sum_i64_is_exact_and_byte_identical_on_three_engines() {
 
     let ir = compile_source(SOURCE).unwrap();
     let table = ir.host.as_ref().expect("sum requires the standard host");
-    assert_eq!(table.version, "ravum-std-host-2");
+    assert_eq!(table.version, "ravum-std-host-3");
     let (sum_op, sig) = table
         .ops
         .iter()
