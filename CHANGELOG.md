@@ -44,6 +44,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   unchanged and green. Report `docs/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
 
 ### Added
+- A deterministic, bounded random `.rv` multi-module pruning oracle for the
+  CLI: it blanks rejected source lines, then compares rustc, the IR interpreter
+  and JIT, tracking engine refusals separately from crashes and divergences.
+  Six fixed seeds run as a CI smoke; the 2,000-program campaign remains an
+  explicit local measurement and does not claim exhaustive conformance.
 - T10 coverage tests pin the loader's public crate/native kind names and the
   code generator's directional, closed FFI type classification, including
   rejected return/parameter combinations and non-ABI-safe types.
