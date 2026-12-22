@@ -16,6 +16,8 @@
 | **P1** | #8 | `crates/ravum-lang-jit/src/hot.rs` `mod raw::{take, reclaim}` (~l. 990–1007) | `Box::from_raw` sur des pointeurs passés par `AtomicPtr` entre thread éditeur et thread temps réel |
 | **P1** | #9 | idem `raw::free_module` (~l. 1010) | `JITModule::free_memory` : libération de code machine pendant que le thread temps réel tourne |
 | P2 | #7d | `lib.rs` `exec::{rv_print, rv_heap, OutputSink::text}` (~l. 1210–1310) | fonctions hôtes appelées par le code compilé : `&mut *ctx`, `&mut *(ctx.out as *mut OutputSink)`, `*texts.add(i)` |
+| **P1** | #7g (2026-12-22) | `lib.rs` `exec::{switch, fault, relay_of, rv_spawn, rv_join, run_fiber}`, boucle d'attente de `rv_host_call` | plusieurs threads OS accèdent tour à tour au même `OutputSink` ; `call1` sur un adaptateur de fil |
+| P2 | #7e, #7f | `lib.rs` `exec::{rv_i128_mul, rv_host_call}` | emprunts de `ctx`, arguments lus et mot haut écrit dans le slot de l'appelant |
 | P3 | #1–#6 | `crates/ravum-lang-cli/src/commands/watch.rs` `mod signal` | `SetConsoleCtrlHandler` / `signal(2)` (gestion de Ctrl-C) |
 | hors code | code **généré** par Cranelift | — | repose sur la validation de l'IR, le vérificateur Cranelift et l'oracle différentiel (voir §4) |
 | hors code | code Rust **généré** pour un `extern "C"` / bloc DSP | `ravum-lang-codegen` | un seul `#[allow(unsafe_code)]` par programme (`SAFETY.md` §2, §8) |
@@ -62,20 +64,29 @@ Les tests (`tests/*.rs`) contiennent quelques `unsafe` de banc d'essai
 
 **#9 — libération de code machine.**
 7. `collect` (éditeur) ne libère un module que si aucune version de
-   génération ≥ `min(active_generation, previous_generation)` ne le
-   référence.
-8. Le runner publie `previous_generation` **avant** `active_generation` à
-   l'adoption ; au retour arrière il échange deux générations déjà tenues.
-   Hypothèse : toute lecture concurrente de la paire par `collect` donne une
-   borne ≤ à la plus ancienne génération réellement tenue. **Point à
-   vérifier en priorité** (ordonnancement mémoire `SeqCst`, entrelacements
-   adoption / retour arrière / publication non adoptée / migration HR-1.7).
+   génération ≥ `oldest_held` ne le référence.
+8. Le runner publie en **un seul mot**, `oldest_held`, la plus ancienne
+   génération qu'il détient, après avoir lâché les plus anciennes ; ce mot ne
+   décroît jamais, donc une lecture tardive conserve trop de code. **Point à
+   vérifier en priorité** (ordonnancement `SeqCst`, adoption / retour arrière
+   / retrait par `withdraw` / migration HR-1.7). Historique : l'ancienne
+   lecture séparée de deux générations libérait du code en cours d'exécution
+   (corrigé dans #329). Une version d'un autre schéma d'état, sans tampons
+   propres, n'est jamais adoptée.
 9. Le runner n'exécute du code que dans `process_*`, sur son thread, via
    `current`/`previous` ; une version retirée n'est plus exécutée.
 
 **#7d — fonctions hôtes.** 10. `ctx.out` vaut 0 ou l'adresse d'un
 `OutputSink` vivant sur la pile de l'appelant pendant tout l'appel ; un
 module contenant `Print`/tas est refusé pour une entrée temps réel (INV-05).
+
+**#7g — fils.** 11. Aucun fil ne survit à l'appel : `std::thread::scope`
+les joint avant le retour, et le sink vit hors de cette portée. 12. Un fil
+ne touche le sink qu'entre la prise et la remise du tour du `Relay`, et ne
+garde aucune référence pendant une commutation. 13. Après un refus du relais
+(`CODE_RELAY`), il ne le touche plus. 14. Aucune adresse de pile ne passe
+d'un fil à l'autre (`Module::validate`). 15. Jamais sur une entrée temps réel
+ni sous hot swap (IRS-6).
 
 ## 3. Preuves existantes (toutes `TESTED`, aucune `PROVED`)
 
@@ -86,6 +97,8 @@ module contenant `Print`/tas est refusé pour une entrée temps réel (INV-05).
 | hot swap sous thread temps réel | `cargo test -p ravum-lang-jit --test hot_swap` | 20 éditions, 0 allocation/libération sur le thread RT ; `concurrent_publish_and_collect_never_runs_freed_code` : 300 publications sans attente + `collect` à chaque fois, runner en boucle serrée, 1 version sur 7 qui trappe : 0 valeur invalide, aucun crash |
 | budget temps réel, garde de pile | `cargo test -p ravum-lang-jit --test rt_budget` | appel borné (`RT_FUEL`), garde de pile sur threads de 512 KiB / 2 MiB |
 | état DSP, migrate | `--test dsp_hot`, `--test migrate` | écritures partielles annulées sur trap, migration bit à bit |
+| retrait et retour arrière concurrents | `--test migrate` (`concurrent_withdrawals_never_leak_into_the_runner`) | aucun candidat retiré n'est adopté, aucun état du mauvais schéma, 0 allocation et 0 libération côté audio |
+| fils | `cargo test -p ravum-lang-cli --test ir_threads_rustc` | publication, interpréteur et JIT identiques ; panique, interblocage, limite de fils |
 | replay | `--test replay` | session rejouée bit à bit |
 | essai réel `cpal` | `docs/reports/V1-AUDIO-HOST.md` | lecture sur périphérique, 0 allocation Rust dans `process` |
 
@@ -110,7 +123,10 @@ module contenant `Print`/tas est refusé pour une entrée temps réel (INV-05).
 4. Les `transmute` de pointeurs de fonction respectent-ils l'ABI
    `extern "C"` de Cranelift (`CallConv::triple_default`) sur toutes les
    cibles visées (x86_64, aarch64, Windows) ?
-5. Recommandations pour outiller : modèle `loom` de la boîte aux lettres,
+5. #7g : l'alternance par mutex suffit-elle à ordonner les accès au sink,
+   y compris sur les chemins d'arrêt (panique, interblocage, échec de
+   création d'un fil) ? Un handle forgé ou consommé est-il toujours refusé ?
+6. Recommandations pour outiller : modèle `loom` de la boîte aux lettres,
    exécution sous TSan en CI nightly.
 
 ## 6. Livrable attendu de l'audit
