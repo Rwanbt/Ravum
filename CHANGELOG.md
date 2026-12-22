@@ -8,6 +8,15 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Fixed
+- `watch --backend jit` loads a package that declares dependencies as a
+  package even with a single source file (also when the dependency is added
+  during the session), so dependency edits are recompiled.
+- `watch --backend jit` no longer refuses the first load of a multi-module
+  package with "source changed during compilation".
+- An unknown `--entry` is reported as such instead of an internal lowering
+  error, and `help watch` lists `--reload`, `--backend jit` and `--entry`.
+- Getting-started guide and spec examples: threads, network and `async` are no
+  longer described as refused; examples that did not compile were corrected.
 - `watch --backend jit` withdraws a published candidate (`HotEngine::withdraw`)
   when a source or path dependency changes before the runner adopts it,
   instead of adopting code built from a superseded text.
