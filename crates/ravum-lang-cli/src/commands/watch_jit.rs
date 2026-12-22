@@ -15,7 +15,7 @@
 //! Scope: a package whose `src/` holds module files (all of them, loaded like
 //! the language server does: parse cache, stable file ids, incremental check
 //! of the whole package; a binary package needs its `main`, as for `build`),
-//! or a single-file program (`src/main.rv`, else `src/lib.rv`, or the file
+//! or that declares dependencies, or a single-file program (`src/main.rv`, else `src/lib.rv`, or the file
 //! given), checked as a library since the session runs an entry. Only what
 //! the entry reaches must be covered by the IR (`lower_checked_for`). Entry: `process_sample` when the file declares a DSP block
 //! (the block is driven with a deterministic test signal: no audio device),
@@ -29,7 +29,9 @@ use std::time::{Duration, Instant, SystemTime};
 use ravum_lang_ir::lower::LowerError;
 use ravum_lang_ir::CompileError;
 use ravum_lang_jit::hot::{HotEngine, RtRunner};
-use ravum_lang_sema::loader::{load_package_with_parse_cache, LoadOptions, ParseCache};
+use ravum_lang_sema::loader::{
+    declared_dependencies, load_package_with_parse_cache, LoadOptions, ParseCache,
+};
 use ravum_lang_sema::syntax::{parser, FileId, Severity, SourceMap, LANGUAGE_EDITION};
 use ravum_lang_sema::{check, CheckOptions, Profile};
 
@@ -267,6 +269,49 @@ struct PackageWatch {
     loaded_paths: std::collections::BTreeSet<PathBuf>,
 }
 
+impl PackageWatch {
+    fn new(root: PathBuf) -> Self {
+        PackageWatch {
+            root,
+            cache: ParseCache::default(),
+            file_ids: Default::default(),
+            loaded_paths: Default::default(),
+        }
+    }
+
+    /// The source files whose changes trigger a rebuild, each once (the
+    /// loader reports canonical paths, the watched root may be relative).
+    fn files(&self) -> Vec<PathBuf> {
+        let canonical = |p: PathBuf| p.canonicalize().unwrap_or(p);
+        let mut files: std::collections::BTreeSet<PathBuf> =
+            self.loaded_paths.iter().cloned().map(canonical).collect();
+        files.insert(canonical(self.root.join("ravum.toml")));
+        let mut dirs = vec![self.root.join("src")];
+        while let Some(d) = dirs.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                if e.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rv") {
+                    files.insert(canonical(p));
+                }
+            }
+        }
+        files.into_iter().collect()
+    }
+}
+
+/// A package compilation that did not produce a module.
+enum PackageFailure {
+    /// The load found inputs the snapshot does not hold (first load, new
+    /// dependency or module): nothing was checked, snapshot again.
+    NewInputs,
+    Error(CompileError, Vec<String>),
+}
+
 /// T13 on a package: load it (parse cache, stable file ids), check it
 /// incrementally, lower it. A rejection carries the rendered diagnostics.
 fn compile_package(
@@ -274,7 +319,7 @@ fn compile_package(
     snapshot: &Snapshot,
     entry: Option<&str>,
     state: &mut Option<ravum_lang_incr::package::PackageState>,
-) -> Result<ravum_lang_ir::Module, (CompileError, Vec<String>)> {
+) -> Result<ravum_lang_ir::Module, PackageFailure> {
     let options = LoadOptions {
         locked: false,
         overrides: snapshot
@@ -306,6 +351,9 @@ fn compile_package(
     for (path, id) in &package.file_ids {
         w.file_ids.insert(path.clone(), *id);
     }
+    if !w.files().iter().eq(snapshot.iter().map(|(path, _)| path)) {
+        return Err(PackageFailure::NewInputs);
+    }
     let render =
         |sources: &SourceMap,
          ds: &mut dyn Iterator<Item = &ravum_lang_sema::syntax::Diagnostic>| {
@@ -315,7 +363,7 @@ fn compile_package(
         };
     let rejected = |lines: Vec<String>| {
         let codes = lines.clone();
-        (CompileError::Rejected(codes), lines)
+        PackageFailure::Error(CompileError::Rejected(codes), lines)
     };
     let program = match &package.program {
         Some(p) if !package.diags.has_errors() => p,
@@ -350,7 +398,7 @@ fn compile_package(
     let errors = render(&package.sources, &mut result.diags.iter());
     match result.checked {
         Some(checked) if errors.is_empty() => {
-            lower_for_session(&checked, entry).map_err(|e| (e, Vec::new()))
+            lower_for_session(&checked, entry).map_err(|e| PackageFailure::Error(e, Vec::new()))
         }
         _ => Err(rejected(errors)),
     }
@@ -401,25 +449,7 @@ impl Target {
     fn files(&self) -> Vec<PathBuf> {
         match self {
             Target::File(f) => vec![f.clone()],
-            Target::Package(w) => {
-                let mut files = w.loaded_paths.clone();
-                files.insert(w.root.join("ravum.toml"));
-                let mut dirs = vec![w.root.join("src")];
-                while let Some(d) = dirs.pop() {
-                    let Ok(rd) = std::fs::read_dir(&d) else {
-                        continue;
-                    };
-                    for e in rd.flatten() {
-                        let p = e.path();
-                        if e.file_type().is_ok_and(|kind| kind.is_dir()) {
-                            dirs.push(p);
-                        } else if p.extension().is_some_and(|x| x == "rv") {
-                            files.insert(p);
-                        }
-                    }
-                }
-                files.into_iter().collect()
-            }
+            Target::Package(w) => w.files(),
         }
     }
 
@@ -503,7 +533,16 @@ fn attempt(
 ) -> bool {
     let started = Instant::now();
     let compiled = match target {
-        Target::Package(w) => compile_package(w, snapshot, entry_opt, incr),
+        Target::Package(w) => match compile_package(w, snapshot, entry_opt, incr) {
+            Ok(ir) => Ok(ir),
+            Err(PackageFailure::Error(e, lines)) => Err((e, lines)),
+            Err(PackageFailure::NewInputs) => {
+                // The guard sees the wider input set and makes `rebuild`
+                // start over from a snapshot that holds it.
+                fresh(target);
+                return false;
+            }
+        },
         Target::File(file) => {
             let Some(src) = snapshot[0]
                 .1
@@ -538,6 +577,16 @@ fn attempt(
             say(&format!(
                 "[ravum] not supported by the jit backend: {what}; previous version kept \
                  (use the default backend for this program)"
+            ));
+            return false;
+        }
+        Err((CompileError::Lower(LowerError::MissingFact(what)), _))
+            if what.starts_with("entry `") =>
+        {
+            let name = what.trim_start_matches("entry ");
+            say(&format!(
+                "[ravum] no function {name} to run as entry (expected a non-generic function); \
+                 check `--entry`; nothing new activated"
             ));
             return false;
         }
@@ -626,13 +675,11 @@ fn attempt(
 }
 
 pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
-    let mut target = if path.is_dir() && path.join("ravum.toml").is_file() && has_modules(path) {
-        Target::Package(PackageWatch {
-            root: path.to_path_buf(),
-            cache: ParseCache::default(),
-            file_ids: Default::default(),
-            loaded_paths: Default::default(),
-        })
+    let is_package = path.is_dir() && path.join("ravum.toml").is_file();
+    // An unreadable manifest takes the package load, which reports it.
+    let mut target = if is_package && (has_modules(path) || declared_dependencies(path) != Some(0))
+    {
+        Target::Package(PackageWatch::new(path.to_path_buf()))
     } else {
         match source_file(path) {
             Ok(f) => Target::File(f),
@@ -668,6 +715,16 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
     let mut changes: u64 = 0;
     loop {
         std::thread::sleep(POLL);
+        // A one-file package that gains a dependency needs the package load.
+        if is_package
+            && matches!(target, Target::File(_))
+            && declared_dependencies(path).is_some_and(|n| n > 0)
+        {
+            target = Target::Package(PackageWatch::new(path.to_path_buf()));
+            say(&format!("[ravum] now watching {}", target.describe()));
+            incr = None;
+            settled = false;
+        }
         let now = target.stamps();
         if settled && now == last {
             continue;

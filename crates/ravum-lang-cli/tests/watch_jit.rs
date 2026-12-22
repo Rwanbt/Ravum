@@ -316,6 +316,87 @@ fn watch_jit_ignores_a_rewrite_with_the_same_contents() {
     assert!(child.wait().unwrap().success());
 }
 
+/// F2: a one-file package with a dependency is loaded as a package, and an
+/// edit of the dependency is recompiled; so is the dependency of a package
+/// that gains it while watched.
+#[test]
+fn watch_jit_follows_dependencies_of_a_one_file_package() {
+    let util = package("deputil", "");
+    std::fs::remove_file(util.join("src/main.rv")).unwrap();
+    std::fs::write(
+        util.join("src/lib.rv"),
+        "pub fn value() -> i64 {\n    1\n}\n",
+    )
+    .unwrap();
+    let dependency = format!(
+        "\n[dependencies]\ndeputil = {{ path = \"../{}\" }}\n",
+        util.file_name().unwrap().to_str().unwrap()
+    );
+    let body = "fn main() {}\n\nfn check() -> i64 {\n    deputil::value()\n}\n";
+    let app = package("depapp", body);
+    let manifest = app.join("ravum.toml");
+    let plain = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("{plain}{dependency}")).unwrap();
+    let args = [
+        "watch",
+        "--backend",
+        "jit",
+        "--entry",
+        "check",
+        "--max-rebuilds",
+        "1",
+        app.to_str().unwrap(),
+    ];
+    let (mut child, rx) = spawn(&args);
+    let first = until(&rx, "check() -> value i64 1");
+    assert!(
+        first.iter().any(|l| l.contains("watching package")),
+        "{first:?}"
+    );
+    edit(&util.join("src/lib.rv"), "    1\n", "    2\n");
+    until(&rx, "check() -> value i64 2");
+    assert!(child.wait().unwrap().success());
+
+    // Same, the dependency being added during the session.
+    std::fs::write(&manifest, &plain).unwrap();
+    edit(&app.join("src/main.rv"), "deputil::value()", "7");
+    let (mut child, rx) = spawn(&args);
+    until(&rx, "check() -> value i64 7");
+    std::fs::write(&manifest, format!("{plain}{dependency}")).unwrap();
+    until(&rx, "now watching package");
+    until(&rx, "check() -> value i64 7");
+    assert!(child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&app);
+    let _ = std::fs::remove_dir_all(&util);
+}
+
+/// F4: the first load of a multi-module package (watched as `.`) is accepted
+/// at once. F9: an unknown `--entry` is a user diagnostic.
+#[test]
+fn watch_jit_first_load_of_a_package_is_not_refused_and_names_an_unknown_entry() {
+    let dir = package("first", "mod x;\n\nfn main() {\n    let _v = x::f();\n}\n");
+    std::fs::write(dir.join("src/x.rv"), "pub fn f() -> i64 {\n    1\n}\n").unwrap();
+    let run = |entry: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
+            .args(["watch", ".", "--backend", "jit", "--entry", entry])
+            .args(["--max-rebuilds", "0"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let out = run("main");
+    assert!(out.contains("main() -> value"), "{out}");
+    assert!(!out.contains("refused"), "{out}");
+    assert_eq!(out.matches("[ravum] check:").count(), 1, "{out}");
+
+    let out = run("nope");
+    assert!(out.contains("no function `nope` to run as entry"), "{out}");
+    assert!(!out.contains("internal"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A package with module files: every file of `src/` is watched, an edit in
 /// a module recompiles only the function that changed, an ill-typed edit in a
 /// module is reported at its own file, host I/O reached by the entry runs

@@ -399,7 +399,7 @@ fn f() {
     drop(s);                    // destruction immédiate
     let n = 1;
     drop(n);                    // sans effet : i32 est Copy
-    n = 2;                      // toujours utilisable
+    let _m = n + 1;             // toujours utilisable
 }
 ```
 
