@@ -44,12 +44,12 @@ fn facts(analysis: &Analysis) -> Option<&CheckedProgram> {
 /// limitation.
 fn resolution_at(analysis: &Analysis, file: u32, offset: u32) -> Option<Resolution> {
     let checked = facts(analysis)?;
-    if let Some(node) = analysis.index.path_at(file, offset) {
+    if let Some(node) = analysis.index().path_at(file, offset) {
         if let Some(resolution) = checked.facts.resolutions.get(&node) {
             return Some(resolution.clone());
         }
     }
-    let item = analysis.index.item_name_at(file, offset)?;
+    let item = analysis.index().item_name_at(file, offset)?;
     Some(Resolution::Item { item })
 }
 
@@ -88,7 +88,7 @@ fn target_span(
     file: u32,
     offset: u32,
 ) -> Option<Span> {
-    let index = &analysis.index;
+    let index = analysis.index();
     match resolution {
         // Navigation should land on the *name*, not on the whole item.
         Resolution::Item { item } => index
@@ -237,14 +237,14 @@ pub fn hover(analysis: &Analysis, file: u32, offset: u32) -> Option<Value> {
     let facts = &checked.facts;
     let sources = analysis.sources();
 
-    if let Some(node) = analysis.index.path_at(file, offset) {
+    if let Some(node) = analysis.index().path_at(file, offset) {
         if let Some(resolution) = facts.resolutions.get(&node) {
             if let Some(markdown) = describe(analysis, resolution) {
                 let mut value = json!({
                     "contents": { "kind": "markdown", "value": markdown },
                 });
                 if let Some(range) = analysis
-                    .index
+                    .index()
                     .paths
                     .get(&node)
                     .copied()
@@ -257,13 +257,13 @@ pub fn hover(analysis: &Analysis, file: u32, offset: u32) -> Option<Value> {
         }
     }
 
-    if let Some(node) = analysis.index.expr_at(file, offset) {
+    if let Some(node) = analysis.index().expr_at(file, offset) {
         if let Some(ty) = facts.expr_types.get(&node) {
             let mut value = json!({
                 "contents": { "kind": "markdown", "value": format!("```ravum\n{ty}\n```") },
             });
             if let Some(range) = analysis
-                .index
+                .index()
                 .exprs
                 .get(&node)
                 .copied()
@@ -276,13 +276,13 @@ pub fn hover(analysis: &Analysis, file: u32, offset: u32) -> Option<Value> {
     }
 
     // Cursor on a declaration name: show the item's own signature.
-    if let Some(item) = analysis.index.item_name_at(file, offset) {
+    if let Some(item) = analysis.index().item_name_at(file, offset) {
         if let Some(markdown) = signature_markdown(analysis, item) {
             let mut value = json!({
                 "contents": { "kind": "markdown", "value": markdown },
             });
             if let Some(range) = analysis
-                .index
+                .index()
                 .item_name_spans
                 .get(&item)
                 .copied()
@@ -325,7 +325,7 @@ fn same_target(a: &Resolution, b: &Resolution) -> bool {
 /// renames when shadowing is possible).
 fn local_declarations(dossier: &Analysis, name: &str, file: u32) -> usize {
     dossier
-        .index
+        .index()
         .bindings
         .iter()
         .filter(|binding| binding.name == name && binding.span.file == file)
@@ -358,11 +358,11 @@ pub fn references(
             continue;
         }
         let span = analysis
-            .index
+            .index()
             .paths
             .get(id)
             .copied()
-            .or_else(|| analysis.index.exprs.get(id).copied());
+            .or_else(|| analysis.index().exprs.get(id).copied());
         let Some(span) = span else { continue };
         let Some(value) = location(analysis, span) else {
             continue;
@@ -402,13 +402,13 @@ pub fn is_identifier(name: &str) -> bool {
 
 /// Span of the renameable symbol under the cursor, if any.
 fn symbol_span(analysis: &Analysis, file: u32, offset: u32) -> Option<Span> {
-    if let Some(node) = analysis.index.path_at(file, offset) {
-        if let Some(span) = analysis.index.paths.get(&node).copied() {
+    if let Some(node) = analysis.index().path_at(file, offset) {
+        if let Some(span) = analysis.index().paths.get(&node).copied() {
             return Some(span);
         }
     }
-    let item = analysis.index.item_name_at(file, offset)?;
-    analysis.index.item_name_spans.get(&item).copied()
+    let item = analysis.index().item_name_at(file, offset)?;
+    analysis.index().item_name_spans.get(&item).copied()
 }
 
 /// `textDocument/prepareRename`: clients such as VS Code query this before
@@ -475,11 +475,11 @@ pub fn rename(
             for (id, resolution) in &checked.facts.resolutions {
                 if same_target(&target, resolution) {
                     if let Some(span) = analysis
-                        .index
+                        .index()
                         .paths
                         .get(id)
                         .copied()
-                        .or_else(|| analysis.index.exprs.get(id).copied())
+                        .or_else(|| analysis.index().exprs.get(id).copied())
                     {
                         push(analysis, span, &mut edits);
                     }
@@ -493,17 +493,17 @@ pub fn rename(
             for (id, resolution) in &checked.facts.resolutions {
                 if same_target(&target, resolution) {
                     if let Some(span) = analysis
-                        .index
+                        .index()
                         .paths
                         .get(id)
                         .copied()
-                        .or_else(|| analysis.index.exprs.get(id).copied())
+                        .or_else(|| analysis.index().exprs.get(id).copied())
                     {
                         push(analysis, span, &mut edits);
                     }
                 }
             }
-            if let Some(span) = analysis.index.item_name_spans.get(item).copied() {
+            if let Some(span) = analysis.index().item_name_spans.get(item).copied() {
                 push(analysis, span, &mut edits);
             }
         }
@@ -513,7 +513,7 @@ pub fn rename(
             }
             for (id, resolution) in &checked.facts.resolutions {
                 if same_target(&target, resolution) {
-                    if let Some(span) = analysis.index.paths.get(id).copied() {
+                    if let Some(span) = analysis.index().paths.get(id).copied() {
                         push(analysis, span, &mut edits);
                     }
                 }
@@ -550,9 +550,9 @@ pub fn completion(analysis: &Analysis) -> Value {
     }
     if let Some(checked) = facts(analysis) {
         for (item, path) in &checked.facts.item_paths {
-            if let Some(name) = analysis.index.item_names.get(item) {
+            if let Some(name) = analysis.index().item_names.get(item) {
                 let kind = analysis
-                    .index
+                    .index()
                     .item_kinds
                     .get(item)
                     .copied()
@@ -626,7 +626,7 @@ pub fn workspace_symbols(analysis: &Analysis, query: &str) -> Value {
     entries.sort_by(|a, b| a.0.cmp(b.0));
     for (path, item) in entries {
         let name = analysis
-            .index
+            .index()
             .item_names
             .get(item)
             .cloned()
@@ -638,14 +638,14 @@ pub fn workspace_symbols(analysis: &Analysis, query: &str) -> Value {
             continue;
         }
         let kind = analysis
-            .index
+            .index()
             .item_kinds
             .get(item)
             .copied()
             .map(completion_kind)
             .unwrap_or(3);
         let mut value = json!({ "name": path, "kind": kind });
-        if let Some(span) = analysis.index.declaration_span(*item) {
+        if let Some(span) = analysis.index().declaration_span(*item) {
             if let Some(location) = location(analysis, span) {
                 value["location"] = location;
             }

@@ -1818,7 +1818,7 @@ fn ownership_after(src: &str, edit: impl FnOnce(&mut ravum_lang_syntax::ast::Blo
     let ItemKind::Fn(f) = &mut checked.program.root.items[0].kind else {
         panic!("expected a function");
     };
-    edit(&mut f.body);
+    edit(std::sync::Arc::make_mut(&mut f.body));
     let mut diags = DiagnosticBag::new();
     let _ = check_ownership(&checked, &mut diags);
 }

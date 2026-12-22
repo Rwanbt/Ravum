@@ -160,6 +160,9 @@ pub struct Version {
     /// C-friendly adapters for nullary wide returns (0 when not needed).
     host_table: Box<[usize]>,
     entry_slot: u32,
+    /// Engine-assigned id of the state schema this version's code expects
+    /// (0: no state). The runner compares it before running the version.
+    schema: u64,
     /// Buffers this version runs on when it becomes current, if they differ
     /// from the runner's (a migrated state, or after adoption the state the
     /// version left behind — so a rollback finds its own schema again).
@@ -181,13 +184,23 @@ pub struct Mailbox {
     pub snapshot_seq: AtomicU64,
     snapshot_len: AtomicU64,
     snapshot: Box<[AtomicU64]>,
+    /// Schema id of the state in `snapshot`: the one the runner really ran.
+    snapshot_schema: AtomicU64,
     pending: AtomicPtr<Version>,
     retired: AtomicPtr<Version>,
     /// Generation the runner executes, and the one it keeps for rollback.
     pub active_generation: AtomicU64,
     pub previous_generation: AtomicU64,
+    /// Oldest generation the runner may still execute. One word, stored
+    /// after the runner let go of anything older, and never decreasing: a
+    /// late read keeps too much code, never too little. The two fields
+    /// above cannot serve: a rollback exchanges them between two loads.
+    oldest_held: AtomicU64,
     /// Last generation abandoned because it trapped (0 = none).
     pub rolled_back_generation: AtomicU64,
+    /// Last generation the runner did not adopt because its code expects
+    /// another state schema than the one running (0 = none).
+    pub schema_refused_generation: AtomicU64,
     /// Last trap code seen on the real-time side (0 = none).
     pub last_trap: AtomicU64,
 }
@@ -206,6 +219,15 @@ pub struct PollEvent {
     pub snapshot: bool,
     /// A new version became current.
     pub adopted: bool,
+}
+
+/// What the editor remembers of a generation the runner may hold.
+#[derive(Debug, Clone, Default)]
+struct GenerationInfo {
+    /// HR-1.1 digest of its `struct State` (DSP and HostCall entries).
+    digest: Option<String>,
+    /// IR v1.20: host operation table of its module (UI-D30).
+    host_ops: Option<ravum_lang_ir::ir::HostTable>,
 }
 
 /// What an accepted update did.
@@ -240,14 +262,18 @@ pub struct HotEngine {
     mailbox: Arc<Mailbox>,
     entry: String,
     kind: EntryKind,
-    /// HR-1.1 digest of `struct State` (DSP and HostCall entries).
-    state_digest: Option<String>,
+    /// Schema ids by HR-1.1 digest of `struct State`; never reused.
+    schemas: BTreeMap<String, u64>,
+    /// Every generation the runner holds or may still adopt.
+    info: BTreeMap<u64, GenerationInfo>,
+    /// Generation last put in `mailbox.pending`.
+    published: u64,
     /// A built version waiting for the runner's state snapshot (HR-1.7):
     /// (version, its module, the snapshot sequence number to wait past).
     migrating: Option<(Box<Version>, Module, u64)>,
-    /// IR v1.20: host operation table of the last built module (UI-D30);
-    /// the editor gives a host with exactly this table.
-    host_ops: Option<ravum_lang_ir::ir::HostTable>,
+    /// A withdrawn migration whose snapshot the runner was already copying:
+    /// no other snapshot may be requested before the sequence passes this.
+    draining: Option<u64>,
 }
 
 /// Fuel of one real-time **attempt** (V2-G10): each loop back-edge and each
@@ -299,6 +325,15 @@ fn signature(f: &Function) -> (Vec<Ty>, Ty) {
 impl HotEngine {
     /// Compile `ir` (generation 1) and return the engine and its runner.
     pub fn start(ir: &Module, entry: &str) -> Result<(HotEngine, RtRunner), Refusal> {
+        Self::start_if(ir, entry, || true)
+    }
+
+    /// Check freshness on the editor thread after codegen, before committing generation one.
+    pub fn start_if(
+        ir: &Module,
+        entry: &str,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<(HotEngine, RtRunner), Refusal> {
         let id = ir
             .func_id(entry)
             .ok_or_else(|| Refusal::EntryMissing(entry.into()))?;
@@ -310,7 +345,6 @@ impl HotEngine {
             ))
         })?;
         let mut engine = HotEngine {
-            host_ops: None,
             modules: BTreeMap::new(),
             slots: BTreeMap::new(),
             slot_sig: Vec::new(),
@@ -333,16 +367,18 @@ impl HotEngine {
             migrating: None,
             entry: entry.to_string(),
             kind,
-            state_digest: None,
+            schemas: BTreeMap::new(),
+            info: BTreeMap::new(),
+            published: 0,
+            draining: None,
         };
         let words = if kind.has_host_state() {
             let st = require_state(ir, entry)?;
-            engine.state_digest = Some(st.digest.clone());
             (st.size as usize).div_ceil(8).max(1)
         } else {
             1
         };
-        let version = engine.build(ir)?.0;
+        let version = engine.build(ir, fresh)?.0;
         // Allocated here, on the editor side, never on the real-time thread.
         let mut state = vec![0u64; words].into_boxed_slice();
         let backup = vec![0u64; words].into_boxed_slice();
@@ -441,7 +477,8 @@ impl HotEngine {
     /// Interned trap messages (index = code - 3).
     /// IR v1.20: the host table the current code expects, if any.
     pub fn host_ops(&self) -> Option<&ravum_lang_ir::ir::HostTable> {
-        self.host_ops.as_ref()
+        let active = self.mailbox.active_generation.load(SeqCst);
+        self.info.get(&active)?.host_ops.as_ref()
     }
 
     pub fn messages(&self) -> &[String] {
@@ -460,8 +497,58 @@ impl HotEngine {
         }
     }
 
+    /// Digest of the state schema the next module has to match: the one of
+    /// the version still in the mailbox, else of the version the runner
+    /// executes (after a rollback, the one it came back to). The runner may
+    /// move in between: it checks the schema again before running anything.
+    fn target_digest(&self) -> Option<String> {
+        let g = if self.mailbox.pending.load(SeqCst).is_null() {
+            self.mailbox.active_generation.load(SeqCst)
+        } else {
+            self.published
+        };
+        self.info.get(&g)?.digest.clone()
+    }
+
+    fn schema_id(&mut self, digest: &str) -> u64 {
+        let next = self.schemas.len() as u64 + 1;
+        *self.schemas.entry(digest.to_string()).or_insert(next)
+    }
+
+    /// The host observed a newer revision of the sources: take back what the
+    /// runner has not adopted (H2). Returns whether something was taken back.
+    ///
+    /// The exchange on the mailbox decides: if this call comes first, the
+    /// runner never sees the candidate; if the runner took it first, it is
+    /// the active version and the newer revision is the next update. Nothing
+    /// is added to the real-time side.
+    pub fn withdraw(&mut self) -> bool {
+        let migration = self.migrating.take();
+        if let Some((_, _, seq)) = &migration {
+            // Not taken by the runner yet: no copy will happen. Otherwise the
+            // copy may be under way, and must end before another one starts.
+            if !self.mailbox.snapshot_request.swap(false, SeqCst) {
+                self.draining = Some(*seq);
+            }
+        }
+        // The machine code of a withdrawn version stays (its `live` entry
+        // does): later versions may reuse it, as after a refused migration.
+        let pending = raw::take(&self.mailbox.pending);
+        migration.is_some() || pending.is_some()
+    }
+
     /// Compile what changed in `ir` and publish it for the next safepoint.
     pub fn update(&mut self, ir: &Module) -> Result<UpdateReport, Refusal> {
+        self.update_if(ir, || true)
+    }
+
+    /// Like update, but discard stale code before changing tables or requesting migration.
+    /// The predicate runs on the editor thread, never on the runner.
+    pub fn update_if(
+        &mut self,
+        ir: &Module,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<UpdateReport, Refusal> {
         let id = ir
             .func_id(&self.entry)
             .ok_or_else(|| Refusal::EntryMissing(self.entry.clone()))?;
@@ -470,9 +557,9 @@ impl HotEngine {
         }
         if self.kind.has_host_state() {
             let new = require_state(ir, &self.entry)?.digest.clone();
-            let old = self.state_digest.clone().unwrap_or_default();
+            let old = self.target_digest().unwrap_or_default();
             if new != old {
-                return self.begin_migration(ir, old, new);
+                return self.begin_migration(ir, old, new, fresh);
             }
         }
         if self.migrating.is_some() {
@@ -480,7 +567,7 @@ impl HotEngine {
                 "a state migration is in progress; retry after it is published".into(),
             ));
         }
-        let (mut version, report) = self.build(ir)?;
+        let (mut version, report) = self.build(ir, fresh)?;
         if let Some(old) = raw::take(&self.mailbox.pending) {
             // A published migration the runner has not adopted yet: its state
             // buffers belong to the next same-schema version too.
@@ -489,13 +576,18 @@ impl HotEngine {
             }
             self.live.remove(&old.generation);
         }
+        self.published = version.generation;
         self.mailbox.pending.store(Box::into_raw(version), SeqCst);
         self.collect();
         Ok(report)
     }
 
     /// Compile the changed functions and build the next table (not published).
-    fn build(&mut self, ir: &Module) -> Result<(Box<Version>, UpdateReport), Refusal> {
+    fn build(
+        &mut self,
+        ir: &Module,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<(Box<Version>, UpdateReport), Refusal> {
         let started = Instant::now();
         ir.validate().map_err(Refusal::Invalid)?;
         // UI-D30: host operations only in an on-demand entry run by the
@@ -600,7 +692,8 @@ impl HotEngine {
         table.resize(slots.len(), 0);
         host_table.resize(slots.len(), 0);
         owner.resize(slots.len(), 0);
-        if !which.is_empty() {
+        let message_count = self.messages.len();
+        let compiled = if !which.is_empty() {
             let mut module = new_jit_module()?;
             let (ids, wide_host) = compile_funcs(
                 &mut module,
@@ -618,6 +711,20 @@ impl HotEngine {
             for (i, fid) in wide_host {
                 host_table[slot_of[i] as usize] = module.get_finalized_function(fid) as usize;
             }
+            Some(module)
+        } else {
+            None
+        };
+        if !fresh() {
+            if let Some(module) = compiled {
+                raw::free_module(module);
+            }
+            for message in self.messages.drain(message_count..) {
+                self.msg_ids.remove(&message);
+            }
+            return Err(Refusal::Invalid("source changed during compilation".into()));
+        }
+        if let Some(module) = compiled {
             self.modules.insert(generation, module);
         }
         // Commit.
@@ -639,6 +746,12 @@ impl HotEngine {
         let used: BTreeSet<u64> = owner.iter().copied().filter(|g| *g != 0).collect();
         self.live.insert(generation, used);
         let entry_slot = self.slots[&self.entry];
+        let digest = if self.kind.has_host_state() {
+            Some(require_state(ir, &self.entry)?.digest.clone())
+        } else {
+            None
+        };
+        let schema = digest.as_deref().map_or(0, |d| self.schema_id(d));
         let recompiled = which
             .iter()
             .map(|i| ir.functions[*i].name.clone())
@@ -655,9 +768,16 @@ impl HotEngine {
             table: table.into_boxed_slice(),
             host_table: host_table.into_boxed_slice(),
             entry_slot,
+            schema,
             bufs: None,
         });
-        self.host_ops = ir.host.clone();
+        self.info.insert(
+            generation,
+            GenerationInfo {
+                digest,
+                host_ops: ir.host.clone(),
+            },
+        );
         Ok((version, report))
     }
 
@@ -669,6 +789,7 @@ impl HotEngine {
         ir: &Module,
         old: String,
         new: String,
+        fresh: impl FnOnce() -> bool,
     ) -> Result<UpdateReport, Refusal> {
         let from = ir.migrate_from.as_ref().map(|m| m.digest.clone());
         if from.as_deref() != Some(old.as_str()) || ir.func_id("migrate").is_none() {
@@ -678,6 +799,14 @@ impl HotEngine {
             return Err(Refusal::Invalid(
                 "a state migration is already in progress".into(),
             ));
+        }
+        if let Some(seq) = self.draining {
+            if self.mailbox.snapshot_seq.load(SeqCst) <= seq {
+                return Err(Refusal::Invalid(
+                    "the snapshot of a withdrawn migration is still being copied; retry".into(),
+                ));
+            }
+            self.draining = None;
         }
         let st = require_state(ir, &self.entry)?;
         let migrate = ir.func_id("migrate").expect("checked above");
@@ -704,7 +833,7 @@ impl HotEngine {
                 "state larger than {MAX_SNAPSHOT_WORDS} words cannot be migrated"
             )));
         }
-        let (version, mut report) = self.build(ir)?;
+        let (version, mut report) = self.build(ir, fresh)?;
         let seq = self.mailbox.snapshot_seq.load(SeqCst);
         self.mailbox.snapshot_request.store(true, SeqCst);
         self.migrating = Some((version, ir.clone(), seq));
@@ -719,13 +848,22 @@ impl HotEngine {
 
     /// Run `migrate` on the snapshot (editor side) and publish the version
     /// with its new state. A trap in `migrate` refuses the module (HR-1.7).
-    fn finish_migration(&mut self) -> Result<(), Refusal> {
+    fn finish_migration(&mut self, fresh: impl FnOnce() -> bool) -> Result<(), Refusal> {
         let ready = matches!(&self.migrating, Some((_, _, seq))
             if self.mailbox.snapshot_seq.load(SeqCst) > *seq);
         if !ready {
             return Ok(());
         }
         let (mut version, ir, _) = self.migrating.take().expect("checked above");
+        // The runner may have adopted or rolled back a version since the
+        // request: `migrate` only reads the schema it was compiled for.
+        let from = ir.migrate_from.as_ref().map(|m| m.digest.as_str());
+        let expected = from.and_then(|d| self.schemas.get(d)).copied();
+        if expected != Some(self.mailbox.snapshot_schema.load(SeqCst)) {
+            return Err(Refusal::Invalid(
+                "the running state changed schema before the migration; retry".into(),
+            ));
+        }
         let n = self.mailbox.snapshot_len.load(SeqCst) as usize;
         let mut old: Box<[u64]> = (0..n)
             .map(|i| self.mailbox.snapshot[i].load(SeqCst))
@@ -788,7 +926,10 @@ impl HotEngine {
             backup: vec![0u64; words].into_boxed_slice(),
             state,
         });
-        self.state_digest = Some(st.digest.clone());
+        if !fresh() {
+            return Err(Refusal::Invalid("source changed during migration".into()));
+        }
+        self.published = version.generation;
         let stale = self.mailbox.pending.swap(Box::into_raw(version), SeqCst);
         if let Some(g) = raw::reclaim(stale) {
             self.live.remove(&g);
@@ -800,8 +941,17 @@ impl HotEngine {
     /// uses any more; finish a migration whose snapshot has arrived. Editor
     /// side only. A migration refused here (trap in `migrate`) is returned.
     pub fn collect_migration(&mut self) -> Result<(), Refusal> {
-        let r = self.finish_migration();
-        self.collect();
+        self.collect_migration_if(|| true)
+    }
+
+    /// Check freshness on the editor thread after migration, before
+    /// publishing the new state. Refusal leaves the active state untouched.
+    pub fn collect_migration_if(&mut self, fresh: impl FnOnce() -> bool) -> Result<(), Refusal> {
+        let r = self.finish_migration(fresh);
+        // Do not call collect(): it also finishes a migration, without the
+        // caller's freshness guard. The snapshot may arrive between these
+        // two operations.
+        self.collect_retired();
         r
     }
 
@@ -809,19 +959,18 @@ impl HotEngine {
     /// uses any more. Editor side only. Also finishes a pending migration
     /// (see [`HotEngine::collect_migration`] to observe its refusal).
     pub fn collect(&mut self) {
-        let _ = self.finish_migration();
+        let _ = self.finish_migration(|| true);
+        self.collect_retired();
+    }
+
+    fn collect_retired(&mut self) {
         if let Some(g) = raw::reclaim(self.mailbox.retired.swap(std::ptr::null_mut(), SeqCst)) {
             let _ = g;
         }
-        let active = self.mailbox.active_generation.load(SeqCst);
-        let previous = self.mailbox.previous_generation.load(SeqCst);
-        let oldest = if previous == 0 {
-            active
-        } else {
-            active.min(previous)
-        };
+        let oldest = self.mailbox.oldest_held.load(SeqCst);
         // Versions older than what the runner holds can never run again.
         self.live.retain(|g, _| *g >= oldest);
+        self.info.retain(|g, _| *g >= oldest);
         let keep: BTreeSet<u64> = self.live.values().flatten().copied().collect();
         let dead: Vec<u64> = self
             .modules
@@ -873,15 +1022,28 @@ impl RtRunner {
                 self.mailbox.snapshot[i].store(self.state[i], SeqCst);
             }
             self.mailbox.snapshot_len.store(n as u64, SeqCst);
+            self.mailbox
+                .snapshot_schema
+                .store(self.current.schema, SeqCst);
             self.mailbox.snapshot_seq.fetch_add(1, SeqCst);
             ev.snapshot = true;
         }
-        if self.previous.is_some() && !self.mailbox.retired.load(SeqCst).is_null() {
+        if !self.mailbox.retired.load(SeqCst).is_null() {
             return ev; // the editor has not collected yet; retry later
         }
         let Some(mut next) = raw::take(&self.mailbox.pending) else {
             return ev;
         };
+        // Code of another schema than the running state, without buffers of
+        // its own: a rollback happened after the editor chose it. It never
+        // runs. The check above found the `retired` slot empty.
+        if next.bufs.is_none() && next.schema != self.current.schema {
+            self.mailbox
+                .schema_refused_generation
+                .store(next.generation, SeqCst);
+            self.mailbox.retired.store(Box::into_raw(next), SeqCst);
+            return ev;
+        }
         // aarch64: code finalized on the editor thread may sit stale in this
         // core's instruction pipeline; `isb` discards prefetched instructions
         // before the first call into the new version (no allocation, INV-05).
@@ -902,6 +1064,9 @@ impl RtRunner {
         self.mailbox
             .active_generation
             .store(self.current.generation, SeqCst);
+        // `current` is newer than `pg`, unless a rollback left them swapped.
+        let held = self.current.generation.min(pg);
+        self.mailbox.oldest_held.store(held, SeqCst);
         ev
     }
 
@@ -1087,6 +1252,14 @@ impl RtRunner {
         self.ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
         let r = self.run_nullary_inner(messages);
         self.ctx.out = 0;
+        // IR v1.23: a host fault (a released or confused handle, a wait that
+        // could never end) carries the host's message, as on `Compiled`.
+        let r = match (r, sink.host_fault.take()) {
+            (ravum_lang_ir::interp::RunOutcome::Fault(_), Some(m)) => {
+                ravum_lang_ir::interp::RunOutcome::Fault(m)
+            }
+            (r, _) => r,
+        };
         let r = crate::finish_ui(r, &sink.out);
         (crate::with_note(r, &sink.out), sink.out)
     }
