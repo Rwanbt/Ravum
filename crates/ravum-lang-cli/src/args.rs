@@ -768,15 +768,27 @@ pub fn help_for(topic: &str) -> String {
                   `--target wasm32-wasip1` runs the `.wasm` artifact through Node.js WASI\n\
                   (Node.js 22+; `RAVUM_NODE` overrides the executable). --json writes one\n\
                   JSON object on stdout and forwards the program's stdout to stderr.\n",
-        "watch" => "USAGE: ravum-lang watch [PATH] [--run] [--release]   (alias: dev)\n\n\
+        "watch" => "USAGE: ravum-lang watch [PATH] [--run|--reload] [--release]   (alias: dev)\n\
+                    \x20      ravum-lang watch [PATH] --backend jit [--entry NAME]\n\n\
+                    Default mode (rustc backend):\n\
                     Polls `.rv`, `ravum.toml` and `ravum.lock` (250 ms, no external dependency),\n\
                     ignoring `.ravum/`, `target/` and `*.ravum-tmp`. Rebuild + restart with\n\
                     continuity of service: the previous version keeps running until a new build\n\
                     is ready and valid, then it is stopped and replaced. This is NOT hot code\n\
                     replacement and no state is preserved. A failed build is reported, the old\n\
                     version keeps running and polling continues. Ctrl+C stops cleanly and reaps\n\
-                    the child. Internal test hook: `--max-rebuilds N` stops after N rebuild\n\
-                    events (`N = 0`: after the initial build).\n",
+                    the child. --run also starts the program after each build. Internal test\n\
+                    hook: `--max-rebuilds N` stops after N rebuild events (`N = 0`: after the\n\
+                    initial build).\n\n\
+                    --reload (not with --run): for a program with a reload contract\n\
+                    (`State`, `init`, `step`, optional `migrate`), swaps the new code into the\n\
+                    running process and keeps its state; an incompatible state schema is\n\
+                    refused and the running module is kept.\n\n\
+                    --backend jit (not with --run/--reload/--release): development backend\n\
+                    in the watching process, recompiles only the changed functions and runs\n\
+                    the entry after each accepted version. --entry NAME picks a function\n\
+                    without parameters (default `main`; `process_sample` for a DSP block).\n\
+                    What the backend does not cover is refused by name.\n",
         "test" => "USAGE: ravum-lang test [PATH] [--filter TEXT] [--json]\n\n\
                    Builds the generated test runner and executes it (`test <name> ... ok/FAILED`),\n\
                    then validates the reported counts and verdicts against the tests declared by\n\
@@ -835,6 +847,14 @@ mod tests {
     #[test]
     fn no_arguments_prints_help() {
         assert_eq!(parse(&[]).unwrap(), Invocation::Help(None));
+    }
+
+    #[test]
+    fn help_watch_lists_every_mode() {
+        let text = help_for("watch");
+        for mode in ["--run", "--reload", "--backend jit", "--entry NAME"] {
+            assert!(text.contains(mode), "{mode}: {text}");
+        }
     }
 
     #[test]

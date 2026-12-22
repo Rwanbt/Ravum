@@ -374,6 +374,16 @@ pub struct LoadedPackage {
     pub file_ids: BTreeMap<PathBuf, FileId>,
 }
 
+/// How many dependencies `<dir>/ravum.toml` declares, without loading the
+/// package; `None` when it cannot be read or is invalid (a load says why).
+pub fn declared_dependencies(dir: &Path) -> Option<usize> {
+    let text = fs::read_to_string(dir.join("ravum.toml")).ok()?;
+    let (manifest, diags) = parse_manifest(&text, 0);
+    manifest
+        .filter(|_| !diags.has_errors())
+        .map(|m| m.dependencies.len())
+}
+
 // ---------------------------------------------------------------------------
 // Entry points
 // ---------------------------------------------------------------------------

@@ -244,7 +244,7 @@ fn main() {
 
 ```rv
 // NÉGATIF — E-RES-UNKNOWN (non fournie)
-fn f(x: f64) -> f64 { return math::sin(x); }
+fn f(x: f64) -> f64 { return math::atan(x); }
 // NÉGATIF — E-RES-UNKNOWN (pas de constante PI)
 fn g() -> f64 { return math::PI; }
 ```
@@ -814,6 +814,8 @@ pub fn response_body(response: &HttpResponse) -> String effects(alloc)
 
 ```rv
 // POSITIF — répondre à une requête
+use std::http;
+
 fn handle(stream: &mut TcpStream) -> Result<(), Error> effects(net, alloc) {
     let request: HttpRequest = http::read_request(stream)?;
     let mut text: String = http::method(&request);
