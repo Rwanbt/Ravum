@@ -201,6 +201,7 @@ pub(crate) struct World<'a> {
 mod copy;
 mod header;
 mod paths;
+mod recursive;
 mod uses;
 mod world;
 
@@ -208,6 +209,7 @@ pub(crate) use copy::*;
 pub(crate) use header::*;
 pub use paths::resolve;
 pub(crate) use paths::*;
+pub(crate) use recursive::*;
 pub(crate) use uses::*;
 pub(crate) use world::*;
 pub(crate) use world::{PathError, PayloadCtor, ValuePath, OPTION_NONE};

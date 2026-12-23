@@ -1,0 +1,5 @@
+struct N<T> {
+    kids: Vec<N<Vec<T>>>,
+}
+
+fn main() {}

@@ -1,0 +1,30 @@
+use std::io;
+
+struct Pair<T, U> {
+    kids: Vec<Pair<U, T>>,
+    left: T,
+    right: U,
+}
+
+struct Closed<T> {
+    kids: Vec<Closed<Vec<i64>>>,
+    value: T,
+}
+
+struct Linked<T> {
+    next: Option<Handle<Linked<Vec<T>>>>,
+    value: T,
+}
+
+fn main() {
+    let inner: Pair<bool, i64> = Pair { kids: Vec::new(), left: true, right: 1 };
+    let mut kids: Vec<Pair<bool, i64>> = Vec::new();
+    kids.push(inner);
+    let outer: Pair<i64, bool> = Pair { kids: kids, left: 2, right: false };
+    io::println(&outer.left.to_string());
+    let c: Closed<i64> = Closed { kids: Vec::new(), value: 3 };
+    let l: Linked<i64> = Linked { next: None, value: 1 };
+    if c.kids.len() == 0 {
+        io::println(&l.value.to_string());
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "types/recursive-expanding-enum",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-RECURSIVE"
+  ],
+  "notes": "TYP-10.9 (DEC-1223-5): the expansion goes through an enum variant and a second parameter."
+}

@@ -169,9 +169,9 @@ fn main() {
 }
 
 /// A type that nests a new instance of itself at every level has no finite
-/// set of clone functions: the IR refuses it by name.
+/// set of clone functions: `check` refuses it before lowering (TYP-10.9).
 #[test]
-fn an_expanding_recursive_type_is_refused_by_the_ir() {
+fn an_expanding_recursive_type_is_refused_by_check() {
     let dir = source(
         "expanding",
         r#"struct N<T> { v: T, kids: Vec<N<Vec<T>>> }
@@ -181,7 +181,17 @@ fn main() {
 }
 "#,
     );
-    let error = lower(&dir).unwrap_err();
-    assert!(error.contains("without end"), "{error}");
+    let package = load_package(&dir);
+    let program = package.program.as_ref().expect("loads");
+    let options = CheckOptions {
+        profile: Profile::Core,
+        edition: LANGUAGE_EDITION.to_string(),
+    };
+    let result = check(program, &package.sources, &options);
+    assert!(
+        result.diags.iter().any(|d| d.code == "E-TYP-RECURSIVE"),
+        "{:?}",
+        result.diags
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

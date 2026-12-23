@@ -26,6 +26,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   `ravum-rvlog-2`; `ravum-rvlog-1` journals are refused (exit 2), record them
   again. `*_async` network operations are refused under `--record`/`--replay`
   while several threads run. DET-4, DET-13 and DET-15 amended.
+- DEC-1223-5: `check` refuses infinitely expanding recursive types
+  (`struct N<T> { kids: Vec<N<Vec<T>>> }`, also mutual and through enums) with
+  `E-TYP-RECURSIVE`; `rustc` rejected them before (E0320).
 - DEC-1223-4: `check` refuses a `Future`, directly or nested, as a
   `thread::spawn` parameter or result and as a channel element
   (`E-CONC-NOT-TRANSFERABLE`). `rustc` rejected the `spawn` forms (`Send`); a

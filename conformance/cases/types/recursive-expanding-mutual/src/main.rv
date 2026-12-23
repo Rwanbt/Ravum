@@ -1,0 +1,9 @@
+struct A<T> {
+    b: Vec<B<T>>,
+}
+
+struct B<T> {
+    a: Option<Vec<A<Vec<T>>>>,
+}
+
+fn main() {}

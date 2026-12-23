@@ -133,7 +133,7 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-TYP-BREAK-OUTSIDE` | types | `break`/`continue` hors boucle |
 | `E-TYP-RANGE` | types | bornes de plage de types différents ou non entières, plage ouverte ou `..=` dans un `for` |
 | `E-TYP-ARRAY-REPEAT` | types | `[e; n]` invalide (n non littéral/0, `e` non `Copy`), longueur de tableau invalide |
-| `E-TYP-RECURSIVE` | types | type infini sans indirection (`struct Node { next: Option<Node> }`) |
+| `E-TYP-RECURSIVE` | types | type infini sans indirection (`struct Node { next: Option<Node> }`), ou récursion à expansion infinie (`struct N<T> { kids: Vec<N<Vec<T>>> }`, [`types.md`](types.md) TYP-10.9) |
 | `E-TYP-CONST` | types | `const` non constant ou évaluation de constante en erreur (débordement, /0) |
 
 ### 3.5 Propriété et emprunts
