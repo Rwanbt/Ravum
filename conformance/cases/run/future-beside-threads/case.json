@@ -1,0 +1,6 @@
+{
+  "id": "run/future-beside-threads",
+  "mode": "run-pass",
+  "stdout_contains": "3\n",
+  "notes": "STD-18.1 (DEC-1223-4): a Future awaited on its own thread stays legal next to thread::spawn and a channel of plain values."
+}

@@ -75,6 +75,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             scopes: Vec::new(),
             loop_depth: 0,
             broke: false,
+            channels: Vec::new(),
             value_position: 0,
             unsafe_depth: 0,
             in_const: false,
@@ -184,6 +185,8 @@ struct TypeChecker<'p, 'w, 'f> {
     loop_depth: usize,
     /// A `break` targets the innermost loop being checked.
     broke: bool,
+    /// Every `thread::channel()` call with its type, checked after inference.
+    channels: Vec<(Span, Type)>,
     /// > 0 while checking a nested value position (argument, field, assignment
     /// > right-hand side, match arm/scrutinee, array repeat). EXPR-5.11/6.7/G-6.19
     /// > forbid `while`/`loop`/`for` as value expressions; only a direct statement

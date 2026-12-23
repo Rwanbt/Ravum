@@ -164,7 +164,7 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-CONC-SPAWN-TARGET` | types | le premier argument de `thread::spawn` ne nomme pas une fonction libre non générique à un paramètre ([`stdlib.md`](stdlib.md) STD-18.2) |
 | `E-CONC-AWAIT-OUTSIDE` | types | `.await` hors d'une `async fn` ([`concurrency.md`](concurrency.md) CONC-6.1) |
 | `E-CONC-REF-ACROSS-AWAIT` | types | référence liée dans une `async fn` : paramètre, `let`, motif ou résultat (CONC-6.3) |
-| `E-CONC-NOT-TRANSFERABLE` | types | type contenant une référence passé entre threads : paramètre ou résultat d'un `spawn`, élément d'un canal ([`stdlib.md`](stdlib.md) STD-18.1) |
+| `E-CONC-NOT-TRANSFERABLE` | types | type contenant une référence passé entre threads : paramètre ou résultat d'un `spawn`, élément d'un canal ; ou type contenant une `Future` à ces mêmes places (DEC-1223-4) ([`stdlib.md`](stdlib.md) STD-18.1) |
 
 ### 3.6.2 Rechargement à chaud
 

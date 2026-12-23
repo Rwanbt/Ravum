@@ -26,6 +26,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   `ravum-rvlog-2`; `ravum-rvlog-1` journals are refused (exit 2), record them
   again. `*_async` network operations are refused under `--record`/`--replay`
   while several threads run. DET-4, DET-13 and DET-15 amended.
+- DEC-1223-4: `check` refuses a `Future`, directly or nested, as a
+  `thread::spawn` parameter or result and as a channel element
+  (`E-CONC-NOT-TRANSFERABLE`). `rustc` rejected the `spawn` forms (`Send`); a
+  channel of futures used on one thread used to build and is now refused.
 - `watch --backend jit` reports `no version active` on a first rejected load
   and reserves `previous version kept` for an existing session.
 - Generic calls share inferred types across arguments and the result. An

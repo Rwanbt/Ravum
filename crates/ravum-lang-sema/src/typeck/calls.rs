@@ -464,6 +464,16 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     ),
                 );
             }
+            if self.holds_future(ty) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    target.span,
+                    format!(
+                        "the {what} type `{ty}` of `{}` holds a `Future`, which never crosses threads (STD-18.1)",
+                        sig.name
+                    ),
+                );
+            }
             let holds_ui_node = self.holds_ui_node(ty, &mut Vec::new());
             if holds_ui_node {
                 self.error(
@@ -554,6 +564,10 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 span,
                 format!("`{ret}` holds an `Arena`, which never crosses threads (STD-21.13)"),
             );
+        }
+        // The element is usually inferred from a later `send`.
+        if sig.path == "std::sync::channel" {
+            self.channels.push((span, ret.clone()));
         }
         let holds_ui_node = self.holds_ui_node(&ret, &mut Vec::new());
         if sig.path == "std::sync::channel" && holds_ui_node {
@@ -996,6 +1010,30 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             Type::Result(a, b) => self.holds_ui_node(a, seen) || self.holds_ui_node(b, seen),
             Type::Tuple(items) => items.iter().any(|t| self.holds_ui_node(t, seen)),
             _ => false,
+        }
+    }
+
+    pub(super) fn holds_future(&self, ty: &Type) -> bool {
+        crate::own::mentions_def(
+            ty,
+            self.facts,
+            &[builtins::PRELUDE_FUTURE_DEF],
+            &mut Vec::new(),
+        )
+    }
+
+    /// STD-18.1 (DEC-1223-4): a channel never carries a `Future`. Runs once
+    /// inference is over, when each element type is known.
+    pub(super) fn check_channel_elements(&mut self) {
+        for (span, ty) in std::mem::take(&mut self.channels) {
+            let ty = self.resolve_vars(&ty);
+            if self.holds_future(&ty) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    span,
+                    format!("`{ty}` holds a `Future`, which never crosses threads (STD-18.1)"),
+                );
+            }
         }
     }
 

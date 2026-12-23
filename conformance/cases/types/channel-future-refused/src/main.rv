@@ -1,0 +1,12 @@
+use std::sync;
+
+async fn one() -> i64 {
+    1
+}
+
+fn main() {
+    let c = sync::channel();
+    let s = sync::sender(&c);
+    let sent = sync::send(&s, (one(), 1));
+    drop(sent);
+}
