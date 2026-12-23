@@ -352,3 +352,25 @@ signature), `T12` (Go/No-Go), `D-2026-11-14-6` (clôture T6/T9) et
   d'implémentation.
 - **Ce qu'un agent ne peut pas faire** : trancher. Aucun changement n'a été fait.
 
+## En attente au 2026-12-23 — relevé après les PR #338 à #346
+
+Aucune de ces questions n'est tranchée ici. Constats faits sur `dev` ;
+les recommandations n'ont pas de valeur de décision.
+
+| ID | Question | Recommandation | Sans décision |
+|---|---|---|---|
+| P-1 | `run --profile det --record` bloque quand un appel réseau attend un autre fil ([analyse](docs/reports/DET-RECORD-NET-HANG-2026-12-22.md)) | Les appels réseau deviennent des points de commutation, avec un nouveau format de journal (DET-4/13/15) | Le blocage reste |
+| P-2 | EXPR-6.2 dit qu'une `loop` sans `break` diverge ; EXPR-5.11 et 6.7 lui donnent le type `()` | Lui donner le type `!` | Une boucle qui ne sort que par `return` reste refusée |
+| P-3 | TYP-6.3 permet de nommer `&'static str` ; TYP-6.2 et G-5.6 interdisent `'static` | Aligner TYP-6.3 sur le checker (non nommable) ou admettre cette seule forme | Contradiction dans la spec |
+| P-4 | `thread::spawn` avec une `Future` passe `check` puis échoue au build (`Future` n'est pas `Send`). STD-18.1 ne l'exclut pas. Le refus `E-CONC-NOT-TRANSFERABLE` est prêt (branche `fix/opaque-handles-in-aggregates`, `4e6be8e`) mais non intégré | Ajouter l'exception à STD-18.1 et intégrer le refus | L'écart `check`/`build` reste |
+| P-5 | `struct N<T> { kids: Vec<N<Vec<T>>> }` passe `check` puis échoue au build (`E0320`) | Refuser avec `E-TYP-RECURSIVE` et l'écrire dans la spec | L'écart `check`/`build` reste |
+| P-6 | CONC-1.2 dit encore que `async`/`await` attend la phase 2 ; DET-8 décrit l'IR sans threads ; `unsupported.md` annonce `E-PARSE-UNEXPECTED` pour `println!` (la CLI émet `E-UNSUPPORTED-MACRO`) et le hot reload comme non pris en charge | Mettre la spec à jour | Documentation trompeuse |
+| P-7 | IRS-6 : un programme qui ne rend jamais la main ne reçoit pas de remplacement à chaud | Garder le remplacement entre deux exécutions pour 1.0 | IRS-6 reste partiel |
+| P-8 | FFI au-delà du lot 1 ([RFC-IR-NATIVE-HOST](docs/rfc/RFC-IR-NATIVE-HOST.md), questions 2 à 4) | Voir la RFC | Appels `extern` refusés par l'IR et le JIT |
+
+Restent aussi ouverts : `D2` (ratification), `D4` (audit externe), `D9` (clé
+de signature) et `T12` (Go/No-Go).
+
+Limite connue sans décision attendue : une structure très profonde (200 000
+niveaux) fait déborder la pile du binaire publié (récursion, `clone`,
+destruction) au lieu d'être refusée proprement.
