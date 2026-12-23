@@ -27,7 +27,8 @@ jobs:
       - name: Lint the Linux workspace
         run: cargo clippy --workspace --all-targets --jobs 2 -- -D warnings
 
-  mvp:
+  mvp-checks:
+    name: mvp checks (lint, supply chain, demos)
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:
@@ -63,27 +64,21 @@ jobs:
       - name: Supply chain (cargo-deny)
         run: cargo deny check
 
-      - name: Cache cargo registry and target
+      # Registry only: a cold build of the workspace takes a few minutes, while the
+      # 1-2 GiB `target` caches filled the 10 GiB repository quota and were evicted.
+      - name: Cache cargo registry
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-mvp-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-mvp-
+            ${{ runner.os }}-cargo-registry-
 
       - name: Build workspace
         run: cargo build --workspace
-
-      # Serialized on purpose: the M1 tests build real native libraries and the
-      # reference machine has little memory headroom. Parallelism here would
-      # measure the runner's RAM, not the code. This includes the fixed-seed
-      # random multi-module pruning smoke in ravum-lang-cli's integration tests.
-      - name: Test workspace
-        run: cargo test --workspace -- --test-threads=1
 
       - name: Demo M1 - hot patch in a living process
         run: powershell -ExecutionPolicy Bypass -File scripts/demo-m1.ps1
@@ -147,6 +142,73 @@ jobs:
       - name: Scope notice
         run: |
           echo "Product checks only: no proof, no release, no real-time qualification, no ABI stability claim."
+
+  # The workspace suite, split by package (tools/ci/test_shards.py) so the jobs
+  # run side by side; each package's tests run exactly once.
+  mvp-tests:
+    name: mvp tests (${{ matrix.shard }})
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [codegen, cli, rest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@1.95.0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Show toolchain
+        run: |
+          rustc -vV
+          cargo --version
+          git --version
+
+      # Registry only: a cold build of the workspace takes a few minutes, while the
+      # 1-2 GiB `target` caches filled the 10 GiB repository quota and were evicted.
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Build workspace
+        run: cargo build --workspace
+
+      # Serialized on purpose: the M1 tests build real native libraries and the
+      # reference machine has little memory headroom. Parallelism here would
+      # measure the runner's RAM, not the code. This includes the fixed-seed
+      # random multi-module pruning smoke in ravum-lang-cli's integration tests.
+      - name: Test shard
+        run: python tools/ci/test_shards.py run ${{ matrix.shard }}
+
+  # The required check of the branch protection. `always()`: a skipped required
+  # check would count as success.
+  mvp:
+    needs: [mvp-checks, mvp-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every mvp job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "mvp-checks, mvp-tests: $RESULTS"
+          test "$RESULTS" = "success success"
 
   # P0-H: the automatic retention GC (`crates/ravum-daemon/src/auto_gc.rs`) is an
   # opt-in product path, never a default. Nothing in the product defaults changes

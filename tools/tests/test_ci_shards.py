@@ -1,0 +1,47 @@
+"""The CI test shards must run every workspace package exactly once.
+
+Run with: python -m unittest discover -s tools/tests -v
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "ci"))
+
+import test_shards  # noqa: E402
+
+WORKFLOWS = ("mvp.yml", "mvp-impact.yml")
+
+
+class CiShardTests(unittest.TestCase):
+    def test_shards_partition_the_workspace(self) -> None:
+        sharded = [
+            name for shard in test_shards.SHARDS for name in test_shards.shard_packages(shard)
+        ]
+        self.assertEqual(sorted(sharded), sorted(test_shards.workspace_packages()))
+        self.assertEqual(len(sharded), len(set(sharded)))
+
+    def test_every_shard_is_serialized_and_unfiltered(self) -> None:
+        for shard in test_shards.SHARDS:
+            argv = test_shards.cargo_argv(shard)
+            self.assertEqual(argv[-2:], ["--", "--test-threads=1"])
+            self.assertEqual(set(argv[2:-2:2]), {"-p"})
+
+    def test_each_workflow_runs_every_shard(self) -> None:
+        for name in WORKFLOWS:
+            text = (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            matrices = re.findall(r"^\s*shard: \[(.*)\]\s*$", text, re.MULTILINE)
+            self.assertEqual(len(matrices), 1, name)
+            self.assertEqual(
+                tuple(part.strip() for part in matrices[0].split(",")), test_shards.SHARDS, name
+            )
+            self.assertIn("python tools/ci/test_shards.py run ${{ matrix.shard }}", text, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -162,6 +162,13 @@ Le mapping est déclaré **INCERTAIN** dans les cas non prouvables :
 
 ### 4.2 Politique FULL dans le workflow
 
+Depuis le découpage en jobs parallèles, la suite complète n'est plus un seul step : le job
+`impact-full` exécute `tools/ci/test_shards.py` (paquets `codegen`, `cli`, et `rest` = tous
+les autres membres du workspace), toujours avec `--test-threads=1`, et le check `impact`
+exige le succès du plan et de tous les shards. `mvp.yml` suit le même découpage sous le
+check requis `mvp`. `tools/tests/test_ci_shards.py` vérifie que les shards partitionnent
+le workspace. Les preuves du §5 décrivent l'ancien step unique.
+
 - **FULL conservateur (`full-conservative`) = issue légitime.** Le workflow exécute la
   suite complète `cargo test --workspace -- --test-threads=1` (rien n'est sauté), rapporte
   la décision et ses raisons dans le résumé d'étape, puis **réussit si la suite passe** et
