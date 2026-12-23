@@ -19,9 +19,26 @@ pub struct Clock {
     pub now: u64,
     /// Threads in whose current executor round something waited.
     pub waiting: std::collections::BTreeSet<u64>,
+    /// Per thread, `waiting` of the rounds around each running nested
+    /// `block_on`.
+    outer: std::collections::BTreeMap<u64, Vec<bool>>,
 }
 
 impl Clock {
+    /// A nested `block_on` keeps its own waits: the round around it still
+    /// waited for what it waited for.
+    pub fn enter_executor(&mut self, thread: u64) {
+        let waited = self.waiting.remove(&thread);
+        self.outer.entry(thread).or_default().push(waited);
+    }
+
+    pub fn leave_executor(&mut self, thread: u64) {
+        self.waiting.remove(&thread);
+        if self.outer.get_mut(&thread).and_then(Vec::pop) == Some(true) {
+            self.waiting.insert(thread);
+        }
+    }
+
     pub fn end_round(&mut self, thread: u64, progressed: bool) {
         if self.waiting.remove(&thread) && !progressed {
             self.now = self.now.saturating_add(1);

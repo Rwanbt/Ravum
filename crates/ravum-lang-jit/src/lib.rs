@@ -2912,6 +2912,7 @@ pub(crate) mod exec {
                         .or_default()
                         .push(VecDeque::new());
                     f.deadlines.entry(me).or_default().enter_executor();
+                    f.clock.enter_executor(relay.thread_of(me));
                     f.roles.entry(me).or_insert((None, 0)).1 += 1;
                 }
             }
@@ -2929,6 +2930,7 @@ pub(crate) mod exec {
                         q.pop();
                     }
                     f.deadlines.entry(me).or_default().leave_executor();
+                    f.clock.leave_executor(relay.thread_of(me));
                     if let Some(role) = f.roles.get_mut(&me) {
                         role.1 = role.1.saturating_sub(1);
                     }

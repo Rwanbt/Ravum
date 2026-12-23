@@ -901,6 +901,8 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                 self.queues().push(Default::default());
                 self.open += 1;
                 self.deadlines.enter_executor();
+                let thread = self.thread();
+                self.sh.clock.enter_executor(thread);
             }
             Inst::TaskSpawn { func, args } => {
                 let args = args.iter().map(|a| slots[*a as usize]).collect();
@@ -933,6 +935,8 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     self.task_round(std::mem::take(&mut main_finished))?;
                 }
                 self.deadlines.leave_executor();
+                let thread = self.thread();
+                self.sh.clock.leave_executor(thread);
                 self.queues().pop();
                 self.open = self.open.saturating_sub(1);
             }

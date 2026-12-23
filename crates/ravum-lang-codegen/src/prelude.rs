@@ -1602,6 +1602,9 @@ pub fn rv_task_block_on<T>(main: Future<T>) -> T {
     RV_TASKS.with(|tasks| tasks.borrow_mut().push(std::collections::VecDeque::new()));
     let mut main = main;
     let mut result: Option<T> = None;
+    // A nested `block_on` keeps its own waits: the round around it still
+    // waited for what it waited for.
+    let outer_waiting = RV_IO_WAITING.with(|flag| flag.get());
     loop {
         let mut progressed = false;
         RV_IO_WAITING.with(|flag| flag.set(false));
@@ -1641,6 +1644,7 @@ pub fn rv_task_block_on<T>(main: Future<T>) -> T {
                 RV_TASKS.with(|tasks| {
                     tasks.borrow_mut().pop();
                 });
+                RV_IO_WAITING.with(|flag| flag.set(outer_waiting));
                 return value;
             }
         }
