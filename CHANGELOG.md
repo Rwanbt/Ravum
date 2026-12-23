@@ -14,6 +14,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   deterministic turn. Not fixed: it needs an owner decision
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
+### Added
+- The IR interpreter and the JIT lower methods and associated functions of
+  generic `impl<T>` blocks, as the published build does.
+
 ### Changed
 - Published programs run `main`, tests and `thread::spawn` workers on a
   256 MiB stack on 64-bit hosts (address space reserved, pages committed as

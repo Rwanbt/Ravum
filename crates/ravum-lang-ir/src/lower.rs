@@ -683,9 +683,6 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
                 _ => return unsupported(format!("const `{}` of this type", c.name.name)),
             },
             ItemKind::Impl(imp) => {
-                if !imp.generics.is_empty() {
-                    return unsupported("generic impl");
-                }
                 let owner = match checked.facts.type_nodes.get(&imp.self_ty.id) {
                     Some(Type::Nominal { def, .. }) => Some(*def),
                     _ => None,
@@ -717,9 +714,18 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     // Generic functions are lowered per instance, on demand (`FnTable`).
     let by_id: BTreeMap<NodeId, (&ast::Item, &FnItem)> =
         fns.iter().map(|(i, f)| (i.id, (*i, *f))).collect();
+    // A method of a generic `impl` declares no generics of its own: its
+    // signature carries the `impl`'s, and it is monomorphized like any other.
+    let is_generic = |item: &ast::Item| {
+        checked
+            .facts
+            .fn_sigs
+            .get(&item.id)
+            .is_some_and(|sig| !sig.generics.is_empty())
+    };
     let plain: Vec<(&ast::Item, &FnItem)> = fns
         .into_iter()
-        .filter(|(_, f)| f.generics.is_empty())
+        .filter(|(item, f)| f.generics.is_empty() && !is_generic(item))
         .collect();
     let table = std::cell::RefCell::new(FnTable {
         plain: plain
@@ -729,7 +735,7 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             .collect(),
         generic: by_id
             .iter()
-            .filter(|(_, (_, f))| !f.generics.is_empty())
+            .filter(|(_, (item, f))| !f.generics.is_empty() || is_generic(item))
             .map(|(id, _)| *id)
             .collect(),
         next: plain.len() as FuncId,
@@ -1937,13 +1943,13 @@ impl<'a> FnLower<'a> {
         instance: Instance,
     ) -> R<Self> {
         let Instance { subst, arrays } = instance;
-        if (0..f.generics.len()).any(|i| !subst.contains_key(&i)) {
-            return unsupported("generic function without its type arguments");
-        }
         let sig0 =
             checked.facts.fn_sigs.get(&item.id).ok_or_else(|| {
                 LowerError::MissingFact(format!("signature of `{}`", f.name.name))
             })?;
+        if (0..sig0.generics.len()).any(|i| !subst.contains_key(&i)) {
+            return unsupported("generic function without its type arguments");
+        }
         let mut sig = sig0.clone();
         sig.ret = substitute(&sig.ret, &subst);
         // IR v1.26: an `async fn` is an ordinary function; its future is only
@@ -7149,18 +7155,6 @@ impl<'a> FnLower<'a> {
         for a in args {
             arg_types.push(self.type_of(a)?);
         }
-        let func = match self.func_for_call(e, item, &arg_types) {
-            Ok(f) => f,
-            // A method takes `&self` where the receiver is a place: retry
-            // with the receiver auto-referenced.
-            Err(_) => {
-                arg_types[0] = Type::Ref {
-                    mutable: false,
-                    inner: Box::new(arg_types[0].clone()),
-                };
-                self.func_for_call(e, item, &arg_types)?
-            }
-        };
         let sig = self
             .checked
             .facts
@@ -7169,6 +7163,18 @@ impl<'a> FnLower<'a> {
             .ok_or_else(|| LowerError::MissingFact("method signature".into()))?;
         let by_ref = !matches!(sig.receiver, Some(ast::Receiver::ByValue));
         let rt = self.type_of(recv)?;
+        // The receiver as the signature takes it (auto-reference or copy), so
+        // that the type arguments of a generic `impl` bind.
+        arg_types[0] = match (by_ref, &rt) {
+            (true, Type::Ref { .. }) => rt.clone(),
+            (true, _) => Type::Ref {
+                mutable: false,
+                inner: Box::new(rt.clone()),
+            },
+            (false, Type::Ref { inner, .. }) => (**inner).clone(),
+            (false, _) => rt.clone(),
+        };
+        let func = self.func_for_call(e, item, &arg_types)?;
         self.wb_marks.push(self.writebacks.len());
         let first = if by_ref {
             if matches!(rt, Type::Ref { .. }) {

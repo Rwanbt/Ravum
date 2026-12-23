@@ -115,7 +115,6 @@ fn main() {
     );
 }
 
-/// The IR does not cover a generic `impl`: publication only.
 #[test]
 fn generic_impl_functions_with_an_unnamed_parameter_build() {
     agree(
@@ -134,7 +133,7 @@ fn main() {
 }
 "#,
         "5\n6\n",
-        false,
+        true,
     );
 }
 
