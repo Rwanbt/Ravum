@@ -20,6 +20,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   Loops with `break`, `while` and `for` keep type `()`.
 
 ### Fixed
+- `check` refuses generic recursion with ever larger type arguments
+  (`fn f<T>(x: T) { f(Some(x)) }`, TYP-11.8) with `E-TYP-RECURSIVE`; `rustc`
+  hit its recursion limit when such a function was instantiated. Such a
+  function that nothing called used to build and is now refused too.
 - `break`/`continue` in a `while` condition (it targets the enclosing loop) passed
   `check` and failed `build` (E0590); the generated Rust now labels that loop.
 - A generic struct field instantiated with a `Copy` type (`c.value` with

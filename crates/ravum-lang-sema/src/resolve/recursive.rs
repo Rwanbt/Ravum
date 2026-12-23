@@ -1,7 +1,7 @@
 use super::*;
 
 /// A type parameter of a user type.
-type Slot = (NodeId, usize);
+pub(crate) type Slot = (NodeId, usize);
 
 /// Prelude types whose generated Rust holds no value of their argument.
 const INDIRECT: [NodeId; 5] = [
@@ -118,7 +118,7 @@ fn add_edges(
     }
 }
 
-fn params_of(ty: &Type, out: &mut BTreeSet<usize>) {
+pub(crate) fn params_of(ty: &Type, out: &mut BTreeSet<usize>) {
     if let Type::Param { index, .. } = ty {
         out.insert(*index);
     }
@@ -141,7 +141,11 @@ fn children(ty: &Type) -> Vec<&Type> {
     }
 }
 
-fn reaches(edges: &BTreeMap<Slot, BTreeSet<(Slot, bool)>>, from: Slot, to: Slot) -> bool {
+pub(crate) fn reaches(
+    edges: &BTreeMap<Slot, BTreeSet<(Slot, bool)>>,
+    from: Slot,
+    to: Slot,
+) -> bool {
     let mut seen = BTreeSet::new();
     let mut pending = vec![from];
     while let Some(slot) = pending.pop() {

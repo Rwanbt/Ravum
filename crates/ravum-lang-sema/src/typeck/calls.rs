@@ -271,6 +271,8 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         if let Some(expected) = expected {
             self.unify_pattern(&ret, expected, &mut rigid);
         }
+        let type_args = (0..sig.generics.len()).map(|i| expected_params.get(&i).cloned());
+        self.record_instance(item, type_args.collect(), span);
         self.resolve_vars(&ret)
     }
 

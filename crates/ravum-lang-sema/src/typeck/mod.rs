@@ -76,6 +76,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             loop_depth: 0,
             broke: false,
             channels: Vec::new(),
+            instances: Vec::new(),
             value_position: 0,
             unsafe_depth: 0,
             in_const: false,
@@ -125,6 +126,7 @@ mod core;
 mod coverage;
 mod expr;
 mod helpers;
+mod instances;
 mod places;
 mod static_str;
 
@@ -188,6 +190,8 @@ struct TypeChecker<'p, 'w, 'f> {
     broke: bool,
     /// Every `thread::channel()` call with its type, checked after inference.
     channels: Vec<(Span, Type)>,
+    /// Every call of a generic function or method, checked after inference.
+    instances: Vec<instances::Instance>,
     /// > 0 while checking a nested value position (argument, field, assignment
     /// > right-hand side, match arm/scrutinee, array repeat). EXPR-5.11/6.7/G-6.19
     /// > forbid `while`/`loop`/`for` as value expressions; only a direct statement
