@@ -260,26 +260,39 @@ impl<'a> Emitter<'a> {
         }) {
             buf.line("#[repr(C)]");
         }
-        buf.line(&self.derive_attribute(item.id));
+        if !self.has_unheld_param(item.id) {
+            buf.line(&self.derive_attribute(item.id));
+        }
         let visibility = if item.vis.is_public() { "pub " } else { "" };
         let generics = self.generics(&structure.generics);
+        let unmentioned = self.unmentioned_params(item.id);
         let head = format!("{visibility}struct {}{generics}", entry.rust_name);
         if structure.fields.is_empty() {
-            buf.line(&format!("{head} {{}}"));
+            match unmentioned {
+                Some(params) => buf.line(&format!(
+                    "{head} {{ rv_phantom: std::marker::PhantomData<fn() -> {params}> }}"
+                )),
+                None => buf.line(&format!("{head} {{}}")),
+            }
+            self.emit_unheld_impls(buf, item.id, &entry.rust_name);
             return Ok(());
         }
         buf.line(&format!("{head} {{"));
         buf.indent += 1;
-        for field in &structure.fields {
+        for (index, field) in structure.fields.iter().enumerate() {
+            let mut ty = self.type_node(&field.ty)?;
+            if let Some(params) = unmentioned.as_ref().filter(|_| index == 0) {
+                ty = format!("<{ty} as crate::RvUse<{params}>>::Out");
+            }
             let field_visibility = if field.vis.is_public() { "pub " } else { "" };
             buf.line(&format!(
-                "{field_visibility}{}: {},",
-                mangle_ident(&field.name.name),
-                self.type_node(&field.ty)?
+                "{field_visibility}{}: {ty},",
+                mangle_ident(&field.name.name)
             ));
         }
         buf.indent -= 1;
         buf.line("}");
+        self.emit_unheld_impls(buf, item.id, &entry.rust_name);
         Ok(())
     }
 
@@ -291,9 +304,17 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), CodegenError> {
         self.marker(buf, item.span);
         let entry = self.entry(item.id)?;
-        buf.line(&self.derive_attribute(item.id));
+        if !self.has_unheld_param(item.id) {
+            buf.line(&self.derive_attribute(item.id));
+        }
         let visibility = if item.vis.is_public() { "pub " } else { "" };
         let generics = self.generics(&enumeration.generics);
+        // The first payload type mentions the parameters no other one does.
+        let mut unmentioned = self.unmentioned_params(item.id);
+        let mut mention = |ty: String| match unmentioned.take() {
+            Some(params) => format!("<{ty} as crate::RvUse<{params}>>::Out"),
+            None => ty,
+        };
         buf.line(&format!(
             "{visibility}enum {}{generics} {{",
             entry.rust_name
@@ -306,7 +327,7 @@ impl<'a> Emitter<'a> {
                 VariantDefFields::Tuple(types) => {
                     let mut rendered = Vec::new();
                     for ty in types {
-                        rendered.push(self.type_node(ty)?);
+                        rendered.push(mention(self.type_node(ty)?));
                     }
                     buf.line(&format!("{name}({}),", rendered.join(", ")));
                 }
@@ -316,15 +337,22 @@ impl<'a> Emitter<'a> {
                         rendered.push(format!(
                             "{}: {}",
                             mangle_ident(&field.name.name),
-                            self.type_node(&field.ty)?
+                            mention(self.type_node(&field.ty)?)
                         ));
                     }
                     buf.line(&format!("{name} {{ {} }},", rendered.join(", ")));
                 }
             }
         }
+        if self.needs_phantom_variant(item.id) {
+            let params = self.unmentioned_params(item.id).unwrap_or_default();
+            buf.line(&format!(
+                "RvPhantom(std::convert::Infallible, std::marker::PhantomData<fn() -> {params}>),"
+            ));
+        }
         buf.indent -= 1;
         buf.line("}");
+        self.emit_unheld_impls(buf, item.id, &entry.rust_name);
         Ok(())
     }
 
@@ -424,7 +452,13 @@ impl<'a> Emitter<'a> {
     }
 
     pub(super) fn derive_attribute(&self, id: NodeId) -> String {
-        let mut derives = vec!["Debug", "Clone", "PartialEq"];
+        // OWN-6.14: runtime resources implement none of these, and the checker
+        // refuses every operation that would need them.
+        let mut derives = if ravum_lang_sema::holds_resource(id, self.facts()) {
+            Vec::new()
+        } else {
+            vec!["Debug", "Clone", "PartialEq"]
+        };
         let is_copy = self
             .facts()
             .structs

@@ -506,18 +506,7 @@ pub(super) fn clonability(
         )),
         Type::Slice(_) => Err(format!("`{ty}` is a borrowed view")),
         Type::Nominal { def, args, name } => {
-            let resources = [
-                b::PRELUDE_TCP_LISTENER_DEF,
-                b::PRELUDE_TCP_STREAM_DEF,
-                b::PRELUDE_JOIN_HANDLE_DEF,
-                b::PRELUDE_CHANNEL_DEF,
-                b::PRELUDE_SENDER_DEF,
-                b::PRELUDE_RECEIVER_DEF,
-                b::PRELUDE_HTTP_REQUEST_DEF,
-                b::PRELUDE_HTTP_RESPONSE_DEF,
-                b::PRELUDE_FUTURE_DEF,
-            ];
-            if resources.contains(def) {
+            if b::RESOURCE_DEFS.contains(def) {
                 return Err(format!("`{name}` is a resource, never clonable"));
             }
             if *def == b::PRELUDE_ERROR_DEF {

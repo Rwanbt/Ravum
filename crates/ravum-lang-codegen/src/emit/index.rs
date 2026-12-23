@@ -76,11 +76,17 @@ pub(super) struct Index {
     pub(super) float_match_names: BTreeSet<String>,
     /// Ravum module paths (`""` for the root) used to rewrite `item_paths`.
     pub(super) module_paths: BTreeSet<String>,
+    pub(super) params: super::phantom::Params,
+    /// Method item id → the `Self` type node of its `impl`.
+    pub(super) impl_self: BTreeMap<NodeId, NodeId>,
 }
 
 impl Index {
     pub(super) fn build(checked: &CheckedProgram) -> Index {
-        let mut index = Index::default();
+        let mut index = Index {
+            params: super::phantom::Params::of(&checked.facts),
+            ..Index::default()
+        };
         let mut raws: Vec<RawItem> = Vec::new();
         index.walk_module(
             checked,
@@ -270,6 +276,7 @@ impl Index {
                 ItemKind::Impl(implementation) => {
                     let owner = impl_owner_hint(checked, implementation);
                     for (sub, fun) in implementation.methods() {
+                        self.impl_self.insert(sub.id, implementation.self_ty.id);
                         raws.push(RawItem {
                             id: sub.id,
                             name: fun.name.name.clone(),

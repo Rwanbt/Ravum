@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ----------------------------------------------------------------------
 // Pure helpers
@@ -258,6 +259,136 @@ pub(super) fn field_type(ty: &Type, name: &str, facts: &Facts) -> Type {
         }
         _ => Type::Error,
     }
+}
+
+/// Whether a value of `ty` holds one of `defs`, directly, in a type argument,
+/// or in a field or variant of a user type (`seen` guards recursive types).
+/// A `Handle<T>` holds no `T`.
+fn mentions_def(ty: &Type, facts: &Facts, defs: &[NodeId], seen: &mut Vec<NodeId>) -> bool {
+    let mut any = |t: &Type| mentions_def(t, facts, defs, seen);
+    match ty {
+        Type::Nominal { def, args, .. } => {
+            if defs.contains(def) {
+                return true;
+            }
+            if *def == crate::builtins::PRELUDE_HANDLE_DEF {
+                return false;
+            }
+            // An argument of a user type counts only where the type holds it.
+            let held = if args.is_empty() {
+                None
+            } else {
+                held_params(facts, false).remove(def)
+            };
+            args.iter()
+                .enumerate()
+                .any(|(i, t)| held.as_ref().is_none_or(|held| held.contains(&i)) && any(t))
+                || def_mentions(*def, facts, defs, seen)
+        }
+        Type::Ref { inner, .. }
+        | Type::Vec(inner)
+        | Type::Option(inner)
+        | Type::Slice(inner)
+        | Type::Array { elem: inner, .. } => any(inner),
+        Type::Result(ok, err) => any(ok) || any(err),
+        Type::Tuple(items) => items.iter().any(any),
+        _ => false,
+    }
+}
+
+fn def_mentions(def: NodeId, facts: &Facts, defs: &[NodeId], seen: &mut Vec<NodeId>) -> bool {
+    if seen.contains(&def) {
+        return false;
+    }
+    seen.push(def);
+    let mut any = |ty: &Type| mentions_def(ty, facts, defs, seen);
+    if let Some(info) = facts.structs.get(&def) {
+        return info.fields.iter().any(|f| any(&f.ty));
+    }
+    facts.enums.get(&def).is_some_and(|info| {
+        info.variants.iter().any(|v| {
+            v.tuple_types
+                .iter()
+                .chain(v.fields.iter().map(|f| &f.ty))
+                .any(&mut any)
+        })
+    })
+}
+
+/// For each user type, the type parameters its values hold (a least fixpoint:
+/// recursion alone holds nothing). With `handles`, `Handle<T>` counts as a use
+/// of `T`, as it does for `rustc`.
+pub fn held_params(facts: &Facts, handles: bool) -> BTreeMap<NodeId, BTreeSet<usize>> {
+    fn visit(
+        ty: &Type,
+        handles: bool,
+        held: &BTreeMap<NodeId, BTreeSet<usize>>,
+        out: &mut BTreeSet<usize>,
+    ) {
+        let mut walk = |t: &Type| visit(t, handles, held, out);
+        match ty {
+            Type::Param { index, .. } => {
+                out.insert(*index);
+            }
+            Type::Nominal { def, args, .. } => {
+                if *def == crate::builtins::PRELUDE_HANDLE_DEF && !handles {
+                    return;
+                }
+                let used = held.get(def);
+                for (i, arg) in args.iter().enumerate() {
+                    if used.is_none_or(|used| used.contains(&i)) {
+                        walk(arg);
+                    }
+                }
+            }
+            Type::Ref { inner, .. }
+            | Type::Vec(inner)
+            | Type::Option(inner)
+            | Type::Slice(inner)
+            | Type::Array { elem: inner, .. } => walk(inner),
+            Type::Result(ok, err) => {
+                walk(ok);
+                walk(err);
+            }
+            Type::Tuple(items) => items.iter().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut fields: BTreeMap<NodeId, Vec<&Type>> = BTreeMap::new();
+    for (def, info) in &facts.structs {
+        fields.insert(*def, info.fields.iter().map(|f| &f.ty).collect());
+    }
+    for (def, info) in &facts.enums {
+        let payloads = info
+            .variants
+            .iter()
+            .flat_map(|v| v.tuple_types.iter().chain(v.fields.iter().map(|f| &f.ty)));
+        fields.insert(*def, payloads.collect());
+    }
+    let mut held: BTreeMap<NodeId, BTreeSet<usize>> =
+        fields.keys().map(|def| (*def, BTreeSet::new())).collect();
+    loop {
+        let mut changed = false;
+        for (def, types) in &fields {
+            let mut out = BTreeSet::new();
+            for ty in types {
+                visit(ty, handles, &held, &mut out);
+            }
+            if held.get(def) != Some(&out) {
+                held.insert(*def, out);
+                changed = true;
+            }
+        }
+        if !changed {
+            return held;
+        }
+    }
+}
+
+/// Whether the user type `def` holds a runtime resource: its generated Rust
+/// type then derives neither `Debug`, `Clone` nor `PartialEq`.
+pub fn holds_resource(def: NodeId, facts: &Facts) -> bool {
+    def_mentions(def, facts, crate::builtins::RESOURCE_DEFS, &mut Vec::new())
 }
 
 /// Copy classification (OWN-2.1/2.2). Nominal types use the `is_copy` flag

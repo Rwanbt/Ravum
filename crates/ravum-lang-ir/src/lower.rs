@@ -240,6 +240,10 @@ fn channel_end(t: &Type) -> bool {
     )
 }
 
+fn is_chandle(t: &Type) -> bool {
+    matches!(t, Type::Nominal { def, .. } if *def == ravum_lang_sema::builtins::PRELUDE_CHANDLE_DEF)
+}
+
 pub fn map_ty(t: &Type) -> R<Ty> {
     // IR v1.23: an opaque handle, and a borrow of one, is the handle word.
     let direct = match t {
@@ -261,6 +265,10 @@ pub fn map_ty(t: &Type) -> R<Ty> {
     };
     if let Some(what) = wide_container {
         return unsupported(format!("{what} needs a 128-bit heap word"));
+    }
+    // ABI-3.6: `CHandle` is an opaque machine word (`usize` in publication).
+    if is_chandle(t) {
+        return Ok(Ty::Usize);
     }
     // STD-21.9 / RFC-STD-UI: handles are one packed word.
     if ravum_lang_sema::builtins::is_handle_type(t)
@@ -352,6 +360,7 @@ impl<'a> Layouts<'a> {
             || matches!(opaque_kind(t), Some(Ok(_)))
             || ravum_lang_sema::builtins::is_handle_type(t)
             || ravum_lang_sema::builtins::is_ui_node_id_type(t)
+            || is_chandle(t)
         {
             return false;
         }
@@ -700,7 +709,9 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             // A file module the loader did not expand: refused upstream by
             // the checker (`E-RES-MODDECL`); never lowered as empty.
             ItemKind::ModDecl(_) => return unsupported("unexpanded module declaration"),
-            ItemKind::Extern(_) => return unsupported("extern"),
+            // RFC-IR-NATIVE-HOST lot 1: a declaration alone runs no native
+            // code. A call is refused where it is lowered (D1a).
+            ItemKind::Extern(_) => {}
         }
     }
     // Generic functions are lowered per instance, on demand (`FnTable`).
@@ -758,6 +769,10 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             Queued::Instance(item_id, instance) => (item_id, instance),
             Queued::Ready(function) => {
                 functions.push(*function);
+                continue;
+            }
+            Queued::Clone(name, t) => {
+                functions.push(FnLower::empty(checked, &layouts, &table).clone_function(name, &t)?);
                 continue;
             }
         };
@@ -966,6 +981,8 @@ struct FnTable {
     plain: BTreeMap<NodeId, FuncId>,
     generic: std::collections::BTreeSet<NodeId>,
     instances: BTreeMap<(NodeId, String), FuncId>,
+    /// Recursive type → its deep clone function.
+    clones: BTreeMap<String, FuncId>,
     queue: Vec<Queued>,
     next: FuncId,
     /// RFC-INVARIANTS-1: struct → its synthetic invariant methods (in
@@ -978,6 +995,7 @@ struct FnTable {
 enum Queued {
     Instance(NodeId, Instance),
     Ready(Box<Function>),
+    Clone(String, Type),
 }
 
 // TYP-13.1: specialize borrowed slice parameters by backing array.
@@ -1009,6 +1027,29 @@ impl FnTable {
         self.next += 1;
         self.instances.insert(key, id);
         self.queue.push(Queued::Instance(item, instance));
+        id
+    }
+
+    /// The function that deep-clones the recursive type `t`.
+    fn clone_fn(&mut self, t: &Type) -> FuncId {
+        let key = format!("{t:?}");
+        if let Some(id) = self.clones.get(&key) {
+            return *id;
+        }
+        let id = self.next;
+        self.next += 1;
+        // Two modules may name a type alike: the rank keeps names distinct.
+        let mut name = format!("$clone<{t}>");
+        let same = self
+            .queue
+            .iter()
+            .filter(|q| matches!(q, Queued::Clone(_, o) if o.to_string() == t.to_string()))
+            .count();
+        if same > 0 {
+            name.push_str(&format!("#{same}"));
+        }
+        self.clones.insert(key, id);
+        self.queue.push(Queued::Clone(name, t.clone()));
         id
     }
 
@@ -1950,32 +1991,10 @@ impl<'a> FnLower<'a> {
             name.push_str(&format!("$slice{index}_{len}"));
         }
         let mut me = FnLower {
-            checked,
-            layouts,
-            ids,
             subst,
-            locals: Vec::new(),
-            stack: Vec::new(),
-            blocks: vec![Block {
-                insts: Vec::new(),
-                term: Term::Unreachable,
-            }],
-            cur: 0,
-            vars: BTreeMap::new(),
-            loop_wb: Vec::new(),
-            bind_ref: None,
-            borrowed: std::collections::BTreeSet::new(),
-            mem_vars: std::collections::BTreeSet::new(),
-            writebacks: Vec::new(),
-            wb_marks: Vec::new(),
-            loops: Vec::new(),
             ret: sig.ret.clone(),
-            sret: None,
-            dead: false,
             name,
             contracts: f.contracts.clone(),
-            entry_params: Vec::new(),
-            in_ensures: false,
             shown_params: sig0
                 .params
                 .iter()
@@ -1985,19 +2004,7 @@ impl<'a> FnLower<'a> {
                 })
                 .collect(),
             shown_result: contracts::shown(&sig0.ret, true),
-            inv_receiver: None,
-            state_param: None,
-            state_result: false,
-            migrate_param: false,
-            owners: Vec::new(),
-            depth: 0,
-            consuming: false,
-            future: FutureUse::Stored,
-            timeouts: checked.facts.calls.values().any(
-                |c| matches!(c, CallTarget::BuiltinFn { path } if path == "std::task::timeout"),
-            ),
-            moved: false,
-            param_owners: Vec::new(),
+            ..Self::empty(checked, layouts, ids)
         };
         me.mark_host_state(f, sig);
         map_ty(&sig.ret)?;
@@ -2039,6 +2046,77 @@ impl<'a> FnLower<'a> {
             }
         }
         Ok(me)
+    }
+
+    /// A function with no parameter, local or instruction yet.
+    fn empty(
+        checked: &'a CheckedProgram,
+        layouts: &'a Layouts<'a>,
+        ids: &'a std::cell::RefCell<FnTable>,
+    ) -> Self {
+        FnLower {
+            checked,
+            layouts,
+            ids,
+            subst: Subst::default(),
+            locals: Vec::new(),
+            stack: Vec::new(),
+            blocks: vec![Block {
+                insts: Vec::new(),
+                term: Term::Unreachable,
+            }],
+            cur: 0,
+            vars: BTreeMap::new(),
+            loop_wb: Vec::new(),
+            bind_ref: None,
+            borrowed: std::collections::BTreeSet::new(),
+            mem_vars: std::collections::BTreeSet::new(),
+            writebacks: Vec::new(),
+            wb_marks: Vec::new(),
+            loops: Vec::new(),
+            ret: Type::Unit,
+            sret: None,
+            dead: false,
+            name: String::new(),
+            contracts: Vec::new(),
+            entry_params: Vec::new(),
+            in_ensures: false,
+            shown_params: Vec::new(),
+            shown_result: None,
+            inv_receiver: None,
+            state_param: None,
+            state_result: false,
+            migrate_param: false,
+            owners: Vec::new(),
+            depth: 0,
+            consuming: false,
+            future: FutureUse::Stored,
+            timeouts: checked.facts.calls.values().any(
+                |c| matches!(c, CallTarget::BuiltinFn { path } if path == "std::task::timeout"),
+            ),
+            moved: false,
+            param_owners: Vec::new(),
+        }
+    }
+
+    /// The deep clone of one recursive heap type, `fn(Obj) -> Obj`: the
+    /// recursion happens at run time (bounded by the call depth limit), not
+    /// while lowering.
+    fn clone_function(mut self, name: String, t: &Type) -> R<Function> {
+        let h = self.new_local(Ty::Obj);
+        let out = self.clone_object(h, t)?;
+        self.set_term(Term::Return(Some(out)));
+        Ok(Function {
+            name,
+            params: 1,
+            ret: Ty::Obj,
+            locals: self.locals,
+            blocks: self.blocks,
+            stack: self.stack,
+            state_param: None,
+            state_result: false,
+            migrate_param: false,
+        })
     }
 
     fn run(mut self, f: &FnItem) -> R<Function> {
@@ -2481,6 +2559,9 @@ impl<'a> FnLower<'a> {
             });
         }
         ok &= crate::mono::bind(&sig.ret, &self.type_of(e)?, &mut s);
+        for i in sig.unused_generics() {
+            s.entry(i).or_insert(Type::Unit);
+        }
         let complete =
             (0..sig.generics.len()).all(|i| s.get(&i).is_some_and(|t| !crate::mono::has_param(t)));
         if !ok || !complete {
@@ -3681,7 +3762,12 @@ impl<'a> FnLower<'a> {
             ExprKind::Char(c) => self.int_const(Ty::U32, *c as u32 as i128),
             ExprKind::Range { .. } => unsupported("range outside `for`"),
             ExprKind::Try(inner) => self.try_expr(inner),
-            ExprKind::Unsafe(_) => unsupported("unsafe"),
+            // The block is lowered only so that an extern call inside it is
+            // refused by name; the construct itself stays refused.
+            ExprKind::Unsafe(b) => {
+                self.block(b)?;
+                unsupported("unsafe")
+            }
             ExprKind::Await(inner) => self.await_expr(e, inner),
             ExprKind::SelfValue => {
                 let p = self.place(e)?;
@@ -5492,9 +5578,63 @@ impl<'a> FnLower<'a> {
         })
     }
 
-    /// OWN-6.14: deep clone of heap object `h` of type `t` (`String` or
-    /// `Vec<T>`): a fresh object whose own heap parts are cloned too.
+    /// The types whose values a value of type `t` holds directly.
+    fn components(&self, t: &Type) -> R<Vec<Type>> {
+        Ok(match t {
+            Type::Vec(e) => vec![(**e).clone()],
+            Type::Array { elem, .. } => vec![(**elem).clone()],
+            _ if is_map(t) => map_kv(t).map(|(_, v)| v).into_iter().collect(),
+            _ if Layouts::is_agg(t) => match self.layouts.variants(t)? {
+                Some(vs) => vs.into_iter().flatten().collect(),
+                None => self
+                    .layouts
+                    .fields(t)?
+                    .into_iter()
+                    .map(|(_, ft)| ft)
+                    .collect(),
+            },
+            _ => Vec::new(),
+        })
+    }
+
+    /// Whether a value of type `t` can hold another one of type `t`
+    /// (`struct N { kids: Vec<N> }`). A generic type that nests a new
+    /// instance of itself at every level never ends and is refused.
+    fn is_recursive(&self, t: &Type) -> R<bool> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut work = self.components(t)?;
+        while let Some(c) = work.pop() {
+            if c == *t {
+                return Ok(true);
+            }
+            if seen.insert(format!("{c:?}")) {
+                if seen.len() > MAX_INSTANCES {
+                    return unsupported("type that nests new instances of itself without end");
+                }
+                work.extend(self.components(&c)?);
+            }
+        }
+        Ok(false)
+    }
+
+    /// OWN-6.14: deep clone of heap object `h` of type `t` (`String`,
+    /// `Vec<T>`, a map or an arena): a fresh object whose own heap parts are
+    /// cloned too. A recursive type is cloned by a function of its own.
     fn clone_heap(&mut self, h: Local, t: &Type) -> R<Local> {
+        if !self.is_recursive(t)? {
+            return self.clone_object(h, t);
+        }
+        let func = self.ids.borrow_mut().clone_fn(t);
+        let out = self.new_local(Ty::Obj);
+        self.emit(Inst::Call {
+            dst: Some(out),
+            func,
+            args: vec![h],
+        });
+        Ok(out)
+    }
+
+    fn clone_object(&mut self, h: Local, t: &Type) -> R<Local> {
         if let Some((_, v)) = map_kv(t) {
             // A map: shallow copy, then every value holding a heap object
             // (or an aggregate's word vector) replaced by a deep copy.
@@ -7193,6 +7333,9 @@ impl<'a> FnLower<'a> {
     fn call(&mut self, e: &Expr, args: &[Expr]) -> R<Local> {
         match self.checked.facts.calls.get(&e.id) {
             Some(CallTarget::UserFn { item }) => {
+                if let Some(symbol) = self.checked.facts.extern_symbols.get(item) {
+                    return unsupported(format!("call to extern function `{symbol}`"));
+                }
                 let how = std::mem::replace(&mut self.future, FutureUse::Stored);
                 let is_async = self.checked.facts.async_fns.contains(item);
                 if is_async == (how == FutureUse::Stored) {
@@ -7758,6 +7901,25 @@ impl<'a> FnLower<'a> {
                 self.heap(Some(msg), HeapOp::StrClone, Some(text), None);
                 let dst = self.alloc(&t)?;
                 self.store_value(dst, 0, msg, &Type::String)?;
+                Ok(dst)
+            }
+            // ABI-3.6: the null handle is the zero word.
+            Some(CallTarget::BuiltinFn { path }) if path == "std::ffi::null" => {
+                self.int_const(Ty::Usize, 0)
+            }
+            Some(CallTarget::BuiltinFn { path })
+                if path == "std::ffi::is_null" && args.len() == 1 =>
+            {
+                let lhs = self.expr(&args[0])?;
+                let rhs = self.int_const(Ty::Usize, 0)?;
+                let dst = self.new_local(Ty::Bool);
+                self.emit(Inst::Bin {
+                    dst,
+                    op: BinOp::Eq,
+                    ty: Ty::Usize,
+                    lhs,
+                    rhs,
+                });
                 Ok(dst)
             }
             // `drop(x)`: the run heap is freed when the run ends (IR v1.3),

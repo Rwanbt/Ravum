@@ -1,0 +1,6 @@
+{
+  "id": "run/handles-in-aggregates",
+  "mode": "run-pass",
+  "stdout_contains": "42\n",
+  "notes": "STD-18.1, OWN-6.14: structs, enums, generics and containers holding runtime handles build and run."
+}

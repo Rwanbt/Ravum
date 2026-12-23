@@ -164,7 +164,13 @@ impl<'a> Emitter<'a> {
             )),
             ExprKind::StructLit { path, fields } => {
                 let base = self.struct_literal_path(path)?;
-                let lit = if fields.is_empty() {
+                let phantom = match self.facts().resolutions.get(&path.id) {
+                    Some(Resolution::Item { item }) => self.unmentioned_params(*item).is_some(),
+                    _ => false,
+                };
+                let lit = if fields.is_empty() && phantom {
+                    format!("{base} {{ rv_phantom: std::marker::PhantomData }}")
+                } else if fields.is_empty() {
                     format!("{base} {{}}")
                 } else {
                     let mut rendered = Vec::new();
@@ -294,6 +300,10 @@ impl<'a> Emitter<'a> {
             text.push_str(&body);
             text.push_str(",\n");
         }
+        if let Some(arm) = self.phantom_arm() {
+            text.push_str(&indent_text(indent + 2));
+            text.push_str(arm);
+        }
         text.push_str(&indent_text(indent + 1));
         text.push_str("}\n");
         text.push_str(&indent_text(indent));
@@ -316,6 +326,10 @@ impl<'a> Emitter<'a> {
             text.push_str(" => ");
             text.push_str(&body);
             text.push_str(",\n");
+        }
+        if let Some(arm) = self.phantom_arm() {
+            text.push_str(&indent_text(indent + 1));
+            text.push_str(arm);
         }
         text.push_str(&indent_text(indent));
         text.push('}');

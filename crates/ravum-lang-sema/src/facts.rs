@@ -224,6 +224,40 @@ pub struct FnSig {
     pub is_extern: bool,
 }
 
+impl FnSig {
+    /// Generic parameters that no parameter or result type names
+    /// (`fn g<T>() -> i64`). No call can infer them and no value of them can
+    /// exist, so a back end may instantiate them with any type.
+    pub fn unused_generics(&self) -> std::collections::BTreeSet<usize> {
+        fn drop_named(ty: &Type, unused: &mut std::collections::BTreeSet<usize>) {
+            match ty {
+                Type::Param { index, .. } => {
+                    unused.remove(index);
+                }
+                Type::Ref { inner, .. }
+                | Type::Slice(inner)
+                | Type::Vec(inner)
+                | Type::Option(inner)
+                | Type::Array { elem: inner, .. } => drop_named(inner, unused),
+                Type::Tuple(items) | Type::Nominal { args: items, .. } => {
+                    items.iter().for_each(|t| drop_named(t, unused))
+                }
+                Type::Result(ok, err) => {
+                    drop_named(ok, unused);
+                    drop_named(err, unused);
+                }
+                _ => {}
+            }
+        }
+        let mut unused = (0..self.generics.len()).collect();
+        for p in &self.params {
+            drop_named(&p.ty, &mut unused);
+        }
+        drop_named(&self.ret, &mut unused);
+        unused
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamSig {
     pub name: String,
