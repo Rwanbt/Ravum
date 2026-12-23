@@ -10,15 +10,23 @@
 
 ## État courant
 
+**23 décembre 2026 — [qualification Linux de la PR #342](../reports/T10-2026-12-23.md)** :
+sur `691fa74`, 2 694 tests workspace réussis, 0 échec, 20 ignorés ;
+conformance 860 PASS / 0 FAIL / 2 SKIP, 334/334 builds couverts.
+Parité 194/194 sur les programmes abaissés, 4 refus explicites.
+T10 reste `PARTIAL`. Les mesures E1 ci-dessous sont historiques.
+
+### Archive E1 — 15 novembre 2026
+
 **Mesure du 2026-11-15 (E1, branche `goal/production-plan-2026-11-15`, fusionnée
 dans `dev` = `228abee`, Windows 11 x64, `rustc 1.95.0`), rejouée par la CI des
 trois OS (8/8 runs verts)** :
 
-> **Conformance courante (`run --verify-build`)** :
+> **Conformance E1 (`run --verify-build`)** :
 > **503 cas : 502 PASS / 0 FAIL / 1 SKIP**,
 > `perimeter=222/222`, `verified=124`, `implicit=98`, `failed=0`, `build_verified: true`.
 
-| Mesure | Résultat courant |
+| Mesure | Résultat E1 |
 |---|---|
 | Conformance (`cargo run -p ravum-conformance -- run --verify-build`) | **503 cas : 502 PASS / 0 FAIL / 1 SKIP / 0 NOT_RUN**, exit 0 ; `perimeter=222/222`, `verified=124`, `implicit=98`, `build_verified: true` |
 | Workspace (`cargo test --workspace --no-fail-fast`) | **124 suites, 1740 passés / 0 échec / 8 ignorés**, exit 0 |
@@ -68,7 +76,7 @@ commandes.
 | T7 | `PASS` | CLI complète ; LSP réel (11 tests client) ; harnais VS Code stabilisé ; 10/10 au repos, 10/10 sous charge, job CI `vscode-e2e` vert | Flakiness E2E ordinaire d'une suite Electron ; Windows/macOS non couverts par ce job | — |
 | T8 | `PASS (V2)` | **2026-11-23 (`PASS (V2)`, décision du responsable du 2026-11-23)** : ABI DSP 3 (RFC-DSP-ABI-2 ACCEPTED, état opaque déclaré par le module, au-delà de `{ z1, z2 }`) ; `examples/dsp-gain-iir` joué par le JIT (`ravum-lang-audio`) et par l'hôte natif (`dsp3_block.rs`, vraie source de l'exemple) ; fondu de 256 trames mesuré et vérifié au bit près sur un bloc `.rv`, 0 allocation dans `process()`. `watch` fail-closed ; overlays/snapshots ; oracle cold vs warm ; `watch --reload` avec préservation d'état ([`reload.md`](../../spec/language/reload.md), 6 tests « 0 perte » dans `crates/ravum-lang-cli/tests/hot_reload.rs`) ; bloc DSP `.rv` chargé par l'hôte (`build --emit dsp-block`, différentiel bit à bit, 0 allocation au callback sur 10 000 blocs et 20 remplacements, `tests/dsp_block.rs`) | Perception du raccord et durée du rappel sur périphérique réel non mesurées (hors ligne, WAV) | — |
 | T9 | `PASS (V2)` | **2026-11-23 (`PASS (V2)`, décision du responsable du 2026-11-23)** : E2E navigateur (`scripts/e2e-browser/notes.mjs`, Chromium réel, 11/11 vérifications dont un contrôle négatif sans serveur) lancé sur chaque PR (`.github/workflows/e2e-browser.yml`) ; `dsp-gain-iir` branché sur les deux hôtes (voir T8). 10 verticales `.rv` exécutées, dont `examples/file-store` ; HTTP + SQLite (`packages/http-notes`, Linux, macOS, Windows) ; bloc DSP `.rv` dans l'hôte réel (`tests/dsp_block.rs`) | Un seul navigateur (Chromium) ; ni sécurité HTTP ni charge | — |
-| T10 | `PARTIAL` | 1 740 tests workspace ; conformance 503 cas avec build vérifié bloquant ; smoke 43/0/0 ; contrats Python ; Miri + fuzz smoke en CI ; couverture sema+codegen ~90 % (objectif 100 % inscrit) ; mutation ciblée rejouée en CI | Audit externe absent ; couverture loin de 100 % sur `emit.rs`/`loader.rs` ; fuzz complet non rejoué ; aucune mesure de performance au repos | Audit externe |
+| T10 | `PARTIAL` | [Campagne du 23 décembre](../reports/T10-2026-12-23.md) : 2 694 tests workspace réussis ; 860 PASS en conformance ; fuzz, Miri et mutation ciblée | Couverture produit et qualification différentielle du candidat à compléter | Audit externe |
 | T11 | `PARTIAL` | Installateur rejoué en CI ; SBOM déterministe ; provenance émise/vérifiée ; licence réconciliée ; build bit-à-bit ; mécanisme de signature OpenSSH qualifié | Aucune clé de projet ni ancre de confiance ; reproductibilité inter-machines limitée | Décision humaine D9 (custody de clé) |
 | T12 | `BLOCKED` | Dossier de RC interne, PR, rapports, matrice | Dogfooding indépendant, Go/No-Go humain | Décision humaine |
 | T13 | `PASS (V1)` | **`PASS (V1)` par décision du responsable (V1-G2, 2026-11-20) : preuves `TESTED`, aucun audit externe.** **Étape 3 (2026-11-20)** : paquet multi-fichiers avec **faits complets** (`Facts::merge_reused`, `NodeId` stables par fichier inchangé) et **LSP branché** (`Analysis::run_incremental`) : 81 éditions, diagnostics et faits identiques à une vérification complète — [rapport](../reports/T13-STEP3-PACKAGE-INCREMENTAL.md) ; **Étape 2 (2026-11-19)** : vérification incrémentale par fonction (`ravum-lang-incr::driver`) : corps inchangés non revérifiés, diagnostics identiques à une vérification complète sur **3 348 éditions + 3 348 retours, 0 divergence** ; 36 000 lignes : 262 → 169 ms pour une fonction modifiée — [rapport](../reports/T13-STEP2-INCREMENTAL-CHECKER.md) ; Parsing mis en cache par fichier ; **DIAG-1.4 conforme (décision V1-D1, 2026-11-19)** : une erreur de résolution/typage n'arrête plus effets/ownership que dans sa fonction (constat F1 levé ; une erreur hors fonction arrête encore tout) ; **étape 1 (2026-11-19)** : planificateur d'invalidation fail-closed `ravum-lang-incr`, oracle 3 048 mutations / 0 plan non sûr, constat F1 (barrière de phase globale) — [rapport](../reports/T13-STEP1-INVALIDATION-PLANNER.md)  ; **Étape 4 (2026-11-20)** : corps du **fichier édité** réutilisés avant son premier changement (ids stables du préfixe), oracle 117 éditions identiques (diagnostics et faits), 84 corps réutilisés dans des fichiers édités ; **`watch` branché** (`IncrementalSession`, test de bout en bout : 1 corps revérifié après l'édition) — [rapport](../reports/T13-STEP3-PACKAGE-INCREMENTAL.md) §Étape 4 | **`watch --backend jit` branché aussi** (fichier unique, FileId 0 ; bug de débordement de `range_of` trouvé et corrigé, oracle dédié). Hors périmètre V1 (définition V1-T2) : réutiliser les corps situés **après** le premier changement (renumérotation des faits) ; après une vérification en erreur, la suivante est complète ; gain mesuré modeste | Revue humaine |
@@ -161,9 +169,7 @@ le vertical `examples/dsp-gain-iir` n'y est pas encore branché.
 
 ### T10 — Qualification intensive et audits — `PARTIAL`
 
-Mesure courante (E1, 2026-11-15) : 1 740 tests workspace, 503 cas de conformance
-(502 PASS / 0 FAIL / 1 SKIP), build vérifié bloquant, mutation ciblée rejouée en
-CI, fuzz smoke vert. **Audit externe absent** — c'est ce qui empêche `PASS`.
+Voir la [qualification du 23 décembre](../reports/T10-2026-12-23.md) pour les commandes, les SHA et les exclusions. La qualification du candidat final et l’audit externe restent ouverts.
 
 ### T11 — Performance, distribution, supply chain — `PARTIAL`
 
