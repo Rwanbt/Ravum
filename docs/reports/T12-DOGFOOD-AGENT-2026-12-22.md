@@ -178,3 +178,36 @@ Les autres blocs échouant en isolation dépendent d'un contexte non fourni
 
 Les lignes `[ravum] …` vont sur stdout, mêlées à la sortie du programme. Le JIT
 ajoute `[ravum] main() -> value () ()`, peu lisible.
+## Reprise du 23 décembre — édition et comparaison à la publication
+
+**TESTED** sur `dd90cfd3eea155be29b411e4d0b451a72b8c0534`, Linux x86_64,
+rustc 1.95.0, CLI release produite par `bash scripts/repro-build.sh`.
+L’essai initial reste décrit ci-dessus. Il s’agit d’un essai par agent.
+
+Sur une copie temporaire de chaque application, exécuter `ravum-lang run PATH`,
+puis `ravum-lang watch PATH --backend jit --max-rebuilds 1`. À la première
+valeur de main, remplacer atomiquement `src/main.rv` par sa version éditée.
+Après la seconde valeur, relancer `ravum-lang run PATH` sur les sources éditées.
+Comparer stdout du programme aux deux sorties JIT en séparant les lignes de
+suivi de la CLI (notamment `[ravum] change detected`). Pas d’arguments à main.
+
+Les 11 programmes acceptés ont chacun changé de sortie et correspondaient
+à la publication avant et après édition (22 comparaisons). Éditions :
+
+| Application | Première occurrence remplacée |
+|---|---|
+| pricing | `total(250,` → `total(260,` |
+| async-echo | `ping\n` → `pong\n` |
+| calc | `2 + 3 *` → `4 + 3 *` |
+| counter-reload | importer `std::io` et afficher `edited` dans main |
+| http-service | `"hi"` → `"welcome"` |
+| inventory/app | `12, 400` → `13, 400` |
+| log-stats | `WARN /b 250` → `WARN /b 350` |
+| matrix | `0, 0, 1.0` → `0, 0, 2.0` |
+| order-machine | `"created"` → `"new"` |
+| scene-tree | `"hand"` → `"finger"` |
+| todo | `usage: todo` → `usage: tasks` |
+
+`workers` reste refusé au premier chargement (`Vec<JoinHandle<()>>`) :
+aucune comparaison JIT pour cette application. Ces mesures concernent
+stdout de main, pas la migration d’état, les fichiers ou les performances.

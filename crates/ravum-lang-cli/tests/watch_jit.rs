@@ -518,3 +518,38 @@ fn watch_jit_accepts_extern_declarations_and_refuses_a_new_extern_call() {
     assert!(lines.last().unwrap().ends_with("value i32 3"), "{lines:?}");
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn first_refusal_has_no_active_version_until_a_good_edit() {
+    let bad = "let v: f64 = -3.5; return v.round() as i64;";
+    let dir = package("first-refusal", &PROGRAM.replace("return 1;", bad));
+    let file = dir.join("src/main.rv");
+    let (mut child, rx) = spawn(&[
+        "watch",
+        "--backend",
+        "jit",
+        "--entry",
+        "check",
+        "--max-rebuilds",
+        "2",
+        dir.to_str().unwrap(),
+    ]);
+    let first = until(&rx, "not supported by the jit backend");
+    assert!(
+        first.last().unwrap().contains("no version active"),
+        "{first:?}"
+    );
+    assert!(!first
+        .iter()
+        .any(|line| line.contains("previous version kept")));
+    edit(&file, bad, "return 1;");
+    until(&rx, "check() -> value i64 37");
+    edit(&file, "return 1;", bad);
+    let next = until(&rx, "not supported by the jit backend");
+    assert!(
+        next.last().unwrap().contains("previous version kept"),
+        "{next:?}"
+    );
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(dir).unwrap();
+}

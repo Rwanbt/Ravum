@@ -15,6 +15,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- `watch --backend jit` reports `no version active` on a first rejected load
+  and reserves `previous version kept` for an existing session.
 - Generic calls share inferred types across arguments and the result. An
   unconstrained `Tag<T>` now reports `E-TYP-AMBIGUOUS` instead of leaking the
   callee's type parameter into generated Rust (E0425).
