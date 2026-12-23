@@ -1,8 +1,8 @@
 # ADR-003 — Erreurs, panic et défaillance à l’exécution
 
-- **Statut** : `PROPOSED` — validation humaine et preuves en attente.
+- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-23 ([décision DEC-1223-9](../decision/DECISIONS-2026-12-23.md)).
 - **Date de proposition** : 2026-10-23.
-- **Décideur** : à désigner.
+- **Décideur** : le responsable du projet.
 - **Dépendances** : ADR-002.
 - **Impact** : architecture du compilateur, profil cible, sécurité et/ou expérience développeur selon le domaine.
 
@@ -28,6 +28,19 @@ Cas négatifs overflow/index/null/IO/timeout ; vérification que strict/realtime
 
 **Critère d'acceptation** : expérience reproductible, SHA + plateforme + toolchain + résultats + limites documentées, sans fail critique inexpliquée. Mettre à jour l'ADR avec chiffres mesurés avant le passage à `ACCEPTED`.
 
+## Preuves mesurées (avant ratification)
+
+| Preuve exigée | Ce qui existe |
+|---|---|
+| Cas négatifs d'exécution | `crates/ravum-lang-cli/tests/traps_release.rs` et corpus de conformance ; sur `bc8bc6f` (Linux) : 2 713 tests réussis, 884 cas réussis, 2 ignorés |
+| Pas de `panic` en temps réel | le profil `rt` le refuse ([RFC-RT-TRAPS](../rfc/RFC-RT-TRAPS.md)) |
+
+Limites acceptées : le profil « strict » cité par la proposition n'existe pas
+(`pure` peut s'arrêter sur une erreur de calcul) ; aucune relecture
+indépendante, le responsable y a renoncé (DEC-1223-10).
+
+Aucun `PROVED` ni audit externe n'est revendiqué.
+
 ## Échec, repli et conditions de réouverture
 
 Le coût de gestion explicite annule la fluidité sans améliorer le taux de défauts.
@@ -44,3 +57,4 @@ Si la preuve échoue : statut maintenu `PROPOSED` ou `REJECTED`, preuve jointe, 
 ## Historique
 
 - 2026-10-23 — Proposition initiale à discuter.
+- 2026-12-23 — Preuves mesurées ajoutées ; ratifié par le responsable (`ACCEPTED`).

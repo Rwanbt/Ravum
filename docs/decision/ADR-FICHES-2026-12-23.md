@@ -20,6 +20,10 @@ L'ancienne
 [proposition D2 du 18 novembre](D2-RATIFICATION-PROPOSAL-2026-11-18.md) est
 périmée ; ses verdicts ne sont pas repris.
 
+> **Depuis la rédaction** : ADR-001, 003 et 017 sont acceptés (DEC-1223-9) et la
+> revue indépendante n'est plus exigée (DEC-1223-10). Les fiches ci-dessous
+> gardent l'état d'avant ces décisions.
+
 ## Les quatre avis
 
 | Avis | Sens | Nombre |
