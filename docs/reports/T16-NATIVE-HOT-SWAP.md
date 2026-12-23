@@ -306,3 +306,24 @@ précédente, sans débordement. `cpal` 0.15 ne demande aucune priorité temps
 réel pour son thread ; la feature `rt-priority` de `ravum-lang-audio`
 (V1-A3) l'obtient de l'OS une fois, au premier rappel (`NOT_RUN` sur
 périphérique, voir `docs/reports/V1-AUDIO-HOST.md`).
+
+## Budget d'une boucle infinie sur un cœur ralenti (2026-12-23)
+
+`a_spinning_edit_costs_less_than_one_block_then_rolls_back` échouait par
+intermittence en release (échéance 1 333 µs).
+
+**Cause.** Le travail est constant (100 000 unités de carburant, environ
+1,7 M cycles ; temps CPU du thread égal au temps mural, aucun défaut de page,
+aucune préemption). Le temps suit la fréquence du cœur (`schedutil`) : environ
+0,43 ms à 4 GHz, 1,28 ms à 1,38 GHz, jusqu'à 1,6 ms observé. L'allocateur
+`single_pass` doublait le coût d'un tour de boucle.
+
+**Correction.** Les entrées temps réel du moteur de hot swap sont compilées avec
+l'allocateur `backtracking` : environ 0,2 ms à 4 GHz et 0,6 ms à 1,38 GHz. Les
+autres chemins gardent `single_pass`. Budget, carburant, seuils et tests sont
+inchangés. Coût mesuré (release, médiane de 30) : démarrage d'un module de 201
+fonctions 21 → 28 ms ; remplacement d'une fonction 1,18 → 1,17 ms.
+
+**Limite.** Le carburant ne borne pas le temps : un corps de boucle plus lourd,
+un cœur plus lent ou les deux tentatives en trap peuvent encore dépasser un
+bloc.

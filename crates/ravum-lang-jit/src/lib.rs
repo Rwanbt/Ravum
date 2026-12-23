@@ -166,7 +166,16 @@ extern "C" fn rv_libm(code: i32, a: f64, b: f64) -> f64 {
 }
 
 /// A fresh JIT module with the development-backend settings.
-pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
+///
+/// `real_time` selects the slower but much better register allocator: with
+/// `single_pass` each fuel unit costs about twice as many cycles, and a
+/// spinning edit can then overrun an audio block on a down-clocked core.
+pub(crate) fn new_jit_module(real_time: bool) -> Result<JITModule, JitError> {
+    let regalloc = if real_time {
+        "backtracking"
+    } else {
+        "single_pass"
+    };
     // Development backend: compile fast; the release path stays on rustc/LLVM.
     // The IR is validated above (`Module::validate`) and the differential
     // tests run debug builds with Cranelift's verifier on, so release builds
@@ -179,7 +188,7 @@ pub(crate) fn new_jit_module() -> Result<JITModule, JitError> {
     };
     for (k, v) in [
         ("opt_level", "none"),
-        ("regalloc_algorithm", "single_pass"),
+        ("regalloc_algorithm", regalloc),
         ("enable_verifier", verifier),
         // IR v1.10 carries i128/u128 in signatures. Cranelift refuses
         // otherwise (panic, not JitError); this is the LLVM-compatible pair
@@ -271,7 +280,7 @@ pub(crate) fn first_thread_use(ir: &Module) -> Option<&str> {
 /// Compile every function of `ir`.
 pub fn compile(ir: &Module) -> Result<Compiled, JitError> {
     ir.validate().map_err(JitError::Invalid)?;
-    let mut module = new_jit_module()?;
+    let mut module = new_jit_module(false)?;
     let all: Vec<usize> = (0..ir.functions.len()).collect();
     let slots: Vec<u32> = (0..ir.functions.len() as u32).collect();
     let mut messages = Vec::new();
