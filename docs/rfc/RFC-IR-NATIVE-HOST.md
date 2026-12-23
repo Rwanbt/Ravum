@@ -4,6 +4,7 @@
 |---|---|
 | Identifiant | `RFC-IR-NATIVE-HOST` (numéro d'ADR seulement après acceptation) |
 | Statut | **`PROPOSED`** — seul le lot 1 est implémenté (accord du responsable, limité à ce lot) ; aucune acceptation de la RFC, D1a inchangée, lots 2 à 4 non implémentés |
+| Portée 1.0 | DEC-1223-8 (2026-12-23) : la 1.0 reste au lot 1 ; la suite n'est pas rejetée, elle est reportée après 1.0 |
 | Date | 2026-12-22 |
 | Auteur | agent de développement |
 | Modifierait | D1a (DECISIONS-2026-12-06) : « pas de FFI directe depuis l'IR/JIT » |

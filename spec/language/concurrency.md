@@ -12,7 +12,7 @@
 | ID | Règle | Niveau |
 |---|---|---|
 | CONC-1.1 | Un programme qui n'appelle pas `thread::spawn` s'exécute sur **un seul** thread, séquentiellement. Avec `spawn`, il exécute plusieurs threads ([`stdlib.md`](stdlib.md) §18). | MUST |
-| CONC-1.2 | Les **seules** primitives de concurrence sont `thread::spawn`, `thread::join` et les canaux de `std::sync`. Il n'existe ni `Mutex`, ni `RwLock`, ni `Arc`, ni `atomic`, ni `select`, ni `sleep`, ni domaine parallèle ; `async`/`await` attend la phase 2. | MUST |
+| CONC-1.2 | Les **seules** primitives de concurrence sont `thread::spawn`, `thread::join` et les canaux de `std::sync`. Il n'existe ni `Mutex`, ni `RwLock`, ni `Arc`, ni `atomic`, ni `select`, ni `sleep`, ni domaine parallèle ; `async`/`await` et `std::task` sont décrits en §6 (DEC-1223-6). | MUST |
 | CONC-1.3 | Le groupe d'effets `thread` marque toute fonction qui crée un thread ou utilise un canal. `async` marque toute `async fn` et tout appel de `std::task` (§6, D-19-9) ; `rt` est réservé, sans sémantique ([`effects.md`](effects.md)). | MUST |
 | CONC-1.4 | La seule « concurrence » possible est **externe** au langage : plusieurs processus `ravum-lang run` lancés par l'utilisateur. Ils ne partagent aucun état mémoire ; les interactions passent par le système de fichiers ou les E/S standard, hors du modèle Ravum. | MUST |
 | CONC-1.5 | Aucun programme Ravum ne peut créer, lire ou écrire un état **mutable partagé** entre deux threads : une valeur est déplacée dans un thread (STD-18.3) ou envoyée par un canal, jamais partagée. | MUST |

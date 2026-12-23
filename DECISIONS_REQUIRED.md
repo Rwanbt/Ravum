@@ -354,8 +354,9 @@ signature), `T12` (Go/No-Go), `D-2026-11-14-6` (clôture T6/T9) et
 
 ## En attente au 2026-12-23 — relevé après les PR #338 à #346
 
-Aucune de ces questions n'est tranchée ici. Constats faits sur `dev` ;
-les recommandations n'ont pas de valeur de décision.
+**Tranchées le 2026-12-23** par le responsable, selon la recommandation de
+chaque ligne : [`DECISIONS-2026-12-23.md`](docs/decision/DECISIONS-2026-12-23.md).
+Le tableau garde les constats d'avant ces décisions.
 
 | ID | Question | Recommandation | Sans décision |
 |---|---|---|---|

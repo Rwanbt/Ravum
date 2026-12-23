@@ -39,7 +39,7 @@ Le design §5 énumère les limites de l'itération. Une liste en prose se perd 
 | `#[...]`, `#![...]` | attributs, `derive`, `repr`, `allow` | `E-UNSUPPORTED-ATTR` | parse | aucune (pas de métadonnées) |
 | Macros déclaratives | `macro_rules! m { ... }` | `E-UNSUPPORTED-MACRO` | parse | fonction |
 | Macros procédurales | `#[proc_macro]` | `E-UNSUPPORTED-MACRO` | parse | aucune |
-| Invocations de macro | `println!(...)`, `vec![...]` | `E-PARSE-UNEXPECTED` (macro) | parse | fonctions `std` |
+| Invocations de macro | `println!(...)`, `vec![...]` | `E-UNSUPPORTED-MACRO` | parse | fonctions `std` |
 | `impl` sur type étranger | `impl i32 { ... }` | `E-RES-IMPL-SELF-TYPE` | resolve | fonction libre |
 | Types récursifs infinis | `struct N { next: Option<N> }` | `E-TYP-RECURSIVE` (R) | types | `Vec<T>` (indirection interne) |
 | `str` seul | `fn f(s: str)` | `E-RES-UNKNOWN` | resolve | `&str` |
@@ -121,7 +121,8 @@ fn f(v: Vec<i32>) {
 | Annulation / timeout | `select`, `recv_timeout` | `E-RES-UNKNOWN` | resolve | aucune |
 | Hard-RT certifié | profil `hard_rt`, WCET | `E-PARSE-EXPECTED` (profil inconnu → exit `2`) | CLI | `rt` **expérimental**, non certifié |
 | Thread audio / callback | API hôte, `process` audio | `E-RES-UNKNOWN` | resolve | hors périmètre |
-| Hot reload / hot swap | chargement de module compilé | `UNSUPPORTED` explicite (T8) | CLI | redémarrage manuel |
+| Remplacement à chaud pendant une exécution | adoption d'une édition tant que le programme ne rend pas la main (boucle sans fin) | l'ancienne version continue (DEC-1223-7) | outil (`watch --backend jit`) | `watch --reload` ([`reload.md`](reload.md)) pour les programmes à `State`/`step` |
+| Chargement de module par le programme | API de plugin, `dlopen` | `E-RES-UNKNOWN` | resolve | dépendances `path` |
 | Profil `total` / terminaison garantie | `@total`, preuve de variant | `E-UNSUPPORTED-ATTR` | parse | aucune garantie |
 
 > Le groupe d'effet `rt` est **déclarable** mais sans sémantique ([`effects.md`](effects.md) EFF-1.1, Q-EFF-3) : il ne certifie rien.
@@ -201,4 +202,4 @@ Ces éléments sont souvent supposés `UNSUPPORTED` à tort :
 - **Q-UNS-2 (résolue par le Lead)** — `static` et `type` sont **réservés** (`E-UNSUPPORTED-TOKEN` à l'usage) ; `ref`, `dyn` sont des **identifiants valides** : `dyn T` → `E-RES-UNKNOWN`, `ref x` en pattern → `E-PARSE-EXPECTED`. `await` est un mot-clé depuis D-19-9 (2026-11-19).
 - **Q-UNS-3** — Les fonctionnalités de plateforme (GPU, mobile, `no_std`, WASM navigateur) n'ont **aucun** code de diagnostic : elles sont absentes du CLI, ou refusées comme cible (`wasm32-unknown-unknown` → exit 2). `wasm32-wasip1` est supporté et n'est donc pas concerné. Faut-il une sous-commande `ravum-lang targets` listant explicitement `UNSUPPORTED` pour éviter l'ambiguïté « ça n'existe pas » vs « ce n'est pas fait » ?
 - **Q-UNS-4** — `impl Trait`, `dyn`, `where` sont refusés avec des codes distincts ; `Box`/`Rc` avec `E-RES-UNKNOWN`. Cette granularité hétérogène est-elle acceptable pour les agents qui réparent ? Recommandation : oui, mais le message doit toujours nommer la fonctionnalité.
-- **Q-UNS-5** — Le hot swap est `UNSUPPORTED` alors qu'il est un objectif produit (`docs/specs/03`). Il doit rester hors de `spec/language/` (c'est une propriété de runtime/daemon) ; à clarifier dans le design pour éviter une promesse implicite.
+- **Q-UNS-5 (résolue, DEC-1223-6/7)** — Le remplacement à chaud est une fonction de l'outil, pas du langage : [`reload.md`](reload.md) décrit `watch --reload`. En 1.0, `watch --backend jit` remplace le code entre deux exécutions ; l'adoption aux points de suspension (IRS-6 complet) est reportée en 1.1.
