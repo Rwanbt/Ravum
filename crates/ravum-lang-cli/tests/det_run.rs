@@ -286,7 +286,7 @@ fn record_then_replay_serves_the_recorded_inputs_and_performs_no_io() {
     );
     let text = fs::read_to_string(&journal).unwrap();
     assert!(
-        text.starts_with("ravum-rvlog-1\tseed=0\tbuild=sha256:"),
+        text.starts_with("ravum-rvlog-2\tseed=0\tbuild=sha256:"),
         "{text}"
     );
     assert_eq!(text.lines().count(), 4, "header + 3 events: {text}");
@@ -307,8 +307,8 @@ fn record_then_replay_serves_the_recorded_inputs_and_performs_no_io() {
         .lines()
         .map(|l| {
             if l.starts_with("1\t") {
-                let f: Vec<&str> = l.splitn(4, '\t').collect();
-                format!("{}\t{}\t0000000000000000\t{}", f[0], f[1], f[3])
+                let f: Vec<&str> = l.splitn(5, '\t').collect();
+                format!("{}\t{}\t{}\t0000000000000000\t{}", f[0], f[1], f[2], f[4])
             } else {
                 l.to_string()
             }
@@ -526,8 +526,8 @@ fn a_recorded_async_server_replays_without_any_socket() {
         .lines()
         .map(|l| {
             if l.contains("\thttp::respond_async\t") {
-                let f: Vec<&str> = l.splitn(4, '\t').collect();
-                format!("{}\t{}\t0000000000000000\t{}", f[0], f[1], f[3])
+                let f: Vec<&str> = l.splitn(5, '\t').collect();
+                format!("{}\t{}\t{}\t0000000000000000\t{}", f[0], f[1], f[2], f[4])
             } else {
                 l.to_string()
             }

@@ -1,8 +1,9 @@
 # `--profile det --record` : blocage avec threads et réseau
 
 Date : 2026-12-22. Base : `dev` `a795936` + tests de parité (`9adf3ad`, HEAD
-`fd625ed`). Linux x86_64. **Statut : reproduit, non corrigé, décision du
-responsable requise.**
+`fd625ed`). Linux x86_64. **Statut : option A retenue par le
+responsable (DEC-1223-1, 2026-12-23) et implémentée ; voir la RFC §2.4. Le
+reste de ce rapport décrit l’état avant correction.**
 
 ## Reproduction
 

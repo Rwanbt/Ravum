@@ -278,7 +278,7 @@ fn run_native(
             crate::args::Journal::Record(path) => {
                 let seed = det_seed.unwrap_or(0);
                 let header = format!(
-                    "ravum-rvlog-1\tseed={seed}\tbuild=sha256:{build}\tplatform={platform}"
+                    "ravum-rvlog-2\tseed={seed}\tbuild=sha256:{build}\tplatform={platform}"
                 );
                 // DET-14: the journal holds what the program read.
                 eprintln!(
@@ -301,13 +301,21 @@ fn run_native(
                 };
                 let header = text.lines().next().unwrap_or("");
                 let fields: Vec<&str> = header.split('\t').collect();
+                if fields.first() == Some(&"ravum-rvlog-1") {
+                    util::err(format!(
+                        "run: the journal `{}` has the old format ravum-rvlog-1, which does \
+                         not record the thread order; record it again (ravum-rvlog-2)",
+                        util::pretty_path(path)
+                    ));
+                    return util::EXIT_USAGE;
+                }
                 let seed = fields
                     .iter()
                     .find_map(|f| f.strip_prefix("seed="))
                     .and_then(|s| s.parse::<u64>().ok());
                 let expected_build = format!("build=sha256:{build}");
                 let expected_platform = format!("platform={platform}");
-                let matches = fields.first() == Some(&"ravum-rvlog-1")
+                let matches = fields.first() == Some(&"ravum-rvlog-2")
                     && fields.contains(&expected_build.as_str())
                     && fields.contains(&expected_platform.as_str());
                 match (seed, matches) {

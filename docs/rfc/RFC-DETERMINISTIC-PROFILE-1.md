@@ -73,6 +73,25 @@ ravum-lang run --profile det --replay session.rvlog            # E/S servies par
 | DET-14 | Le journal peut contenir des données sensibles (fichiers lus, requêtes reçues) : il n'est jamais écrit sans `--record` explicite, et le rapport le signale. | MUST |
 | DET-15 | L'ordonnancement (DET-4) et l'horloge virtuelle sont rejoués depuis la graine, pas journalisés ; le journal ne contient que les E/S. | MUST |
 
+### 2.4 Amendement du 2026-12-23 (DEC-1223-1) : réseau et threads
+
+Décision du responsable : sous `--record`, un appel réseau bloquant gardait le
+tour et le programme ne terminait jamais
+(`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`). Les règles suivantes
+amendent DET-4, DET-13 et DET-15 ; le reste est inchangé.
+
+| ID | Amendement | Niveau |
+|---|---|---|
+| DET-4 | Sous `--record`/`--replay`, s'il reste plusieurs threads non terminés, les appels bloquants `net::accept`, `connect`, `read_line`, `read_exact`, `write_str` et `http::read_request`, `respond`, `get`, `post` sont aussi des points d'ordonnancement : le thread rend le tour, exécute l'appel, puis ne reprend qu'à une décision de l'ordonnanceur. Les formes `*_async` ne sont pas des points d'ordonnancement : interrogées alors que plusieurs threads ne sont pas terminés, elles arrêtent le programme (`panic`, code 1). | MUST |
+| DET-13 | Le format est `ravum-rvlog-2` : une ligne par événement, champs séparés par des tabulations `rang, thread, nom, digest, résultat` ; la reprise d'un thread après un appel bloquant est l'événement `det::resume`, dont le champ `digest` est le numéro de la décision. Un journal `ravum-rvlog-1` est refusé avant exécution avec un message (exit 2) ; une dernière ligne incomplète est refusée. | MUST |
+| DET-15 | Les choix de l'ordonnanceur et l'horloge virtuelle sont rejoués depuis la graine ; le journal contient les E/S et, pour chaque appel bloquant ayant rendu le tour, le thread et la décision de reprise. Au rejeu, aucune E/S réseau réelle ; un thread, une décision ou un appel qui ne correspond pas est une divergence (DET-11). | MUST |
+
+Limites : DET-6 couvre l'interblocage de l'ordonnanceur. À l'enregistrement, un
+appel réseau qui ne se termine jamais (aucun client, ou deux threads qui lisent
+chacun la connexion de l'autre) attend comme sans `det`. Le journal n'est pas
+authentifié : un *résultat* modifié à la main est servi tel quel, et n'est
+détecté que s'il change un appel suivant.
+
 ## 3. Tests prévus
 
 - **DET-T1** même graine ⇒ même sortie : programme à 4 threads et canaux
