@@ -32,16 +32,22 @@ fn publication(tag: &str, source: &str, args: &[&str]) -> (i32, String, String) 
     )
 }
 
-/// Both in-process engines, which must agree.
-fn engines(source: &str, seed: u64) -> (RunOutcome, String) {
+/// The interpreter then the JIT, each with what it printed.
+fn each_engine(source: &str, seed: u64) -> [(RunOutcome, String); 2] {
     let ir = compile_source(source).unwrap();
     let host = || StdHost::new(vec!["mixed".into()]);
     let (r, out) = run_with_host_seeded(&ir, "main", DEFAULT_STEPS, &mut host(), seed);
     let jit = ravum_lang_jit::compile(&ir).unwrap();
     let (rj, outj) = jit.run_with_host_seeded("main", DEFAULT_STEPS, &mut host(), seed);
+    [(r, out.stdout), (rj, outj.stdout)]
+}
+
+/// Both in-process engines, which must agree.
+fn engines(source: &str, seed: u64) -> (RunOutcome, String) {
+    let [(r, out), (rj, outj)] = each_engine(source, seed);
     assert_eq!(rj.render(), r.render(), "jit, seed {seed}");
-    assert_eq!(outj.stdout, out.stdout, "jit, seed {seed}");
-    (r, out.stdout)
+    assert_eq!(outj, out, "jit, seed {seed}");
+    (r, out)
 }
 
 fn same_as_det(tag: &str, source: &str) {
@@ -269,20 +275,28 @@ fn main() -> () effects(io, thread, net, alloc, async, panic) {
 fn a_blocking_socket_call_in_a_task_holds_its_thread() {
     let (code, stdout, stderr) = publication("net", SOCKETS, &[]);
     assert_eq!(code, 0, "{stderr}");
-    let (r, out) = engines(SOCKETS, 0);
-    assert!(matches!(r, RunOutcome::Value(_)), "{}", r.render());
-    // `run` uses real threads: only the order within each thread is fixed.
-    for thread in [
-        &["sent", "answer", "other", "ok"][..],
-        &["got", "wrote", "ok"],
-    ] {
-        let of = |text: &str| {
-            text.lines()
-                .filter(|l| thread.contains(l))
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(of(&stdout), thread, "publication");
-        assert_eq!(of(&out), thread, "engines");
+    // Real sockets: neither `run` nor the in-process engines fix the order
+    // between the two threads, only the order within each.
+    let mut outputs = vec![("publication", stdout)];
+    for (engine, (r, out)) in ["interpreter", "jit"]
+        .into_iter()
+        .zip(each_engine(SOCKETS, 0))
+    {
+        assert!(
+            matches!(r, RunOutcome::Value(_)),
+            "{engine}: {}",
+            r.render()
+        );
+        outputs.push((engine, out));
+    }
+    for (engine, text) in &outputs {
+        for thread in [
+            &["sent", "answer", "other", "ok"][..],
+            &["got", "wrote", "ok"],
+        ] {
+            let of: Vec<&str> = text.lines().filter(|l| thread.contains(l)).collect();
+            assert_eq!(of, thread, "{engine}");
+        }
+        assert_eq!(text.lines().count(), 6, "{engine}: {text}");
     }
 }
