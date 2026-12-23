@@ -478,6 +478,14 @@ impl Target {
 
 type Snapshot = Vec<(PathBuf, Option<Vec<u8>>)>;
 
+fn refusal_status(session: Option<&Session>) -> &'static str {
+    if session.is_some() {
+        "previous version kept"
+    } else {
+        "no version active"
+    }
+}
+
 fn rebuild(
     target: &mut Target,
     entry: Option<&str>,
@@ -501,7 +509,10 @@ fn rebuild(
         // Keep the newest observed bytes so the next poll retries that snapshot.
         *seen = current;
     }
-    say("[ravum] sources did not stabilize; previous version kept");
+    say(&format!(
+        "[ravum] sources did not stabilize; {}",
+        refusal_status(session.as_ref())
+    ));
     false
 }
 
@@ -532,6 +543,7 @@ fn attempt(
     mut fresh: impl FnMut(&Target) -> bool,
 ) -> bool {
     let started = Instant::now();
+    let status = refusal_status(session.as_ref());
     let compiled = match target {
         Target::Package(w) => match compile_package(w, snapshot, entry_opt, incr) {
             Ok(ir) => Ok(ir),
@@ -549,10 +561,7 @@ fn attempt(
                 .as_deref()
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
             else {
-                say(&format!(
-                    "[ravum] cannot read {}; previous version kept",
-                    file.display()
-                ));
+                say(&format!("[ravum] cannot read {}; {status}", file.display()));
                 return false;
             };
             compile_incremental(src, entry_opt, incr).map_err(|e| {
@@ -567,7 +576,7 @@ fn attempt(
     let ir = match compiled {
         Ok(ir) => ir,
         Err((CompileError::Rejected(_), lines)) => {
-            say("[ravum] rejected by the checker; previous version kept");
+            say(&format!("[ravum] rejected by the checker; {status}"));
             for d in lines {
                 say(&format!("  {d}"));
             }
@@ -575,7 +584,7 @@ fn attempt(
         }
         Err((CompileError::Lower(LowerError::Unsupported(what)), _)) => {
             say(&format!(
-                "[ravum] not supported by the jit backend: {what}; previous version kept \
+                "[ravum] not supported by the jit backend: {what}; {status} \
                  (use the default backend for this program)"
             ));
             return false;
@@ -591,9 +600,7 @@ fn attempt(
             return false;
         }
         Err((CompileError::Lower(e), _)) => {
-            say(&format!(
-                "[ravum] internal lowering error: {e}; previous version kept"
-            ));
+            say(&format!("[ravum] internal lowering error: {e}; {status}"));
             return false;
         }
     };
@@ -625,7 +632,7 @@ fn attempt(
                     true
                 }
                 Err(r) => {
-                    say(&format!("[ravum] refused: {r}"));
+                    say(&format!("[ravum] refused: {r}; {status}"));
                     false
                 }
             }
