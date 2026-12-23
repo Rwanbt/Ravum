@@ -455,6 +455,7 @@ pub(super) struct OwnChecker<'a> {
 mod checker_a;
 mod checker_b;
 mod state;
+pub(crate) use state::mentions_def;
 use state::*;
 pub use state::{held_params, holds_resource, is_copy_type};
 

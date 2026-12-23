@@ -735,7 +735,7 @@ pub fn recv<T>(receiver: &Receiver<T>) -> Option<T> effects(thread)
 
 | ID | Sémantique | Niveau |
 |---|---|---|
-| STD-18.1 | Un type est **transférable** s'il ne contient aucune référence (`&T`, `&mut T`, `&str`, tranche) hors des champs de types nominaux, qui ne peuvent porter que `&'static str` ([`types.md`](types.md) TYP-6.3). Le paramètre et le résultat d'un `spawn`, et l'élément d'un canal, doivent être transférables ; sinon `E-CONC-NOT-TRANSFERABLE`. | MUST |
+| STD-18.1 | Un type est **transférable** s'il ne contient aucune référence (`&T`, `&mut T`, `&str`, tranche) hors des champs de types nominaux, qui ne peuvent porter que `&'static str` ([`types.md`](types.md) TYP-6.3). Une `Future` n'est **jamais** transférable (DEC-1223-4) : un type qui en contient une (directement, en argument de type, ou dans un champ ou une variante d'un type utilisateur) ne l'est pas non plus. Le paramètre et le résultat d'un `spawn`, et l'élément d'un canal, doivent être transférables ; sinon `E-CONC-NOT-TRANSFERABLE`. | MUST |
 | STD-18.2 | `thread::spawn(f, arg)` exige que `f` **nomme** une fonction libre non générique, non `extern`, d'exactement un paramètre ; sinon `E-CONC-SPAWN-TARGET`. Aucune fonction n'est une valeur ailleurs (EXPR, `E-TYP-CALL`). | MUST |
 | STD-18.3 | `arg` est **déplacé** dans le thread : toute utilisation ultérieure est `E-OWN-USE-AFTER-MOVE`. | MUST |
 | STD-18.4 | Les effets de `f` sont ceux de l'appelant de `spawn`, en plus de `thread` et `alloc` ([`effects.md`](effects.md) §2). | MUST |

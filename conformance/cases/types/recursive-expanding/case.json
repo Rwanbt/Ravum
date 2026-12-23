@@ -1,0 +1,8 @@
+{
+  "id": "types/recursive-expanding",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-RECURSIVE"
+  ],
+  "notes": "TYP-10.9 (DEC-1223-5): each level names a larger instance."
+}

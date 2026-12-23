@@ -3703,7 +3703,8 @@ impl<'a> FnLower<'a> {
                 self.loops.pop();
                 self.set_term(Term::Jump(head));
                 self.switch_to(exit);
-                Ok(self.unit())
+                let unit = self.unit();
+                self.after_call(e, unit)
             }
             ExprKind::For { pat, iter, body } => self.for_range(pat, iter, body),
             ExprKind::Break => {
@@ -3776,8 +3777,8 @@ impl<'a> FnLower<'a> {
         }
     }
 
-    /// TYP-1.6: a call of type `!` never returns, so it coerces to any type:
-    /// nothing after it is emitted.
+    /// TYP-1.6: a call or a `loop` of type `!` never yields, so it coerces to
+    /// any type: nothing after it is emitted.
     fn after_call(&mut self, e: &Expr, value: Local) -> R<Local> {
         if !self.dead && self.type_of(e)? == Type::Never {
             self.terminate(Term::Unreachable);

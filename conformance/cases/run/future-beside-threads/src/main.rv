@@ -1,0 +1,28 @@
+use std::io;
+use std::task;
+use std::thread;
+
+struct Pending { value: Future<i64> }
+
+async fn one() -> i64 {
+    1
+}
+
+fn double(n: i64) -> i64 {
+    n * 2
+}
+
+async fn total(p: Pending) -> i64 {
+    let h = thread::spawn(double, 1);
+    let v: i64 = p.value.await;
+    v + thread::join(h)
+}
+
+async fn run() -> () {
+    let n: i64 = total(Pending { value: one() }).await;
+    io::println(&n.to_string());
+}
+
+fn main() {
+    task::block_on(run());
+}

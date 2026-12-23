@@ -264,7 +264,12 @@ pub(super) fn field_type(ty: &Type, name: &str, facts: &Facts) -> Type {
 /// Whether a value of `ty` holds one of `defs`, directly, in a type argument,
 /// or in a field or variant of a user type (`seen` guards recursive types).
 /// A `Handle<T>` holds no `T`.
-fn mentions_def(ty: &Type, facts: &Facts, defs: &[NodeId], seen: &mut Vec<NodeId>) -> bool {
+pub(crate) fn mentions_def(
+    ty: &Type,
+    facts: &Facts,
+    defs: &[NodeId],
+    seen: &mut Vec<NodeId>,
+) -> bool {
     let mut any = |t: &Type| mentions_def(t, facts, defs, seen);
     match ty {
         Type::Nominal { def, args, .. } => {

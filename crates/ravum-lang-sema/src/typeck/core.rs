@@ -560,6 +560,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         for (module, id, decl_span, f, self_ty, generics) in methods {
             self.check_fn(module, id, decl_span, f, Some((self_ty, generics)));
         }
+        self.check_channel_elements();
         self.finalize_inference();
     }
 
@@ -826,16 +827,13 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         // G-5.11 / TYP-1.6: a function declared `-> !` must have a divergent
         // body. `compatible` treats `!` as bottom in both directions, so the
         // normal body check below cannot catch a body that has type `()`.
-        // EXPR-5.11/6.7/G-6.19 type `loop`/`while`/`for` as `()`, even when the
-        // loop diverges, so only `panic`, `return` or a call to a divergent
-        // function can make the body divergent.
+        // EXPR-6.7: `while`, `for` and a `loop` with a `break` have type `()`.
         if matches!(ret, Type::Never) && !matches!(body_ty, Type::Never | Type::Error) {
             self.error(
                 "E-TYP-RETURN",
                 f.body.span,
-                "a function returning `!` requires a divergent body; `loop`/`while`/`for` \
-                 have type `()` (EXPR-5.11/6.7), so use `panic`, `return` or a call to a \
-                 divergent function"
+                "a function returning `!` requires a divergent body: use `panic`, a `loop` \
+                 without `break`, `return` or a call to a divergent function"
                     .to_string(),
             );
         }
@@ -969,11 +967,12 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 // A loop is a statement, never a value (G-6.19, F-SYN-019/033).
                 // Without this check `let x = while c { 1 };` type-checks as `()`
                 // and silently binds a unit, which the specification forbids.
-                if let Some(init) = lets.init.as_ref() {
-                    if matches!(
-                        init.kind,
-                        ExprKind::While { .. } | ExprKind::Loop { .. } | ExprKind::For { .. }
-                    ) {
+                let init_ty = lets
+                    .init
+                    .as_ref()
+                    .map(|e| self.check_expr(e, declared.as_ref()));
+                if let (Some(init), Some(ty)) = (lets.init.as_ref(), &init_ty) {
+                    if super::expr::is_unit_loop(init, ty) {
                         self.error(
                             "E-TYP-STATEMENT-VALUE",
                             init.span,
@@ -983,10 +982,6 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         );
                     }
                 }
-                let init_ty = lets
-                    .init
-                    .as_ref()
-                    .map(|e| self.check_expr(e, declared.as_ref()));
                 let final_ty = match (&declared, &init_ty) {
                     (Some(d), Some(i)) => {
                         let span = lets.init.as_ref().map(|e| e.span).unwrap_or(stmt.span);
@@ -1073,12 +1068,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         // are not value expressions. They are allowed as direct statements and
         // as the tail of a `()` block, not as arguments, fields, assignment
         // values, match arms/scrutinees or repeated array values.
-        if self.value_position > 0
-            && matches!(
-                expr.kind,
-                ExprKind::While { .. } | ExprKind::Loop { .. } | ExprKind::For { .. }
-            )
-        {
+        self.expr_spans.insert(expr.id, expr.span);
+        let ty = self.check_expr_inner(expr, expected);
+        if self.value_position > 0 && super::expr::is_unit_loop(expr, &ty) {
             self.error(
                 "E-TYP-STATEMENT-VALUE",
                 expr.span,
@@ -1086,8 +1078,6 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     .to_string(),
             );
         }
-        self.expr_spans.insert(expr.id, expr.span);
-        let ty = self.check_expr_inner(expr, expected);
         // TYP-1.6: `!` is not inhabitable, so it must never become a type
         // argument (`Option<!>`, `Result<!, E>`, `W<!>`). The bottom type only
         // coerces towards an expected type; when an aggregate constructor or

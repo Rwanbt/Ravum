@@ -1,5 +1,6 @@
 fn stop() -> ! {
     loop {
+        break;
     }
 }
 

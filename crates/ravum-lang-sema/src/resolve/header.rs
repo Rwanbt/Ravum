@@ -1257,6 +1257,7 @@ pub(crate) fn compute_copy_and_recursive_types(
         );
         flags.insert(def, is_copy);
     }
+    report_expanding_types(world, facts, &reported, diags);
     for (def, is_copy) in flags {
         if let Some(info) = facts.structs.get_mut(&def) {
             info.is_copy = is_copy;

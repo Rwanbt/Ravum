@@ -1,0 +1,16 @@
+use std::thread;
+
+async fn one() -> i64 {
+    1
+}
+
+fn make(n: i64) -> Option<Vec<Future<i64>>> {
+    let mut v = Vec::new();
+    v.push(one());
+    Some(v)
+}
+
+fn main() {
+    let h = thread::spawn(make, 0);
+    drop(h);
+}

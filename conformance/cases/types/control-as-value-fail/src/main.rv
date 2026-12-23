@@ -7,15 +7,20 @@ struct Holder {
 
 fn main() {
     takes_unit(loop {
+        break;
     });
     let mut unit: () = ();
     unit = loop {
+        break;
     };
     let holder = Holder { value: loop {
+        break;
     } };
     let array = [loop {
+        break;
     }; 3];
     match (loop {
+        break;
     }) {
         _ => (),
     }

@@ -133,7 +133,7 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-TYP-BREAK-OUTSIDE` | types | `break`/`continue` hors boucle |
 | `E-TYP-RANGE` | types | bornes de plage de types différents ou non entières, plage ouverte ou `..=` dans un `for` |
 | `E-TYP-ARRAY-REPEAT` | types | `[e; n]` invalide (n non littéral/0, `e` non `Copy`), longueur de tableau invalide |
-| `E-TYP-RECURSIVE` | types | type infini sans indirection (`struct Node { next: Option<Node> }`) |
+| `E-TYP-RECURSIVE` | types | type infini sans indirection (`struct Node { next: Option<Node> }`), ou récursion à expansion infinie (`struct N<T> { kids: Vec<N<Vec<T>>> }`, [`types.md`](types.md) TYP-10.9) |
 | `E-TYP-CONST` | types | `const` non constant ou évaluation de constante en erreur (débordement, /0) |
 
 ### 3.5 Propriété et emprunts
@@ -164,7 +164,7 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-CONC-SPAWN-TARGET` | types | le premier argument de `thread::spawn` ne nomme pas une fonction libre non générique à un paramètre ([`stdlib.md`](stdlib.md) STD-18.2) |
 | `E-CONC-AWAIT-OUTSIDE` | types | `.await` hors d'une `async fn` ([`concurrency.md`](concurrency.md) CONC-6.1) |
 | `E-CONC-REF-ACROSS-AWAIT` | types | référence liée dans une `async fn` : paramètre, `let`, motif ou résultat (CONC-6.3) |
-| `E-CONC-NOT-TRANSFERABLE` | types | type contenant une référence passé entre threads : paramètre ou résultat d'un `spawn`, élément d'un canal ([`stdlib.md`](stdlib.md) STD-18.1) |
+| `E-CONC-NOT-TRANSFERABLE` | types | type contenant une référence passé entre threads : paramètre ou résultat d'un `spawn`, élément d'un canal ; ou type contenant une `Future` à ces mêmes places (DEC-1223-4) ([`stdlib.md`](stdlib.md) STD-18.1) |
 
 ### 3.6.2 Rechargement à chaud
 

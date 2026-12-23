@@ -41,7 +41,7 @@ Le design §5 énumère les limites de l'itération. Une liste en prose se perd 
 | Macros procédurales | `#[proc_macro]` | `E-UNSUPPORTED-MACRO` | parse | aucune |
 | Invocations de macro | `println!(...)`, `vec![...]` | `E-UNSUPPORTED-MACRO` | parse | fonctions `std` |
 | `impl` sur type étranger | `impl i32 { ... }` | `E-RES-IMPL-SELF-TYPE` | resolve | fonction libre |
-| Types récursifs infinis | `struct N { next: Option<N> }` | `E-TYP-RECURSIVE` (R) | types | `Vec<T>` (indirection interne) |
+| Types récursifs infinis | `struct N { next: Option<N> }`, `struct N<T> { kids: Vec<N<Vec<T>>> }` (TYP-10.9) | `E-TYP-RECURSIVE` | types | `Vec<T>` (indirection interne) |
 | `str` seul | `fn f(s: str)` | `E-RES-UNKNOWN` | resolve | `&str` |
 | `Box<T>`, `Rc<T>`, `Cell<T>` | toute utilisation | `E-RES-UNKNOWN` | resolve | `String`/`Vec`/types nominaux |
 | Type `!` nommé en retour non divergent | `fn f() -> !` avec corps qui termine | `E-TYP-RETURN` | types | `!` réservé à `exit`/`panic` |
