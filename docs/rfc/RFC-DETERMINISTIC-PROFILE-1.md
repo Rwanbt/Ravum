@@ -51,7 +51,7 @@ un refus statique et une exécution virtualisée.
 | DET-5 | `test --profile det --seeds N` exécute chaque test pour les graines `0..N` ; un échec affiche la graine (`seed=<k>`) et `run --seed <k>` le reproduit. | MUST |
 | DET-6 | Interblocage sous `det` (aucun thread prêt, aucun futur réveillable) : arrêt immédiat avec `panic: deadlock (det, seed=<k>)` et code `1`, au lieu d'une attente infinie. | MUST |
 | DET-7 | Le rapport de profil déclare spécification, profil `det`, graine(s), plateforme, et résultat `PASS`/`FAIL` pour ces graines, jamais `PROVED` (EFF-6.7). Le déterminisme entre plateformes n'est **pas** garanti (flottants `libm`, Q-STD-6). | MUST |
-| DET-8 | Le JIT et l'interpréteur de l'IR, qui n'ont ni threads ni horloge, sont déterministes par construction ; `det` n'y change rien. | MUST |
+| DET-8 | Le JIT et l'interpréteur de l'IR exécutent les fils et les tâches à tour de rôle sous leur propre ordonnanceur à graine ([`RFC-IR-DET-SCHEDULER`](RFC-IR-DET-SCHEDULER.md), DEC-1221) ; l'option `det` de la publication ne les modifie pas (mis à jour le 2026-12-23, DEC-1223-6). | MUST |
 
 ### 2.3 Enregistrement et rejeu des E/S (`--record` / `--replay`)
 
