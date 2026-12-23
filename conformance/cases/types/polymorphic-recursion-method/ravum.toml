@@ -1,0 +1,4 @@
+[package]
+name = "polymorphic-recursion-method"
+version = "0.1.0"
+edition = "core-1.0"

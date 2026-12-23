@@ -1,0 +1,9 @@
+struct C<T> { value: T }
+
+fn take(s: String) {}
+
+fn main() {
+    let c: C<String> = C { value: String::from("a") };
+    take(c.value);
+    take(c.value);
+}

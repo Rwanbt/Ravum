@@ -1233,6 +1233,7 @@ fn fact_item_paths_are_rewritten_into_emitted_modules() {
         index,
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+        loops: Default::default(),
     };
     assert_eq!(
         emitter.rewrite_fact_path("crate::area"),
@@ -1607,6 +1608,7 @@ fn syntactic_types_render_slices_constant_lengths_and_a_bare_str() {
         index: Index::build(&checked),
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+        loops: Default::default(),
     };
     assert_eq!(
         emitter
@@ -1639,6 +1641,7 @@ fn a_planned_path_that_is_not_an_element_path_is_an_invariant_failure() {
         index: Index::build(&checked),
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+        loops: Default::default(),
     };
     let _ = emitter.planned_path(&literal);
 }
@@ -1666,6 +1669,7 @@ fn a_syntactic_place_needs_a_local_root() {
         index: Index::build(&checked),
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+        loops: Default::default(),
     };
     assert!(emitter.syntactic_place(&self_value).is_none());
     assert!(emitter.syntactic_place(&item).is_none());

@@ -561,6 +561,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             self.check_fn(module, id, decl_span, f, Some((self_ty, generics)));
         }
         self.check_channel_elements();
+        self.check_expanding_instances();
         self.finalize_inference();
     }
 

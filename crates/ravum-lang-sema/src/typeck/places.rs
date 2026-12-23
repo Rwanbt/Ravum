@@ -300,6 +300,11 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 }
             }
         }
+        // The arguments of `impl<T> Foo<T>` are the receiver's, in order.
+        if let Type::Nominal { args: actual, .. } = recv {
+            let type_args = actual.iter().cloned().map(Some).collect();
+            self.record_instance(entry.item, type_args, *name_span);
+        }
         let ret = self.resolve_vars(&substitute(&sig.ret, &subst));
         (entry.item, ret)
     }

@@ -20,6 +20,19 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   Loops with `break`, `while` and `for` keep type `()`.
 
 ### Fixed
+- A channel whose element type is a reference inferred from a later `send` is
+  refused (`E-CONC-NOT-TRANSFERABLE`, CONC-4.1), like the annotated form;
+  `check` accepted it and `build` could fail (E0597).
+- `check` refuses generic recursion with ever larger type arguments
+  (`fn f<T>(x: T) { f(Some(x)) }`, TYP-11.8) with `E-TYP-RECURSIVE`; `rustc`
+  hit its recursion limit when such a function was instantiated. Such a
+  function that nothing called used to build and is now refused too.
+- `break`/`continue` in a `while` condition (it targets the enclosing loop) passed
+  `check` and failed `build` (E0590); the generated Rust now labels that loop.
+- A generic struct field instantiated with a `Copy` type (`c.value` with
+  `c: C<bool>`) is `Copy` for the ownership check: reading it in `if`, `while`,
+  `match`, `&&`, `||`, `!` or a `let` passed `check` and failed `build`, and
+  reading it twice was wrongly refused (`E-OWN-DOUBLE-MOVE`).
 - `run --profile det --record` no longer hangs on multithreaded network
   programs (DEC-1223-1): blocking `net`/`http` calls release the turn and the
   journal records which thread resumes when. New journal format

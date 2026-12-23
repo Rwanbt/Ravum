@@ -1,0 +1,4 @@
+[package]
+name = "generic-field-copy"
+version = "0.1.0"
+edition = "core-1.0"

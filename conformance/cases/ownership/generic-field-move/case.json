@@ -1,0 +1,8 @@
+{
+  "id": "ownership/generic-field-move",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-OWN-USE-AFTER-MOVE"
+  ],
+  "notes": "A String argument keeps the generic field mobile."
+}

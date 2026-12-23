@@ -217,6 +217,7 @@ impl<'a> Generator<'a> {
             index,
             array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
             shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+            loops: Default::default(),
         };
         emitter.verify_ownership_facts()?;
         emitter.run()
@@ -299,6 +300,18 @@ struct Emitter<'a> {
     /// (or unit struct) pattern, so such a local is emitted under another
     /// name (G-6.38: `IDENT` always binds).
     shadowed_names: std::cell::RefCell<BTreeSet<String>>,
+    loops: std::cell::RefCell<LoopLabels>,
+}
+
+/// The loops around the code being emitted. A `break`/`continue` written in a
+/// `while` condition targets the enclosing loop (the condition is not part of
+/// its own loop), which rustc accepts only with a label (E0590).
+#[derive(Default)]
+struct LoopLabels {
+    /// One entry per enclosing loop: whether its label is used.
+    labelled: Vec<bool>,
+    /// Number of loops around the innermost `while` condition being emitted.
+    condition: Option<usize>,
 }
 
 impl<'a> Emitter<'a> {
