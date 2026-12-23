@@ -335,14 +335,6 @@ fn handles_in_positions_the_ir_cannot_drop_are_refused_by_name() {
             other => panic!("accepted or rejected otherwise: {other:?}\n{src}"),
         }
     };
-    // Bound in an inner scope (Rust drops it at the end of the block).
-    let e = refused(
-        "fn main() -> Result<(), Error> effects(net, alloc) {\n    if true {\n        let l: TcpListener = net::listen(\"127.0.0.1:0\")?;\n        drop(l);\n    }\n    Ok(())\n}",
-    );
-    assert!(
-        e.contains("opaque runtime handle `TcpListener` bound in an inner scope"),
-        "{e}"
-    );
     // Named scrutinees require conditional move analysis.
     let e = refused(
         "fn main() -> () effects(io, net, alloc) {\n    let result: Result<TcpListener, Error> = net::listen(\"127.0.0.1:0\");\n    match result {\n        Ok(l) => drop(l),\n        Err(e) => io::println(e.message.as_str()),\n    }\n}",

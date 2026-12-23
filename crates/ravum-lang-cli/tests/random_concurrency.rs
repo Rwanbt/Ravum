@@ -1,9 +1,11 @@
 //! T15 generative oracle for what the other generators do not reach: threads,
-//! tasks, channels, host handles held in `Vec`s and structs, and generic
-//! `impl` blocks, with a trap or an exit injected in part of the programs.
+//! tasks, channels, host handles held in `Vec`s and structs, generic `impl`
+//! blocks, and their mixtures (tasks beside threads and channels, channels of
+//! inner blocks, stored futures, deadlines), with a trap or an exit injected
+//! in part of the programs.
 //! Publication (`run --profile det`) vs IR interpreter vs JIT, for the same
 //! scheduler seed: stdout, exit status and panic message. Not covered: the
-//! network (refused by `det`), timeouts, arenas (see `arena_fuzz`), hot swap.
+//! network (refused by `det`), arenas (see `arena_fuzz`), hot swap.
 //!
 //! Long campaign: `RAVUM_CONC_SEED=0 RAVUM_CONC_COUNT=500
 //! cargo test --release -p ravum-lang-cli --test random_concurrency -- --ignored --nocapture`
@@ -77,8 +79,6 @@ fn program(seed: u64) -> String {
     } else {
         blocks
     };
-    // The IR refuses tasks in a program that also has threads or channels.
-    let tasks = rng.below(4) == 0;
     for b in 0..blocks {
         let workers = 1 + rng.below(4);
         let rounds = 1 + rng.below(5);
@@ -87,11 +87,7 @@ fn program(seed: u64) -> String {
         } else {
             String::new()
         };
-        let kind = if tasks {
-            [1, 4][rng.below(2) as usize]
-        } else {
-            [0, 2, 3][rng.below(3) as usize]
-        };
+        let kind = rng.below(8);
         match kind {
             // Producers on threads, senders held in a `Vec` of a struct.
             0 => {
@@ -101,9 +97,8 @@ fn program(seed: u64) -> String {
                      io::println(\"p{b}\");\n        let sent: bool = sync::send(&job.out, job.base + v);\n        drop(sent);\n    }}\n    \
                      return job.base;\n}}\n"
                 ));
-                // The IR refuses a channel bound in an inner block: own function.
-                items.push_str(&format!(
-                    "fn chan{b}() -> () effects(io, thread, alloc, panic) {{\n        let c: Channel<i64> = sync::channel();\n        \
+                let body = format!(
+                    "        let c: Channel<i64> = sync::channel();\n        \
                      let tx: Sender<i64> = sync::sender(&c);\n        \
                      let mut ends = Ends {{ senders: Vec::new(), workers: Vec::new() }};\n        \
                      for i in 0..{workers} {{ ends.senders.push(sync::clone_sender(&tx)); }}\n        \
@@ -117,9 +112,19 @@ fn program(seed: u64) -> String {
                      None => {{ open = false; }}\n            }}\n        }}\n        \
                      let mut left: bool = true;\n        while left {{\n            match ends.workers.pop() {{\n                \
                      Some(h) => io::println(thread::join(h).to_string().as_str()),\n                \
-                     None => {{ left = false; }}\n            }}\n        }}\n}}\n"
-                ));
-                main.push_str(&format!("    chan{b}();\n"));
+                     None => {{ left = false; }}\n            }}\n        }}\n"
+                );
+                // In its own function, in a block, or in a loop body.
+                match rng.below(3) {
+                    0 => {
+                        items.push_str(&format!(
+                            "fn chan{b}() -> () effects(io, thread, alloc, panic) {{\n{body}}}\n"
+                        ));
+                        main.push_str(&format!("    chan{b}();\n"));
+                    }
+                    1 => main.push_str(&format!("    {{\n{body}    }}\n")),
+                    _ => main.push_str(&format!("    for again in 0..2 {{\n{body}    }}\n")),
+                }
             }
             // Tasks yielding different numbers of times.
             1 => {
@@ -168,6 +173,77 @@ fn program(seed: u64) -> String {
                      None => { left = false; }\n            }\n        }\n    }\n",
                 );
             }
+            // Tasks sending to a consumer thread, beside a thread that runs
+            // its own executor.
+            5 => {
+                items.push_str(&format!(
+                    "async fn send{b}(tx: Sender<i64>, tag: i64) -> () effects(io, thread, alloc, async, panic) {{\n    \
+                     for i in 0..{rounds} {{\n        let v: i64 = i as i64;\n        {trap}\n        \
+                     let sent: bool = sync::send(&tx, tag * 100 + v);\n        drop(sent);\n        \
+                     io::println(\"sent\");\n        task::yield_now().await;\n    }}\n}}\n\
+                     fn drain{b}(rx: Receiver<i64>) -> i64 effects(io, thread, alloc) {{\n    \
+                     let mut s: i64 = 0;\n    let mut open: bool = true;\n    while open {{\n        \
+                     match sync::recv(&rx) {{ Some(v) => {{ io::println(v.to_string().as_str()); s = s + v; }} None => {{ open = false; }} }}\n    }}\n    \
+                     return s;\n}}\n\
+                     async fn step{b}(tag: i64) -> () effects(io, alloc, async) {{\n    io::println(tag.to_string().as_str());\n    \
+                     task::yield_now().await;\n    io::println(\"step\");\n}}\n\
+                     fn own{b}(tag: i64) -> i64 effects(io, alloc, async) {{\n    task::block_on(step{b}(tag));\n    return tag;\n}}\n\
+                     async fn run{b}(tx: Sender<i64>) -> () effects(io, thread, alloc, async, panic) {{\n"
+                ));
+                for w in 0..workers {
+                    items.push_str(&format!(
+                        "    task::spawn(send{b}(sync::clone_sender(&tx), {w}));\n"
+                    ));
+                }
+                items.push_str(&format!(
+                    "    let h: JoinHandle<i64> = thread::spawn(own{b}, {rounds});\n    \
+                     task::yield_now().await;\n    io::println(thread::join(h).to_string().as_str());\n    \
+                     task::spawn(step{b}(9));\n}}\n\
+                     fn mixed{b}() -> () effects(io, thread, alloc, async, panic) {{\n    \
+                     let c: Channel<i64> = sync::channel();\n    let tx: Sender<i64> = sync::sender(&c);\n    \
+                     let h: JoinHandle<i64> = thread::spawn(drain{b}, sync::receiver(c));\n    \
+                     task::block_on(run{b}(tx));\n    io::println(thread::join(h).to_string().as_str());\n}}\n"
+                ));
+                main.push_str(&format!("    mixed{b}();\n"));
+            }
+            // The executor's thread receives from threads while its tasks wait.
+            6 => {
+                items.push_str(&format!(
+                    "fn feed{b}(tx: Sender<i64>) -> i64 effects(io, thread, alloc, panic) {{\n    \
+                     for i in 0..{rounds} {{\n        let v: i64 = i as i64;\n        {trap}\n        \
+                     io::println(\"fed\");\n        drop(sync::send(&tx, v));\n    }}\n    return 1;\n}}\n\
+                     async fn tick{b}(tag: i64) -> () effects(io, alloc, async) {{\n    for i in 0..{workers} {{\n        \
+                     io::println((tag * 10 + i as i64).to_string().as_str());\n        task::yield_now().await;\n    }}\n}}\n\
+                     async fn run{b}() -> () effects(io, thread, alloc, async, panic) {{\n    \
+                     let c: Channel<i64> = sync::channel();\n    let tx: Sender<i64> = sync::sender(&c);\n    \
+                     let h: JoinHandle<i64> = thread::spawn(feed{b}, tx);\n    \
+                     let rx: Receiver<i64> = sync::receiver(c);\n    task::spawn(tick{b}(1));\n    task::spawn(tick{b}(2));\n    \
+                     let mut open: bool = true;\n    while open {{\n        match sync::recv(&rx) {{\n            \
+                     Some(v) => {{ io::println(v.to_string().as_str()); task::yield_now().await; }}\n            \
+                     None => {{ open = false; }}\n        }}\n    }}\n    io::println(thread::join(h).to_string().as_str());\n}}\n"
+                ));
+                main.push_str(&format!("    task::block_on(run{b}());\n"));
+            }
+            // Stored futures and deadlines beside threads.
+            7 => {
+                let ms = rng.below(4);
+                items.push_str(&format!(
+                    "struct Held{b} {{ f: Future<i64> }}\n\
+                     async fn slow{b}(n: i64) -> i64 effects(io, alloc, async, panic) {{\n    \
+                     for i in 0..n {{\n        let v: i64 = i as i64;\n        {trap}\n        \
+                     io::println(v.to_string().as_str());\n        task::yield_now().await;\n    }}\n    return n;\n}}\n\
+                     fn side{b}(n: i64) -> i64 effects(io) {{\n    io::println(\"side\");\n    return n;\n}}\n\
+                     async fn run{b}() -> () effects(io, thread, alloc, async, panic, nondet) {{\n    \
+                     let held: Held{b} = Held{b} {{ f: slow{b}({rounds}) }};\n    \
+                     let later: Future<i64> = slow{b}({workers});\n    \
+                     let h: JoinHandle<i64> = thread::spawn(side{b}, {workers});\n    \
+                     match task::timeout({ms}u64, slow{b}({rounds})).await {{ Some(v) => io::println(v.to_string().as_str()), None => io::println(\"late\") }}\n    \
+                     io::println(held.f.await.to_string().as_str());\n    \
+                     io::println(thread::join(h).to_string().as_str());\n    \
+                     io::println(later.await.to_string().as_str());\n}}\n"
+                ));
+                main.push_str(&format!("    task::block_on(run{b}());\n"));
+            }
             // Threads whose handles are dropped, not joined.
             _ => {
                 items.push_str(&format!(
@@ -186,7 +262,7 @@ fn program(seed: u64) -> String {
         main.push_str(&format!("    process::exit({});\n", rng.below(300)));
     }
     format!(
-        "{PRELUDE}{items}fn main() -> () effects(io, thread, alloc, async, panic) {{\n{main}}}\n"
+        "{PRELUDE}{items}fn main() -> () effects(io, thread, alloc, async, panic, nondet) {{\n{main}}}\n"
     )
 }
 

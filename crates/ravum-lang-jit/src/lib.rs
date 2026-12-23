@@ -1243,9 +1243,11 @@ impl Gen<'_, '_> {
                 ok,
                 value,
                 message,
+                holds_thread,
             } => {
                 let (slot, addr, n) = self.word_slot(args);
-                let opv = self.b.ins().iconst(types::I32, *op as i64);
+                let held = if *holds_thread { exec::HOLDS_THREAD } else { 0 };
+                let opv = self.b.ins().iconst(types::I32, (*op | held) as i64);
                 let nv = self.b.ins().iconst(types::I32, n as i64);
                 let ctxp = self.ctxp;
                 let call = self.b.ins().call(self.host_call, &[ctxp, opv, addr, nv]);
@@ -2200,8 +2202,9 @@ pub(crate) mod exec {
         pub results: BTreeMap<u64, (u64, u64)>,
         /// Why a fiber other than the entry ended the program.
         pub stop: Option<RunOutcome>,
-        /// IR v1.26: one FIFO queue of tasks per running `block_on`.
-        pub tasks: Vec<VecDeque<Task>>,
+        /// IR v1.26: per thread, one FIFO queue of tasks per running
+        /// `block_on`.
+        pub tasks: BTreeMap<u64, Vec<VecDeque<Task>>>,
         /// The task that just gave the turn back is not finished.
         pub yielded: bool,
         pub clock: ravum_lang_ir::scheduler::Clock,
@@ -2539,6 +2542,8 @@ pub(crate) mod exec {
     /// writable caller stack slot with capacity `max(n, 1)`.
     pub extern "C" fn rv_host_call(ctx: *mut Ctx, op: u32, args: *mut u64, n: u32) -> u64 {
         let ctx = unsafe { &mut *ctx };
+        let holds_thread = op & HOLDS_THREAD != 0;
+        let op = op & !HOLDS_THREAD;
         if ctx.out == 0 {
             ctx.code = super::CODE_NO_HEAP;
             return 0;
@@ -2567,9 +2572,10 @@ pub(crate) mod exec {
                 let answer = sink.host_call(op, words, &mut io, &mut saved);
                 if matches!(answer, Err(super::CODE_IO_PENDING)) {
                     let Some(task) = sink.fibers.as_ref().map(|f| {
-                        f.roles
-                            .get(&ctx.fiber)
-                            .is_some_and(|(executor, open)| executor.is_some() || *open > 0)
+                        !holds_thread
+                            && f.roles
+                                .get(&ctx.fiber)
+                                .is_some_and(|(executor, open)| executor.is_some() || *open > 0)
                     }) else {
                         sink.host_fault = Some("pending I/O without a scheduler".into());
                         break Err(super::CODE_HOST_FAULT);
@@ -2704,8 +2710,19 @@ pub(crate) mod exec {
     }
 
     /// A new fiber for `entry` on `words`, not yet given a turn.
-    fn start(ctx: &mut Ctx, relay: &Relay, entry: usize, words: Vec<u64>) -> Option<u64> {
-        let id = match relay.register(ctx.fiber) {
+    fn start(
+        ctx: &mut Ctx,
+        relay: &Relay,
+        entry: usize,
+        words: Vec<u64>,
+        task: bool,
+    ) -> Option<u64> {
+        let registered = if task {
+            relay.register_task(ctx.fiber)
+        } else {
+            relay.register(ctx.fiber)
+        };
+        let id = match registered {
             Ok(id) => id,
             Err(Refusal::Limit) => {
                 fault(ctx, scheduler::limit_text());
@@ -2744,7 +2761,7 @@ pub(crate) mod exec {
         };
         // SAFETY: `n` initialized words, copied before returning.
         let words = unsafe { std::slice::from_raw_parts(args, n as usize) }.to_vec();
-        let Some(id) = start(ctx, &relay, entry, words) else {
+        let Some(id) = start(ctx, &relay, entry, words, false) else {
             return 0;
         };
         if switch(ctx, &relay, Relay::yield_turn).is_err() {
@@ -2795,6 +2812,10 @@ pub(crate) mod exec {
         lo
     }
 
+    /// Set in the operation number of a call that keeps its thread's tasks
+    /// waiting (`Inst::HostOpCall::holds_thread`).
+    pub const HOLDS_THREAD: u32 = 1 << 31;
+
     pub const TASK_ENTER: u32 = 0;
     pub const TASK_YIELD: u32 = 1;
     pub const TASK_LEAVE: u32 = 2;
@@ -2807,17 +2828,23 @@ pub(crate) mod exec {
         unsafe { (*(ctx.out as *mut OutputSink)).fibers.as_mut() }
     }
 
-    fn queued(ctx: &Ctx) -> usize {
-        fibers(ctx)
-            .and_then(|f| f.tasks.last())
+    /// The queues of the thread this fiber is, or runs on.
+    fn queues<'a>(ctx: &Ctx, relay: &Relay) -> Option<&'a mut Vec<VecDeque<Task>>> {
+        let thread = relay.thread_of(ctx.fiber);
+        fibers(ctx).map(|f| f.tasks.entry(thread).or_default())
+    }
+
+    fn queued(ctx: &Ctx, relay: &Relay) -> usize {
+        queues(ctx, relay)
+            .and_then(|q| q.last())
             .map_or(0, |q| q.len())
     }
 
     /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
     fn task_round(ctx: &mut Ctx, relay: &Relay, mut progressed: bool) -> bool {
-        for _ in 0..queued(ctx) {
-            let next = fibers(ctx)
-                .and_then(|f| f.tasks.last_mut())
+        for _ in 0..queued(ctx, relay) {
+            let next = queues(ctx, relay)
+                .and_then(|q| q.last_mut())
                 .and_then(|q| q.pop_front());
             let Some(mut task) = next else { break };
             let id = match task.fiber {
@@ -2825,7 +2852,7 @@ pub(crate) mod exec {
                 None => {
                     let words = std::mem::take(&mut task.words);
                     let me = ctx.fiber;
-                    let Some(id) = start(ctx, relay, task.entry, words) else {
+                    let Some(id) = start(ctx, relay, task.entry, words, true) else {
                         return false;
                     };
                     if let Some(f) = fibers(ctx) {
@@ -2839,14 +2866,23 @@ pub(crate) mod exec {
                 f.yielded = false;
                 f.fuel = ctx.fuel;
             }
-            if relay.hand(ctx.fiber, id).is_err() {
-                ctx.code = super::CODE_RELAY;
-                return false;
+            match relay.hand(ctx.fiber, id) {
+                Ok(()) => {}
+                // Every thread waits, this one inside a task: only the entry
+                // reports it (IRS-4).
+                Err(Refusal::Deadlock { seed }) if ctx.fiber == 0 => {
+                    fault(ctx, scheduler::task_deadlock_text(seed));
+                    return false;
+                }
+                Err(_) => {
+                    ctx.code = super::CODE_RELAY;
+                    return false;
+                }
             }
             if let Some(f) = fibers(ctx) {
                 ctx.fuel = f.fuel;
                 if std::mem::take(&mut f.yielded) {
-                    if let Some(q) = f.tasks.last_mut() {
+                    if let Some(q) = queues(ctx, relay).and_then(|q| q.last_mut()) {
                         q.push_back(task);
                     }
                 } else {
@@ -2855,7 +2891,7 @@ pub(crate) mod exec {
             }
         }
         if let Some(f) = fibers(ctx) {
-            f.clock.end_round(progressed);
+            f.clock.end_round(relay.thread_of(ctx.fiber), progressed);
         }
         true
     }
@@ -2871,7 +2907,10 @@ pub(crate) mod exec {
         match op {
             TASK_ENTER => {
                 if let Some(f) = fibers(ctx) {
-                    f.tasks.push(VecDeque::new());
+                    f.tasks
+                        .entry(relay.thread_of(me))
+                        .or_default()
+                        .push(VecDeque::new());
                     f.deadlines.entry(me).or_default().enter_executor();
                     f.roles.entry(me).or_insert((None, 0)).1 += 1;
                 }
@@ -2880,13 +2919,15 @@ pub(crate) mod exec {
             _ => {
                 // The main future just finished: that round made progress.
                 let mut main_finished = true;
-                while queued(ctx) > 0 {
+                while queued(ctx, &relay) > 0 {
                     if !task_round(ctx, &relay, std::mem::take(&mut main_finished)) {
                         return;
                     }
                 }
                 if let Some(f) = fibers(ctx) {
-                    f.tasks.pop();
+                    if let Some(q) = f.tasks.get_mut(&relay.thread_of(me)) {
+                        q.pop();
+                    }
                     f.deadlines.entry(me).or_default().leave_executor();
                     if let Some(role) = f.roles.get_mut(&me) {
                         role.1 = role.1.saturating_sub(1);
@@ -2936,7 +2977,9 @@ pub(crate) mod exec {
         }
         let waiting = on_io || d.any();
         if let Some(f) = fibers(ctx) {
-            f.clock.waiting |= waiting;
+            if waiting {
+                f.clock.waiting.insert(relay.thread_of(ctx.fiber));
+            }
         }
         task_yield(ctx, relay);
         if ctx.code == 0 {
@@ -2964,13 +3007,13 @@ pub(crate) mod exec {
     /// IR v1.26: queue a task; same arguments as `rv_spawn`.
     pub extern "C" fn rv_task_spawn(ctx: *mut Ctx, entry: usize, args: *const u64, n: u32) {
         let ctx = unsafe { &mut *ctx };
-        if relay_of(ctx).is_none() {
+        let Some(relay) = relay_of(ctx) else {
             ctx.code = super::CODE_HOST_FAULT;
             return;
-        }
+        };
         // SAFETY: `n` initialized words, copied before returning.
         let words = unsafe { std::slice::from_raw_parts(args, n as usize) }.to_vec();
-        match fibers(ctx).and_then(|f| f.tasks.last_mut()) {
+        match queues(ctx, &relay).and_then(|q| q.last_mut()) {
             Some(queue) => queue.push_back(Task {
                 entry,
                 words,
@@ -3351,7 +3394,7 @@ pub(crate) fn run_entry(
             launch: launch.clone(),
             results: BTreeMap::new(),
             stop: None,
-            tasks: Vec::new(),
+            tasks: BTreeMap::new(),
             yielded: false,
             clock: Default::default(),
             io_waiting: Default::default(),

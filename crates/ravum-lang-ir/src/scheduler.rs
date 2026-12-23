@@ -17,12 +17,13 @@ pub const MAX_FIBERS: usize = 256;
 #[derive(Debug, Default, Clone)]
 pub struct Clock {
     pub now: u64,
-    pub waiting: bool,
+    /// Threads in whose current executor round something waited.
+    pub waiting: std::collections::BTreeSet<u64>,
 }
 
 impl Clock {
-    pub fn end_round(&mut self, progressed: bool) {
-        if std::mem::take(&mut self.waiting) && !progressed {
+    pub fn end_round(&mut self, thread: u64, progressed: bool) {
+        if self.waiting.remove(&thread) && !progressed {
             self.now = self.now.saturating_add(1);
             // A virtual millisecond is never shorter than a real one, so a
             // peer outside this program gets the time the source asks for.
@@ -41,9 +42,10 @@ pub fn thread_io_wait(
     moved_bytes: bool,
 ) {
     if moved_bytes {
-        waiting.remove(&id);
+        waiting.remove(&relay.thread_of(id));
         return;
     }
+    let id = relay.thread_of(id);
     waiting.insert(id);
     if relay.all_runnable_in(waiting) {
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -125,6 +127,9 @@ fn expired((start, ms): (u64, u64), now: u64) -> bool {
 
 pub const SPAWN_OUTSIDE: &str = "task::spawn outside task::block_on";
 pub const JOIN_CONSUMED: &str = "use of a consumed `JoinHandle`";
+pub fn task_deadlock_text(seed: u64) -> String {
+    format!("deadlock (seed={seed}): every thread waits, one of them in a task")
+}
 pub fn limit_text() -> String {
     format!(
         "more than {} threads whose handle is not consumed",
@@ -154,9 +159,37 @@ pub enum Refusal {
     WorkerPanic,
 }
 
+/// Bit of a task fiber's id, outside the thread ids the seed chooses among.
+const TASK: u64 = 1 << 48;
+
 struct Run {
     state: Turns,
+    /// Task fiber → the thread it runs on. Tasks take no part in the seeded
+    /// choice: their thread does, as in the publication.
+    tasks: std::collections::BTreeMap<u64, u64>,
+    /// Thread → the task fiber that currently is that thread.
+    seats: std::collections::BTreeMap<u64, u64>,
+    next_task: u64,
     stopped: Option<Refusal>,
+}
+
+impl Run {
+    fn thread_of(&self, id: u64) -> u64 {
+        self.tasks.get(&id).copied().unwrap_or(id)
+    }
+
+    fn seat_of(&self, thread: u64) -> u64 {
+        self.seats.get(&thread).copied().unwrap_or(thread)
+    }
+
+    fn room(&self) -> Result<(), Refusal> {
+        let s = &self.state;
+        let fibers = s.runnable.len() + s.blocked.len() + s.finished.len() + self.tasks.len();
+        if fibers >= MAX_FIBERS {
+            return Err(Refusal::Limit);
+        }
+        Ok(())
+    }
 }
 
 /// The host owns one relay per run. It must cancel and join its workers
@@ -173,6 +206,9 @@ impl Relay {
         Self {
             run: Mutex::new(Run {
                 state: Turns::new(seed),
+                tasks: Default::default(),
+                seats: Default::default(),
+                next_task: TASK,
                 stopped: None,
             }),
             turns: (0..MAX_FIBERS).map(|_| Condvar::new()).collect(),
@@ -187,7 +223,11 @@ impl Relay {
         if let Some(reason) = run.stopped {
             return Err(reason);
         }
-        if run.state.current != id || !run.state.runnable.contains(&id) {
+        let thread = run.thread_of(id);
+        if run.state.current != thread
+            || run.seat_of(thread) != id
+            || !run.state.runnable.contains(&thread)
+        {
             return Err(Refusal::InvalidFiber);
         }
         Ok(())
@@ -198,12 +238,25 @@ impl Relay {
     pub fn register(&self, caller: u64) -> Result<u64, Refusal> {
         let mut run = self.lock();
         Self::require_turn(&run, caller)?;
-        if run.state.runnable.len() + run.state.blocked.len() + run.state.finished.len()
-            >= MAX_FIBERS
-        {
-            return Err(Refusal::Limit);
-        }
+        run.room()?;
         Ok(run.state.spawn())
+    }
+
+    /// Register a task of the caller's thread.
+    pub fn register_task(&self, caller: u64) -> Result<u64, Refusal> {
+        let mut run = self.lock();
+        Self::require_turn(&run, caller)?;
+        run.room()?;
+        let id = run.next_task;
+        run.next_task += 1;
+        let thread = run.thread_of(caller);
+        run.tasks.insert(id, thread);
+        Ok(id)
+    }
+
+    /// The thread `id` is, or runs on when it is a task.
+    pub fn thread_of(&self, id: u64) -> u64 {
+        self.lock().thread_of(id)
     }
 
     fn turn_of(&self, id: u64) -> &Condvar {
@@ -224,7 +277,7 @@ impl Relay {
             });
             return self.wake_every_fiber();
         }
-        self.turn_of(run.state.current).notify_all();
+        self.turn_of(run.seat_of(run.state.current)).notify_all();
     }
 
     fn wait(&self, mut run: MutexGuard<'_, Run>, id: u64) -> Result<(), Refusal> {
@@ -232,11 +285,12 @@ impl Relay {
             if let Some(reason) = run.stopped {
                 return Err(reason);
             }
-            if run.state.runnable.contains(&id) {
-                if run.state.current == id {
+            let thread = run.thread_of(id);
+            if run.state.runnable.contains(&thread) {
+                if run.state.current == thread && run.seat_of(thread) == id {
                     return Ok(());
                 }
-            } else if !run.state.blocked.contains(&id) {
+            } else if !run.state.blocked.contains(&thread) {
                 return Err(Refusal::InvalidFiber);
             }
             run = self
@@ -257,26 +311,36 @@ impl Relay {
         self.wait(run, id)
     }
 
-    /// Give the turn to `to` and wait to be given it back (the FIFO task
-    /// executor, which chooses by itself and draws nothing from the seed).
+    /// Give this thread's turn to its fiber `to` and wait to be given it
+    /// back (the FIFO task executor, which chooses by itself and draws nothing
+    /// from the seed).
     pub fn hand(&self, id: u64, to: u64) -> Result<(), Refusal> {
         let mut run = self.lock();
         Self::require_turn(&run, id)?;
-        if !run.state.runnable.contains(&to) {
+        self.sit(&mut run, id, to)?;
+        self.wait(run, id)
+    }
+
+    fn sit(&self, run: &mut Run, from: u64, to: u64) -> Result<(), Refusal> {
+        let thread = run.thread_of(from);
+        if run.thread_of(to) != thread || (to >= TASK && !run.tasks.contains_key(&to)) {
             return Err(Refusal::InvalidFiber);
         }
-        run.state.current = to;
+        if to == thread {
+            run.seats.remove(&thread);
+        } else {
+            run.seats.insert(thread, to);
+        }
         self.turn_of(to).notify_all();
-        self.wait(run, id)
+        Ok(())
     }
 
     /// A finished task: forget it and give the turn to its executor.
     pub fn retire(&self, id: u64, to: u64) -> Result<(), Refusal> {
         let mut run = self.lock();
         Self::require_turn(&run, id)?;
-        run.state.runnable.remove(&id);
-        run.state.current = to;
-        self.turn_of(to).notify_all();
+        self.sit(&mut run, id, to)?;
+        run.tasks.remove(&id);
         Ok(())
     }
 
@@ -284,7 +348,8 @@ impl Relay {
     pub fn park(&self, id: u64) -> Result<(), Refusal> {
         let mut run = self.lock();
         Self::require_turn(&run, id)?;
-        run.state.park(id);
+        let thread = run.thread_of(id);
+        run.state.park(thread);
         self.pick(&mut run);
         self.wait(run, id)
     }

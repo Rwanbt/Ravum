@@ -117,6 +117,7 @@ fn read_program(path: &str) -> Module {
             text: path.into(),
         },
         Inst::HostOpCall {
+            holds_thread: false,
             op: 0,
             args: vec![0],
             ok: 1,
@@ -177,6 +178,7 @@ fn string_vectors_and_scalars_cross_by_contents() {
     // 0 ok, 1 argv, 2 msg, 3 len(u64), 4 n(i64), 5 x(f64), 6 ok2, 7 y(f64), 8 msg2, 9 first
     let insts = vec![
         Inst::HostOpCall {
+            holds_thread: false,
             op: 1,
             args: vec![],
             ok: 0,
@@ -201,6 +203,7 @@ fn string_vectors_and_scalars_cross_by_contents() {
             value: Const::F64Bits(2.5f64.to_bits()),
         },
         Inst::HostOpCall {
+            holds_thread: false,
             op: 2,
             args: vec![4, 5],
             ok: 6,
@@ -314,6 +317,7 @@ fn call_block(call: Inst) -> Vec<Block> {
 fn validation_refuses_every_malformed_host_call() {
     let locals = vec![Ty::Obj, Ty::Bool, Ty::Obj, Ty::Obj, Ty::I64];
     let call = |op, args: Vec<Local>, ok, value: Option<Local>, message| Inst::HostOpCall {
+        holds_thread: false,
         op,
         args,
         ok,
@@ -392,7 +396,7 @@ fn the_host_table_survives_the_wire_and_is_versioned() {
     m.validate().unwrap();
     let back = Module::from_json(&m.to_json()).unwrap();
     assert_eq!(back, m);
-    assert_eq!(IR_VERSION, "ravum-ir-1.27");
+    assert_eq!(IR_VERSION, "ravum-ir-1.28");
     // A module from before the table exists still parses (no table).
     let mut old = m.clone();
     old.host = None;
@@ -408,6 +412,7 @@ fn the_host_table_survives_the_wire_and_is_versioned() {
 #[test]
 fn a_host_call_counts_as_io_so_real_time_modules_refuse_it() {
     let call = Inst::HostOpCall {
+        holds_thread: false,
         op: 0,
         args: vec![0],
         ok: 1,
