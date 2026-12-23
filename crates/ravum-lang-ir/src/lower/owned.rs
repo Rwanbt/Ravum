@@ -63,8 +63,19 @@ impl FnLower<'_> {
         if let Some(k) = opaque_kind(t) {
             return self.host_drop(k?, v);
         }
-        // No operation that would fill a container with handles is lowered.
-        if matches!(t, Type::Vec(_)) || is_map(t) {
+        if let Type::Vec(elem) = t {
+            // Other vectors are never filled with handles.
+            if let Some(k) = opaque_kind(elem) {
+                let k = k?;
+                let (i, head, exit) = self.loop_open(v);
+                let h = self.new_local(Ty::Handle(k));
+                self.heap(Some(h), HeapOp::VecGet, Some(v), Some(i));
+                self.host_drop(k, h)?;
+                self.loop_close(i, head, exit);
+            }
+            return Ok(());
+        }
+        if is_map(t) {
             return Ok(());
         }
         let Some(variants) = self.layouts.variants(t)? else {
@@ -151,7 +162,8 @@ impl FnLower<'_> {
                 | "Option::is_none"
                 | "Result::is_ok"
                 | "Result::is_err"
-        );
+        ) || matches!(path, "Vec::push" | "Vec::pop")
+            && matches!(t, Type::Vec(e) if opaque_kind(e).is_some());
         if allowed {
             Ok(())
         } else {

@@ -1178,6 +1178,9 @@ struct FnLower<'a> {
     timeouts: bool,
     /// A handle left its owner in this statement and no call has taken it.
     moved: bool,
+    /// Loop depth of the `for` consuming a vector of host handles: the
+    /// elements it has not reached yet have no drop point but its end.
+    draining: Option<usize>,
     /// Parameters owning a handle, registered by `run` once every parameter
     /// slot exists (a drop flag is an ordinary local after them).
     param_owners: Vec<(Local, Type)>,
@@ -1983,6 +1986,7 @@ impl<'a> FnLower<'a> {
                 |c| matches!(c, CallTarget::BuiltinFn { path } if path == "std::task::timeout"),
             ),
             moved: false,
+            draining: None,
             param_owners: Vec::new(),
         }
     }
@@ -3266,7 +3270,7 @@ impl<'a> FnLower<'a> {
 
     /// `return` and `?` leave no owner for the handles not yet consumed.
     fn no_early_exit(&self) -> R<()> {
-        if self.moved {
+        if self.moved || self.draining.is_some() {
             return unsupported("an early exit while a host handle is between owners");
         }
         Ok(())
@@ -3338,7 +3342,10 @@ impl<'a> FnLower<'a> {
                     // IR v1.23: `&s` / `&mut s` of a host handle: the word.
                     Place::Reg(l) if matches!(self.locals[l as usize], Ty::Handle(_)) => Ok(l),
                     // `&v[i]` of a `Vec<String>`: the element is the handle.
-                    p @ Place::VecElem { ty: Ty::Obj, .. } => self.read(p),
+                    p @ Place::VecElem {
+                        ty: Ty::Obj | Ty::Handle(_),
+                        ..
+                    } => self.read(p),
                     // `&v[i]` of an aggregate element: a private copy is a
                     // sound shared borrow; `&mut` would need its address.
                     p @ Place::VecAgg { .. } if *op == ast::UnOp::Ref => self.read(p),
@@ -3630,6 +3637,9 @@ impl<'a> FnLower<'a> {
             }
             ExprKind::For { pat, iter, body } => self.for_range(pat, iter, body),
             ExprKind::Break => {
+                if self.draining == Some(self.loops.len()) {
+                    return unsupported("`break` out of a loop that consumes host handles");
+                }
                 let (to, base, owners) = self
                     .loops
                     .last()
@@ -4610,10 +4620,16 @@ impl<'a> FnLower<'a> {
         let et = *et;
         let agg = self.vec_agg_elem(iter)?.is_some();
         let elem = if agg { Ty::Obj } else { self.vec_elem(iter)? };
-        if self.owns(&et)? {
+        // Consuming a vector of handles: each iteration owns its element.
+        let owning = self.owns(&et)?;
+        if owning && (opaque_kind(&et).is_none() || self.timeouts || self.draining.is_some()) {
             return unsupported(format!("`for` consuming a `Vec<{et}>` of host handles"));
         }
-        let h = self.expr(iter)?;
+        let h = if owning {
+            self.moved_value(iter)?
+        } else {
+            self.expr(iter)?
+        };
         let len = self.new_local(Ty::U64);
         self.heap(Some(len), HeapOp::VecLen, Some(h), None);
         let i = self.u64_const(0);
@@ -4647,16 +4663,26 @@ impl<'a> FnLower<'a> {
             raw
         };
         if let Some(name) = name {
-            self.vars.insert((pat.span, name), (var, et));
+            self.vars.insert((pat.span, name), (var, et.clone()));
         }
+        let base = self.owners.len();
         self.loops.push(LoopCtx {
             break_to: exit,
             continue_to: step,
-            owner_base: self.owners.len(),
+            owner_base: base,
             wb_base: self.loop_wb.len(),
         });
+        if owning {
+            self.draining = Some(self.loops.len());
+            self.own(var, &et)?;
+        }
         self.block(body)?;
         self.loops.pop();
+        if owning {
+            self.draining = None;
+            self.drop_since(base)?;
+            self.owners.truncate(base);
+        }
         self.set_term(Term::Jump(step));
         self.switch_to(step);
         // `i < len <= u64::MAX` holds here, so `i + 1` cannot overflow.
@@ -5338,9 +5364,11 @@ impl<'a> FnLower<'a> {
             mutable,
             inner: Box::new(et.clone()),
         };
-        let heap = map_ty(&rt)? == Ty::Obj;
-        let elem = if agg || heap {
+        let heap = matches!(map_ty(&rt)?, Ty::Obj | Ty::Handle(_));
+        let elem = if agg {
             Ty::Obj
+        } else if heap {
+            map_ty(&rt)?
         } else {
             self.vec_elem(iter)?
         };

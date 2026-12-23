@@ -98,6 +98,11 @@ fn the_conformance_case_and_the_dogfood_workers_run_alike() {
         "42\n",
     );
     agree(
+        "workers",
+        include_str!("../../../examples-dogfood/workers/src/main.rv"),
+        "4203\n",
+    );
+    agree(
         "finite",
         include_str!("../../../conformance/cases/run/finite-generic-recursion/src/main.rv"),
         "up\n",
@@ -188,6 +193,48 @@ fn handles_in_aggregates_are_dropped_exactly_once() {
 }
 
 #[test]
+fn handles_in_vectors_are_dropped_exactly_once() {
+    drops(
+        "senders",
+        r#"    let mut v: Vec<Sender<i64>> = Vec::new();
+    v.push(sync::sender(ch));
+    let tx = sync::sender(ch);
+    v.push(tx);
+    for t in &v {
+        let _s = sync::send(t, 10);
+    }
+    match v.pop() {
+        Some(last) => { let _s = sync::send(&last, 1); }
+        None => io::println("none"),
+    }
+    io::println(&v.len().to_string());"#,
+        "1\n21\n",
+    );
+    drops(
+        "joined",
+        r#"    let mut v: Vec<JoinHandle<()>> = Vec::new();
+    for i in 0..3 {
+        v.push(thread::spawn(work, Job { out: sync::sender(ch), value: i as i64 }));
+    }
+    for h in v {
+        thread::join(h);
+    }"#,
+        "3\n",
+    );
+    drops(
+        "consumed",
+        r#"    let mut v: Vec<Sender<i64>> = Vec::new();
+    v.push(sync::sender(ch));
+    v.push(sync::sender(ch));
+    for t in v {
+        let _s = sync::send(&t, 2);
+        continue;
+    }"#,
+        "4\n",
+    );
+}
+
+#[test]
 fn an_error_return_releases_the_handles_it_owns() {
     drops(
         "error",
@@ -224,6 +271,12 @@ fn positions_without_a_single_owner_are_refused() {
             other => panic!("accepted or rejected otherwise: {other:?}\n{body}"),
         }
     };
+    let pushed = "    let mut v: Vec<Sender<i64>> = Vec::new();\n    v.push(sync::sender(&ch));\n";
+    refused(&format!("{pushed}    v.clear();"), "holding host handles");
+    refused(
+        &format!("{pushed}    for t in v {{ break; }}"),
+        "consumes host handles",
+    );
     refused(
         "    let mut v: Vec<Job> = Vec::new();\n    v.push(Job { out: sync::sender(&ch), value: 1 });",
         "holding host handles",
@@ -248,6 +301,7 @@ fn a_moved_handle_cannot_be_used_again() {
     for body in [
         "    let job = Job { out: sync::sender(&ch), value: 1 };\n    work(job);\n    work(job);",
         "    let h = thread::spawn(work, Job { out: sync::sender(&ch), value: 1 });\n    thread::join(h);\n    thread::join(h);",
+        "    let mut v: Vec<JoinHandle<()>> = Vec::new();\n    let h = thread::spawn(work, Job { out: sync::sender(&ch), value: 1 });\n    v.push(h);\n    thread::join(h);",
     ] {
         let src = format!("{PRELUDE}\nfn main() {{\n    let ch: Channel<i64> = sync::channel();\n{body}\n}}\n");
         match compile_source(&src) {
