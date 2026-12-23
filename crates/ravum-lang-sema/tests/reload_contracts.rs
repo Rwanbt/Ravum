@@ -163,7 +163,9 @@ fn generic_and_unserializable_state_types_are_refused() {
     ] {
         let errors = contract(&source).unwrap_err();
         assert!(
-            errors.iter().any(|c| c.starts_with("E-HR-STATE-")),
+            errors
+                .iter()
+                .any(|c| c == "E-HR-STATE-TYPE" || c == "E-HR-STATE-RESOURCE"),
             "{source}: {errors:?}"
         );
     }
