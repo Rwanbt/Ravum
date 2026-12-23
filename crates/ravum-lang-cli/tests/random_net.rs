@@ -4,7 +4,7 @@
 //! ports nor the readiness of sockets reach stdout. A deadline either never
 //! ends (600 000 s) or guards a read nobody will ever answer.
 //!
-//! Generated, one flavour per program (the IR refuses tasks beside threads):
+//! Generated, one flavour per program:
 //! blocking `std::net` on one thread (both directions, chunked writes,
 //! `read_line`, `read_exact` including a cut in a UTF-8 character, end of
 //! stream); a server thread with sequential or concurrent client threads; an
