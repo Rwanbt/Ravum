@@ -402,8 +402,8 @@ struct Shared<'m> {
     results: std::collections::BTreeMap<u64, Val>,
     /// Why a fiber other than the entry ended the program.
     stop: Option<Stop>,
-    /// IR v1.26: one FIFO queue of tasks per running `block_on`.
-    tasks: Vec<std::collections::VecDeque<Task>>,
+    /// IR v1.26: per thread, one FIFO queue of tasks per running `block_on`.
+    tasks: std::collections::BTreeMap<u64, Vec<std::collections::VecDeque<Task>>>,
     /// The task that just gave the turn back is not finished.
     yielded: bool,
     clock: crate::scheduler::Clock,
@@ -612,12 +612,26 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
         ))
     }
 
+    /// The queues of the thread this fiber is, or runs on.
+    fn queues(&mut self) -> &mut Vec<std::collections::VecDeque<Task>> {
+        let thread = self.thread();
+        self.sh.tasks.entry(thread).or_default()
+    }
+
+    fn thread(&self) -> u64 {
+        self.fiber.map_or(0, |f| f.relay.thread_of(f.id))
+    }
+
     /// A new fiber for `func(args)`, not yet given a turn.
     fn start(&mut self, func: FuncId, args: Vec<Val>, executor: Option<u64>) -> Result<u64, Stop> {
         let Some(f) = self.fiber else {
             return Err(Stop::Fault("thread outside a scheduled run".into()));
         };
-        let id = f.relay.register(f.id).map_err(|e| match e {
+        let registered = match executor {
+            Some(_) => f.relay.register_task(f.id),
+            None => f.relay.register(f.id),
+        };
+        let id = registered.map_err(|e| match e {
             Refusal::Limit => Stop::Fault(crate::scheduler::limit_text()),
             e => Stop::Relay(e),
         })?;
@@ -634,9 +648,9 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
 
     /// Give each queued task of the innermost `block_on` one turn (CONC-6.2).
     fn task_round(&mut self, mut progressed: bool) -> Result<(), Stop> {
-        let queued = self.sh.tasks.last().map_or(0, |q| q.len());
+        let queued = self.queues().last().map_or(0, |q| q.len());
         for _ in 0..queued {
-            let Some(mut task) = self.sh.tasks.last_mut().and_then(|q| q.pop_front()) else {
+            let Some(mut task) = self.queues().last_mut().and_then(|q| q.pop_front()) else {
                 break;
             };
             let id = match task.fiber {
@@ -649,16 +663,24 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             };
             task.fiber = Some(id);
             self.sh.yielded = false;
-            self.switch(|r, me| r.hand(me, id))?;
+            self.switch(|r, me| r.hand(me, id)).map_err(|e| match e {
+                // Every thread waits, this one inside a task: only the entry
+                // reports it (IRS-4).
+                Stop::Relay(Refusal::Deadlock { seed }) => {
+                    Stop::Fault(crate::scheduler::task_deadlock_text(seed))
+                }
+                e => e,
+            })?;
             if std::mem::take(&mut self.sh.yielded) {
-                if let Some(q) = self.sh.tasks.last_mut() {
+                if let Some(q) = self.queues().last_mut() {
                     q.push_back(task);
                 }
             } else {
                 progressed = true;
             }
         }
-        self.sh.clock.end_round(progressed);
+        let thread = self.thread();
+        self.sh.clock.end_round(thread, progressed);
         Ok(())
     }
 
@@ -677,7 +699,10 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
         if self.deadlines.before_wait(self.sh.clock.now) {
             return Ok(());
         }
-        self.sh.clock.waiting |= on_io || self.deadlines.any();
+        if on_io || self.deadlines.any() {
+            let thread = self.thread();
+            self.sh.clock.waiting.insert(thread);
+        }
         self.task_yield()?;
         self.deadlines.after_wait(self.sh.clock.now);
         Ok(())
@@ -866,19 +891,20 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                 ok,
                 value,
                 message,
-            } => self.host_call(*op, args, *ok, *value, *message, slots)?,
+                holds_thread,
+            } => self.host_call((*op, *holds_thread), args, (*ok, *value, *message), slots)?,
             Inst::Spawn { dst, func, args } => {
                 let args = args.iter().map(|a| slots[*a as usize]).collect();
                 slots[*dst as usize] = self.spawn(*func, args)?;
             }
             Inst::TaskEnter => {
-                self.sh.tasks.push(Default::default());
+                self.queues().push(Default::default());
                 self.open += 1;
                 self.deadlines.enter_executor();
             }
             Inst::TaskSpawn { func, args } => {
                 let args = args.iter().map(|a| slots[*a as usize]).collect();
-                let Some(queue) = self.sh.tasks.last_mut() else {
+                let Some(queue) = self.queues().last_mut() else {
                     return Err(Stop::Panic(crate::scheduler::SPAWN_OUTSIDE.into()));
                 };
                 queue.push_back(Task {
@@ -903,11 +929,11 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             Inst::TaskLeave => {
                 // The main future just finished: that round made progress.
                 let mut main_finished = true;
-                while self.sh.tasks.last().is_some_and(|q| !q.is_empty()) {
+                while self.queues().last().is_some_and(|q| !q.is_empty()) {
                     self.task_round(std::mem::take(&mut main_finished))?;
                 }
                 self.deadlines.leave_executor();
-                self.sh.tasks.pop();
+                self.queues().pop();
                 self.open = self.open.saturating_sub(1);
             }
             Inst::Join { dst, handle } => {
@@ -1044,11 +1070,9 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
     #[inline(never)]
     fn host_call(
         &mut self,
-        op: u32,
+        (op, holds_thread): (u32, bool),
         args: &[Local],
-        ok: Local,
-        value: Option<Local>,
-        message: Local,
+        (ok, value, message): (Local, Option<Local>, Local),
         slots: &mut [Val],
     ) -> Result<(), Stop> {
         let sig = self
@@ -1107,7 +1131,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     return Err(Stop::Fault("pending I/O without a scheduler".into()));
                 };
                 self.tick()?;
-                if self.open == 0 && self.executor.is_none() {
+                if holds_thread || (self.open == 0 && self.executor.is_none()) {
                     // A thread, not a task: the other threads run first.
                     let progressed = io.moved() > moved;
                     let waiting = &mut self.sh.io_waiting;

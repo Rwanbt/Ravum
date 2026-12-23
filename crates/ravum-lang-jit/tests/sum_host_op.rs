@@ -39,6 +39,7 @@ fn module(xs: &[i64], bad_handle: bool) -> Module {
         .position(|op| op.name == "std::math::sum_i64")
         .unwrap() as u32;
     insts.push(Inst::HostOpCall {
+        holds_thread: false,
         op,
         args: vec![0],
         ok: 2,

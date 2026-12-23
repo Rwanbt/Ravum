@@ -35,6 +35,7 @@ fn module() -> Module {
     // 8 msg2, 9 one(u64), 10 second(obj)
     let insts = vec![
         Inst::HostOpCall {
+            holds_thread: false,
             op: 0,
             args: vec![],
             ok: 0,
@@ -71,6 +72,7 @@ fn module() -> Module {
             b: Some(9),
         },
         Inst::HostOpCall {
+            holds_thread: false,
             op: 1,
             args: vec![4, 5, 10],
             ok: 6,
@@ -313,6 +315,7 @@ fn a_real_time_entry_still_refuses_host_operations_by_name() {
         locals: vec![Ty::F64, Ty::Bool, Ty::Obj, Ty::Obj],
         blocks: vec![Block {
             insts: vec![Inst::HostOpCall {
+                holds_thread: false,
                 op: 0,
                 args: vec![],
                 ok: 1,

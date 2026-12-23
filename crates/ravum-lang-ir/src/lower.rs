@@ -230,7 +230,15 @@ fn is_chandle(t: &Type) -> bool {
     matches!(t, Type::Nominal { def, .. } if *def == ravum_lang_sema::builtins::PRELUDE_CHANDLE_DEF)
 }
 
+/// A future kept as a value: a heap word vector (tag, arguments).
+fn is_future(t: &Type) -> bool {
+    matches!(t, Type::Nominal { def, .. } if *def == ravum_lang_sema::builtins::PRELUDE_FUTURE_DEF)
+}
+
 pub fn map_ty(t: &Type) -> R<Ty> {
+    if is_future(t) {
+        return Ok(Ty::Obj);
+    }
     // IR v1.23: an opaque handle, and a borrow of one, is the handle word.
     let direct = match t {
         Type::Ref { inner, .. } => inner.as_ref(),
@@ -347,6 +355,7 @@ impl<'a> Layouts<'a> {
             || ravum_lang_sema::builtins::is_handle_type(t)
             || ravum_lang_sema::builtins::is_ui_node_id_type(t)
             || is_chandle(t)
+            || is_future(t)
         {
             return false;
         }
@@ -809,46 +818,6 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             Inst::TaskEnter | Inst::TaskSpawn { .. } | Inst::TimeoutEnter { .. }
         )
     });
-    if tasks {
-        // Waits of threads, channels and sockets are not tasks' waits.
-        let table = crate::ir::std_host_table();
-        let waits = |i: &Inst| match i {
-            Inst::HostOpCall { op, .. } => table.ops.get(*op as usize).is_some_and(|o| {
-                o.name.starts_with("std::sync::")
-                    || (o.name.starts_with("std::http::")
-                        && !matches!(
-                            o.name.as_str(),
-                            "std::http::read_request_async"
-                                | "std::http::get_async"
-                                | "std::http::post_async"
-                                | "std::http::respond_async"
-                                | "std::http::method"
-                                | "std::http::path"
-                                | "std::http::body"
-                                | "std::http::header_ready"
-                                | "std::http::header_take"
-                                | "std::http::status"
-                                | "std::http::response_body"
-                        ))
-                    || (o.name.starts_with("std::net::")
-                        && !matches!(
-                            o.name.as_str(),
-                            "std::net::listen"
-                                | "std::net::local_port"
-                                | "std::net::read_line_take"
-                                | "std::net::accept_async"
-                                | "std::net::connect_async"
-                                | "std::net::read_line_ready_async"
-                                | "std::net::read_exact_async"
-                                | "std::net::write_str_async"
-                        ))
-            }),
-            _ => false,
-        };
-        if threads || any(&waits) {
-            return unsupported("tasks with threads, channels or sockets");
-        }
-    }
     let calls_host = tasks || threads || any(&|i| matches!(i, Inst::HostOpCall { .. }));
     if threads {
         wait_without_the_turn(&mut functions);
@@ -889,7 +858,10 @@ fn wait_without_the_turn(functions: &mut [Function]) {
     let table = crate::ir::std_host_table();
     for block in functions.iter_mut().flat_map(|f| f.blocks.iter_mut()) {
         for inst in &mut block.insts {
-            let Inst::HostOpCall { op, .. } = inst else {
+            let Inst::HostOpCall {
+                op, holds_thread, ..
+            } = inst
+            else {
                 continue;
             };
             let Some(sig) = table.ops.get(*op as usize) else {
@@ -898,6 +870,9 @@ fn wait_without_the_turn(functions: &mut [Function]) {
             let pollable = format!("{}_async", sig.name);
             if let Some(i) = table.ops.iter().position(|o| o.name == pollable) {
                 *op = i as u32;
+                // The publication's call blocks its OS thread: no task of
+                // this thread may run meanwhile.
+                *holds_thread = true;
             }
         }
     }
@@ -1193,7 +1168,12 @@ impl<'a> FnLower<'a> {
             !Layouts::is_agg(&t)
                 && matches!(
                     opaque_kind(&t),
-                    None | Some(Ok(Opaque::TcpListener | Opaque::TcpStream))
+                    None | Some(Ok(Opaque::TcpListener
+                        | Opaque::TcpStream
+                        | Opaque::JoinHandle
+                        | Opaque::ChannelI64
+                        | Opaque::SenderI64
+                        | Opaque::ReceiverI64))
                 )
         })
     }
@@ -1342,6 +1322,7 @@ impl<'a> FnLower<'a> {
         let message = self.new_local(Ty::Obj);
         let value = (sig.ret != HostTy::Unit).then(|| self.new_local(sig.ret.local_ty()));
         self.emit(Inst::HostOpCall {
+            holds_thread: false,
             op: op as u32,
             args,
             ok,
@@ -3171,27 +3152,6 @@ impl<'a> FnLower<'a> {
                         return unsupported("`let` binding a reference");
                     }
                     let owning = self.owns(&ty)?;
-                    // A directly awaited TCP value has one new owner in this
-                    // block. Do not let the block return that owner's slot.
-                    let awaited_tcp = matches!(init.kind, ExprKind::Await(_))
-                        && matches!(
-                            opaque_kind(&ty),
-                            Some(Ok(Opaque::TcpListener | Opaque::TcpStream))
-                        )
-                        && b.tail.as_ref().is_none_or(|tail| {
-                            self.type_of(tail)
-                                .is_ok_and(|t| matches!(self.owns(&t), Ok(false)))
-                        });
-                    if owning
-                        && self.depth != 1
-                        && !matches!(init.kind, ExprKind::Path(_))
-                        && !self.is_construction(init)
-                        && !awaited_tcp
-                    {
-                        return unsupported(format!(
-                            "opaque runtime handle `{ty}` bound in an inner scope"
-                        ));
-                    }
                     let v = self.moved_value(init)?;
                     let key = (l.pat.span, name.name.clone());
                     let slot = if Layouts::is_agg(&ty) {
@@ -3247,22 +3207,6 @@ impl<'a> FnLower<'a> {
             self.moved_value(e)
         } else {
             self.expr(e)
-        }
-    }
-
-    /// A literal or constructor: the value it makes has no other owner.
-    fn is_construction(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::StructLit { .. } => true,
-            ExprKind::Call { .. } => match self.checked.facts.calls.get(&e.id) {
-                Some(CallTarget::VariantCtor { .. }) => true,
-                Some(CallTarget::BuiltinFn { path }) => {
-                    matches!(path.as_str(), "Option::Some" | "std::collections::Vec::new")
-                        || path.ends_with("Vec::new")
-                }
-                _ => false,
-            },
-            _ => false,
         }
     }
 
@@ -6103,6 +6047,7 @@ impl<'a> FnLower<'a> {
         let message = self.new_local(Ty::Obj);
         let value = (sig.ret != HostTy::Unit).then(|| self.new_local(sig.ret.local_ty()));
         self.emit(Inst::HostOpCall {
+            holds_thread: false,
             op: op as u32,
             args: vals,
             ok,
@@ -7279,8 +7224,134 @@ impl<'a> FnLower<'a> {
                 self.handle_host_call(e, path, args)
             }
             Some(CallTarget::BuiltinFn { path }) => unsupported(format!("`await` of `{path}`")),
-            _ => unsupported("`await` of a stored future"),
+            _ if is_future(&self.type_of(inner)?) => self.await_stored(e, inner),
+            _ => unsupported("`await` of this expression"),
         }
+    }
+
+    /// Whether a value of parameter type `t` can wait in a future: one word
+    /// that owns no host handle and points into no frame.
+    fn storable(&self, t: &Type) -> R<bool> {
+        Ok(!Layouts::is_agg(t) && !self.owns(t)? && {
+            let ty = map_ty(t)?;
+            ty != Ty::Ptr && ty != Ty::Unit && !ty.is_wide()
+        })
+    }
+
+    /// The tag of async fn `item` in a stored future.
+    fn future_tag(&self, item: NodeId) -> u64 {
+        let all = &self.checked.facts.async_fns;
+        all.iter().take_while(|i| **i != item).count() as u64
+    }
+
+    /// The parameters of async fn `item` when its future can be stored.
+    fn stored_params(&self, item: NodeId) -> R<Option<Vec<Type>>> {
+        let Some(sig) = self.checked.facts.fn_sigs.get(&item) else {
+            return Ok(None);
+        };
+        if !self.ids.borrow().plain.contains_key(&item) {
+            return Ok(None);
+        }
+        let params: Vec<Type> = sig.params.iter().map(|p| p.ty.clone()).collect();
+        for p in &params {
+            if !self.storable(p)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(params))
+    }
+
+    /// A future not consumed where it is created: a heap word vector holding
+    /// the function's tag and its arguments, evaluated now (CONC-6.1: the
+    /// body runs when awaited).
+    fn store_future(&mut self, item: NodeId, args: &[Expr]) -> R<Local> {
+        if self.stored_params(item)?.is_none() {
+            return unsupported(
+                "a stored future of a generic `async fn`, or with an aggregate, reference or host handle argument",
+            );
+        }
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.moved_value(a)?);
+        }
+        let out = self.new_local(Ty::Obj);
+        self.heap(Some(out), HeapOp::VecNew, None, None);
+        let tag = self.u64_const(self.future_tag(item));
+        self.heap(None, HeapOp::VecPush, Some(out), Some(tag));
+        for v in vals {
+            self.heap(None, HeapOp::VecPush, Some(out), Some(v));
+        }
+        Ok(out)
+    }
+
+    /// `.await` of a stored future: call the function its tag names.
+    fn await_stored(&mut self, e: &Expr, inner: &Expr) -> R<Local> {
+        let future = self.type_of(inner)?;
+        let out_ty = self.type_of(e)?;
+        if self.owns(&out_ty)? {
+            return unsupported("a stored future of a host handle");
+        }
+        let mut candidates = Vec::new();
+        for item in &self.checked.facts.async_fns {
+            let ret = self.checked.facts.fn_sigs.get(item).map(|s| &s.ret);
+            if ret != Some(&future) {
+                continue;
+            }
+            if let Some(params) = self.stored_params(*item)? {
+                candidates.push((*item, params));
+            }
+        }
+        let value = self.moved_value(inner)?;
+        let out = if Layouts::is_agg(&out_ty) {
+            self.alloc(&out_ty)?
+        } else {
+            self.new_local(map_ty(&out_ty)?)
+        };
+        let zero = self.u64_const(0);
+        let tag = self.new_local(Ty::U64);
+        self.heap(Some(tag), HeapOp::VecGet, Some(value), Some(zero));
+        let done = self.new_block();
+        for (item, params) in candidates {
+            let wanted = self.u64_const(self.future_tag(item));
+            let same = self.new_local(Ty::Bool);
+            self.emit(Inst::Bin {
+                dst: same,
+                op: BinOp::Eq,
+                ty: Ty::U64,
+                lhs: tag,
+                rhs: wanted,
+            });
+            let (yes, no) = (self.new_block(), self.new_block());
+            self.set_term(Term::Branch {
+                cond: same,
+                then_to: yes,
+                else_to: no,
+            });
+            self.switch_to(yes);
+            let mut vals = Vec::new();
+            if Layouts::is_agg(&out_ty) {
+                vals.push(out);
+            }
+            for (i, p) in params.iter().enumerate() {
+                let at = self.u64_const(i as u64 + 1);
+                let word = self.new_local(map_ty(p)?);
+                self.heap(Some(word), HeapOp::VecGet, Some(value), Some(at));
+                vals.push(word);
+            }
+            let func = self.ids.borrow().plain[&item];
+            let dst = (!Layouts::is_agg(&out_ty)).then_some(out);
+            self.emit(Inst::Call {
+                dst,
+                func,
+                args: vals,
+            });
+            self.set_term(Term::Jump(done));
+            self.switch_to(no);
+        }
+        self.set_term(Term::Trap("a future of no known `async fn`".into()));
+        self.switch_to(done);
+        self.check_cancel()?;
+        Ok(out)
     }
 
     /// Lower `e`, which must call an `async fn` right here.
@@ -7306,6 +7377,9 @@ impl<'a> FnLower<'a> {
                 }
                 let how = std::mem::replace(&mut self.future, FutureUse::Stored);
                 let is_async = self.checked.facts.async_fns.contains(item);
+                if is_async && how == FutureUse::Stored && matches!(e.kind, ExprKind::Call { .. }) {
+                    return self.store_future(*item, args);
+                }
                 if is_async == (how == FutureUse::Stored) {
                     return unsupported("a future that is not consumed where it is created");
                 }
@@ -7439,6 +7513,10 @@ impl<'a> FnLower<'a> {
             }
             Some(CallTarget::BuiltinFn { path }) if path.starts_with("std::task::") => {
                 unsupported(format!("`{path}`"))
+            }
+            // Only the user's own futures can be kept (see `store_future`).
+            Some(CallTarget::BuiltinFn { path }) if path.ends_with("_async") => {
+                unsupported("a future that is not consumed where it is created")
             }
             // IR v1.23 (DEC-1220-1): channels and TCP through host handles.
             Some(CallTarget::BuiltinFn { path })

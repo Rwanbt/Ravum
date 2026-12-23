@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.27";
+pub const IR_VERSION: &str = "ravum-ir-1.28";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -812,6 +812,9 @@ pub enum Inst {
         ok: Local,
         value: Option<Local>,
         message: Local,
+        /// A blocking call made pollable because the module has threads: it
+        /// keeps every task of its thread waiting, as the publication does.
+        holds_thread: bool,
     },
     /// IR v1.27: `task::timeout` starts a deadline of `ms` (`u64`).
     TimeoutEnter {
@@ -1433,6 +1436,7 @@ impl Module {
                             ok,
                             value,
                             message,
+                            holds_thread: _,
                         } => {
                             let sig = self
                                 .host

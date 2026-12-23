@@ -188,3 +188,20 @@ RAVUM_CONC_COUNT=1500 cargo test --release -p ravum-lang-cli --test random_concu
 RV_N=800 cargo test --release -p ravum-lang-jit --test differential jit_build_time -- --ignored --nocapture
 python3 scripts/t15-bench.py
 ```
+
+## Addendum : cas non couverts corrigés (DEC-1223-12, IR 1.28)
+
+Le corps du rapport décrit l'état mesuré avant ce lot. Désormais acceptés, sur
+preuves `TESTED` (`ir_mixed_rustc`, `random_concurrency`) :
+
+- `task::*` avec threads, canaux et sockets (une tâche occupe son fil : un
+  appel bloquant retient les autres tâches, comme dans la publication) ;
+- extrémités de canal et `JoinHandle` passées à `task::spawn` ;
+- handle lié dans un bloc interne, libéré à la fin du bloc ;
+- `Future` conservée (variable, champ) puis `.await`.
+
+Restent refusés : appels `extern` (DEC-1223-8) ; `Future` conservée d'une
+`async fn` générique ou recevant un agrégat, une référence ou un handle ;
+`block_on`, `spawn` ou `timeout` sur une `Future` conservée. La représentation
+d'une `Future` conservée est un mot du tas propre à l'IR, pas une opération de
+la table hôte (DEC-1220-1 admettait cette dernière forme).

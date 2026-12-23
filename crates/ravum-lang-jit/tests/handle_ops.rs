@@ -255,6 +255,7 @@ fn a_real_time_entry_refuses_handle_operations_by_name() {
         ],
         blocks: vec![Block {
             insts: vec![Inst::HostOpCall {
+                holds_thread: false,
                 op: send,
                 args: vec![1, 2],
                 ok: 3,
