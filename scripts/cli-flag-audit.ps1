@@ -29,10 +29,10 @@ $usagePattern = '"([a-z]+)"\s*=>\s*"USAGE: ravum-lang \1([^"]*)"'
 $documented = @{}
 foreach ($match in [regex]::Matches($text, $usagePattern)) {
     $command = $match.Groups[1].Value
-    # Only the USAGE line declares flags. The description below it quotes other
+    # The USAGE block ends at the first blank line. The description below it quotes other
     # tools (`rustc --edition 2021`) and other commands (`lint --deny`), which are
     # not flags of this command — extracting them produced three false positives.
-    $usageLine = ($match.Groups[2].Value -split '\\n')[0]
+    $usageLine = ($match.Groups[2].Value -split '\\n\\n')[0]
     $flags = [regex]::Matches($usageLine, '(--[a-z][a-z-]*)') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
     if ($flags.Count -gt 0) { $documented[$command] = $flags }
@@ -40,6 +40,8 @@ foreach ($match in [regex]::Matches($text, $usagePattern)) {
 
 # Flags that consume a value, with a valid value.
 $values = @{
+    '--backend'      = 'jit'
+    '--entry'        = 'main'
     '--profile'      = 'core'
     '--target'       = 'wasm32-wasip1'
     '--filter'       = 'none'
@@ -55,6 +57,9 @@ $values = @{
 # audit supplies the companion: without it the invocation is a usage error and
 # the flag would look rejected.
 $companions = @{
+    '--entry' = @{
+        'watch' = @('--backend', 'jit')
+    }
     '--rt-entry' = @{
         'check' = @('--profile', 'rt')
     }
@@ -70,6 +75,15 @@ New-Item -ItemType Directory -Force -Path (Join-Path $work 'src') | Out-Null
     (Join-Path $work 'src/main.rv'),
     "use std::io;`n`nfn main() {`n    io::println(""x"");`n}`n")
 
+# A valid reload contract lets the audit check a real startup, then EOF.
+$emptyInput = Join-Path $work 'empty.stdin'
+[System.IO.File]::WriteAllText($emptyInput, '')
+[System.IO.File]::AppendAllText((Join-Path $work 'src/main.rv'), @'
+struct State { n: i64 }
+fn init() -> State { return State { n: 0 }; }
+fn step(state: State, line: String) -> State { return state; }
+'@)
+
 $results = @()
 foreach ($command in ($documented.Keys | Sort-Object)) {
     foreach ($flag in $documented[$command]) {
@@ -80,9 +94,15 @@ foreach ($command in ($documented.Keys | Sort-Object)) {
         elseif ($command -eq 'init') {
             $invocation += (Join-Path $work ('init-' + $flag.TrimStart('-')))
         }
+        $redirect = @{}
         if ($command -eq 'watch') {
-            # Bound the loop: without this the audit waits forever.
-            $invocation += @('--max-rebuilds', '0')
+            $invocation += $work
+            # Reload consumes stdin and forbids --max-rebuilds.
+            if ($flag -eq '--reload') {
+                $redirect.RedirectStandardInput = $emptyInput
+            } else {
+                $invocation += @('--max-rebuilds', '0')
+            }
         }
         $invocation += $flag
         if ($values.ContainsKey($flag)) { $invocation += $values[$flag] }
@@ -97,7 +117,7 @@ foreach ($command in ($documented.Keys | Sort-Object)) {
         $stderr = [System.IO.Path]::GetTempFileName()
         $quoted = $invocation | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
         $process = Start-Process -FilePath $binary -ArgumentList $quoted -NoNewWindow -PassThru `
-            -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            @redirect -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $finished = $process.WaitForExit(20000)
         if (-not $finished) {
             try { $process.Kill($true) } catch { }
@@ -108,7 +128,7 @@ foreach ($command in ($documented.Keys | Sort-Object)) {
         else {
             $code = $process.ExitCode
             $detail = ((Get-Content $stdout -Raw) + (Get-Content $stderr -Raw))
-            $status = if ($code -eq 2 -or $detail -match 'unknown option') { 'FAIL' } else { 'PASS' }
+            $status = if (($command -eq 'watch' -and $code -ne 0) -or $code -eq 2 -or $detail -match 'unknown option') { 'FAIL' } else { 'PASS' }
         }
         Remove-Item $stdout, $stderr -ErrorAction SilentlyContinue
         $results += [pscustomobject]@{

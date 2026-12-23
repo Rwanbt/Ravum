@@ -1,0 +1,13 @@
+use std::io;
+struct Tag<T> { x: i64 }
+fn read<T>(t: Tag<T>, witness: T) -> i64 { return t.x; }
+fn identity<T>(t: Tag<T>) -> Tag<T> { return t; }
+fn main() {
+    let t = Tag { x: 4 };
+    io::println(&read(t, true).to_string());
+    let u: Tag<i64> = Tag { x: 5 };
+    io::println(&read(u, 1).to_string());
+    let v = Tag { x: 6 };
+    let w: Tag<i64> = identity(v);
+    io::println(&w.x.to_string());
+}

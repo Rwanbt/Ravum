@@ -1,0 +1,7 @@
+{
+  "id": "types/rigid-generic-argument",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-MISMATCH"
+  ]
+}

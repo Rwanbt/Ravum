@@ -222,15 +222,35 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         // variable, shared by every argument of the call: an argument checked
         // against a bare `T` (`g(Some(1), 1)` for `g<T>(Option<T>, T)`) would
         // otherwise be refused for producing `Option<i32>`, not `Option<T>`.
-        let mut expected_params: BTreeMap<usize, Type> = BTreeMap::new();
+        let mut expected_params = subst;
+        // A caller's own parameters are rigid, not fresh callee parameters.
+        let mut rigid = self
+            .generics
+            .iter()
+            .map(|(name, index)| {
+                (
+                    *index,
+                    Type::Param {
+                        name: name.clone(),
+                        index: *index,
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         for (index, arg) in args.iter().enumerate() {
             if let Some(param) = sig.params.get(index) {
-                for (k, v) in &subst {
-                    expected_params.entry(*k).or_insert_with(|| v.clone());
-                }
                 let param_ty = self.instantiate_with(&param.ty, span, &mut expected_params);
                 let arg_ty = self.check_arg(arg, &param_ty);
-                if !self.unify_pattern(&param.ty, &arg_ty, &mut subst) {
+                // Never bind a caller's inference variable to the callee's
+                // declaration parameter: only the instantiated type is in scope.
+                if !self.unify_pattern(&param_ty, &arg_ty, &mut rigid) {
+                    let known = expected_params
+                        .iter()
+                        .filter_map(|(&i, t)| {
+                            let ty = self.resolve_vars(t);
+                            infer_var_index(&ty).is_none().then_some((i, ty))
+                        })
+                        .collect();
                     self.error(
                         "E-TYP-MISMATCH",
                         arg.span,
@@ -238,7 +258,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                             "argument {} of `{}`: expected `{}`, found `{}`",
                             index + 1,
                             sig.name,
-                            substitute(&param.ty, &subst),
+                            substitute(&param.ty, &known),
                             arg_ty
                         ),
                     );
@@ -247,10 +267,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.check_expr(arg, None);
             }
         }
-        let ret = substitute(&sig.ret, &subst);
-        let ret = self.instantiate(&ret, span);
+        let ret = self.instantiate_with(&sig.ret, span, &mut expected_params);
         if let Some(expected) = expected {
-            self.unify_pattern(&ret, expected, &mut subst);
+            self.unify_pattern(&ret, expected, &mut rigid);
         }
         self.resolve_vars(&ret)
     }
