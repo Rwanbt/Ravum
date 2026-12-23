@@ -393,7 +393,7 @@ for_iterable   = or_expr ".." or_expr        (* plage entière exclusive *)
 
 | ID | Règle | Niveau |
 |---|---|---|
-| G-6.19 | `if`/`match` sont des expressions de valeur. `while`/`loop`/`for` sont des **expressions de contrôle** dans l'AST (`While`, `Loop`, `For`) mais leur type est `()` : elles ne produisent pas de valeur. | MUST |
+| G-6.19 | `if`/`match` sont des expressions de valeur. `while`/`loop`/`for` sont des **expressions de contrôle** dans l'AST (`While`, `Loop`, `For`) mais elles ne produisent pas de valeur : leur type est `()`, ou `!` pour un `loop` sans `break` ([`expressions.md`](expressions.md) EXPR-6.2, DEC-1223-2). | MUST |
 | G-6.20 | Un `if` sans `else` a le type `()` ; un `if` avec `else` a le type de ses branches, qui doivent être identiques (`E-TYP-MISMATCH` sinon). | MUST |
 | G-6.21 | Une branche de `match` est soit `expr ,` (virgule obligatoire), soit un bloc. Une branche bloc n'exige pas de virgule ; la virgule y est acceptée et ignorée. | MUST |
 | G-6.22 | `match` **MUST** être exhaustif (contrôlé au typage, `E-TYP-NONEXHAUSTIVE`, y compris sur `bool` et les enums ; les entiers exigent `_`). | MUST |

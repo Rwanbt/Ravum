@@ -7,6 +7,18 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Known issues
+- `run --profile det --record` never terminates when one thread blocks in a
+  network call that another thread must satisfy (for example the
+  `http-loopback-server` conformance case): the blocking call keeps the
+  deterministic turn. Not fixed: it needs an owner decision
+  (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
+
+### Changed
+- DEC-1223-2: a `loop` without a `break` of its own has type `!` and is accepted
+  wherever a value is expected (for example one left only through `return`).
+  Loops with `break`, `while` and `for` keep type `()`.
+
 ### Fixed
 - `run --profile det --record` no longer hangs on multithreaded network
   programs (DEC-1223-1): blocking `net`/`http` calls release the turn and the

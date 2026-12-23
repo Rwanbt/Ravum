@@ -78,6 +78,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         "`break` outside of a loop".to_string(),
                     );
                 }
+                self.broke = true;
                 Type::Never
             }
             ExprKind::Continue => {
@@ -108,11 +109,10 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         };
         let mut types = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
-            // EXPR-5.11/6.7: `while`/`loop`/`for` are not value expressions.
-            if matches!(
-                item.kind,
-                ExprKind::While { .. } | ExprKind::Loop { .. } | ExprKind::For { .. }
-            ) {
+            let expected_item = expected_items.as_ref().and_then(|list| list.get(index));
+            let found = self.check_expr(item, expected_item);
+            // EXPR-5.11/6.7: a loop of type `()` is not a value expression.
+            if is_unit_loop(item, &found) {
                 self.error(
                     "E-TYP-STATEMENT-VALUE",
                     item.span,
@@ -120,8 +120,6 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         .to_string(),
                 );
             }
-            let expected_item = expected_items.as_ref().and_then(|list| list.get(index));
-            let found = self.check_expr(item, expected_item);
             let found = match expected_item {
                 // TYP-1.6: an annotated tuple supplies the element type, so a
                 // `!` element coerces instead of producing `(!, T)`.
@@ -437,4 +435,13 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     // ------------------------------------------------------------------
     // Appels
     // ------------------------------------------------------------------
+}
+
+/// EXPR-6.7: `while`, `for` and a `loop` with a `break` are statements; a
+/// `loop` without one has type `!` and may stand for any value.
+pub(super) fn is_unit_loop(expr: &Expr, ty: &Type) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::While { .. } | ExprKind::Loop { .. } | ExprKind::For { .. }
+    ) && !matches!(ty, Type::Never)
 }

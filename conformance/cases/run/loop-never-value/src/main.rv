@@ -1,0 +1,116 @@
+use std::io;
+
+struct Point { x: i64 }
+
+enum Shape { One(i64) }
+
+fn direct(n: i64) -> i64 {
+    loop {
+        return n;
+    }
+}
+
+fn bound() -> i64 {
+    let x: i64 = loop {
+        return 7;
+    };
+    x
+}
+
+fn argument() -> i64 {
+    direct(loop {
+        return 8;
+    })
+}
+
+fn arm(flag: bool) -> i64 {
+    if flag {
+        loop {
+            return 9;
+        }
+    } else {
+        0
+    }
+}
+
+fn field() -> i64 {
+    let p = Point { x: 1 };
+    let q: Point = Point { x: loop { return 10; } };
+    p.x + q.x
+}
+
+fn matched(s: Shape) -> i64 {
+    match s {
+        Shape::One(n) => loop {
+            return n;
+        },
+    }
+}
+
+fn tuple() -> i64 {
+    let t: (i64, i64) = (loop { return 12; }, 1);
+    t.0 + t.1
+}
+
+fn array() -> i64 {
+    let a: [i64; 2] = [1, loop { return 13; }];
+    a[0]
+}
+
+fn inner_break() -> i64 {
+    let mut n: i64 = 0;
+    loop {
+        loop {
+            n += 1;
+            break;
+        }
+        while n > 100 {
+            break;
+        }
+        for i in 0..2 {
+            if i == 0 {
+                break;
+            }
+        }
+        if n == 3 {
+            return n;
+        }
+    }
+}
+
+fn nested() -> i64 {
+    loop {
+        let _y: i64 = loop {
+            return 14;
+        };
+    }
+}
+
+fn owned() -> String {
+    let s = String::from("15");
+    loop {
+        return s;
+    }
+}
+
+fn text() -> usize {
+    let v: Vec<String> = loop {
+        return 6;
+    };
+    v.len()
+}
+
+fn main() {
+    io::println(&direct(7).to_string());
+    io::println(&bound().to_string());
+    io::println(&argument().to_string());
+    io::println(&arm(true).to_string());
+    io::println(&field().to_string());
+    io::println(&matched(Shape::One(11)).to_string());
+    io::println(&tuple().to_string());
+    io::println(&array().to_string());
+    io::println(&inner_break().to_string());
+    io::println(&nested().to_string());
+    io::println(&owned());
+    io::println(&text().to_string());
+}

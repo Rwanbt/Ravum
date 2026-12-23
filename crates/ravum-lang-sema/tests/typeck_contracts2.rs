@@ -1311,7 +1311,7 @@ fn f(r: &Vec<i32>) {
 
 #[test]
 fn control_expressions_are_statements_not_values() {
-    // EXPR-5.11/6.7, G-6.19: `while`/`loop`/`for` have type `()` and are not
+    // EXPR-5.11/6.7, G-6.19: `while`/`for`/a `loop` with a `break` are not
     // values; they cannot be bound, passed, or used as an element.
     expect_code(
         r#"
@@ -1341,7 +1341,7 @@ fn f() {
         r#"
 fn g(x: i32) { }
 fn f(c: bool) {
-    g(loop { });
+    g(loop { break; });
 }
 "#,
         "E-TYP-STATEMENT-VALUE",
@@ -1523,8 +1523,19 @@ fn f() -> ! {
 "#,
         "E-TYP-RETURN",
     );
-    // G-5.11: `loop` has type `()` (EXPR-6.2), so it is not a divergent body.
+    // EXPR-6.2 (DEC-1223-2): a `loop` with a `break` has type `()`.
     expect_code(
+        r#"
+fn f() -> ! {
+    loop {
+        break;
+    }
+}
+"#,
+        "E-TYP-RETURN",
+    );
+    // Without one it has type `!`.
+    accept(
         r#"
 fn f() -> ! {
     loop {
@@ -1532,7 +1543,6 @@ fn f() -> ! {
     }
 }
 "#,
-        "E-TYP-RETURN",
     );
     // `panic` is divergent and therefore a valid `-> !` body.
     accept(

@@ -66,20 +66,27 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 format!("`while` condition must be `bool`, found `{cond_ty}`"),
             );
         }
-        self.loop_depth += 1;
-        self.check_block(body, None);
-        self.loop_depth -= 1;
+        self.check_loop_body(body);
         Type::Unit
     }
 
     pub(super) fn check_loop(&mut self, body: &Block) -> Type {
-        // EXPR-5.11 / EXPR-6.7 / G-6.19 (MUST): `loop` has type `()`, even when
-        // it has no reachable `break` and diverges semantically (EXPR-6.2).
-        // Divergence is not used to widen the expression type.
+        // EXPR-6.2 (DEC-1223-2): without a `break` of its own a `loop` never
+        // yields, so it has type `!`.
+        if self.check_loop_body(body) {
+            Type::Unit
+        } else {
+            Type::Never
+        }
+    }
+
+    /// Checks a loop body and reports whether a `break` targets that loop.
+    fn check_loop_body(&mut self, body: &Block) -> bool {
+        let outer_broke = std::mem::replace(&mut self.broke, false);
         self.loop_depth += 1;
         self.check_block(body, None);
         self.loop_depth -= 1;
-        Type::Unit
+        std::mem::replace(&mut self.broke, outer_broke)
     }
 
     pub(super) fn check_for(&mut self, pat: &Pat, iter: &Expr, body: &Block) -> Type {
@@ -182,9 +189,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         let outer = std::mem::replace(&mut self.pat_by_ref, by_ref);
         self.check_pattern(pat, &item_ty);
         self.pat_by_ref = outer;
-        self.loop_depth += 1;
-        self.check_block(body, None);
-        self.loop_depth -= 1;
+        self.check_loop_body(body);
         self.pop_scope();
         Type::Unit
     }
@@ -528,11 +533,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         }
         // EXPR-5.11/6.7: control expressions are not values, so they cannot be
         // array elements either.
-        for item in items {
-            if matches!(
-                item.kind,
-                ExprKind::While { .. } | ExprKind::Loop { .. } | ExprKind::For { .. }
-            ) {
+        for (item, ty) in items.iter().zip(types.iter()) {
+            let found = self.facts.expr_types.get(&item.id).unwrap_or(ty);
+            if super::expr::is_unit_loop(item, found) {
                 self.error(
                     "E-TYP-STATEMENT-VALUE",
                     item.span,
