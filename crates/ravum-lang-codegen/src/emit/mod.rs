@@ -686,7 +686,8 @@ impl<'a> Emitter<'a> {
             return self.emit_test_entry(buf);
         }
 
-        buf.line("fn main() -> std::process::ExitCode {");
+        self.emit_main_wrapper(buf);
+        buf.line("fn __rv_entry() -> std::process::ExitCode {");
         buf.indent += 1;
         buf.line("crate::rv_install_panic_hook();");
         buf.line("crate::rv_ui_reset();");
@@ -734,8 +735,25 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn emit_test_entry(&self, buf: &mut Buf) -> Result<(), CodegenError> {
+    /// The process entry: user code gets the deep stack of `rv_run_main`.
+    /// A program with `extern "C"` blocks stays on the OS main thread, which
+    /// some C libraries require.
+    fn emit_main_wrapper(&self, buf: &mut Buf) {
         buf.line("fn main() -> std::process::ExitCode {");
+        buf.indent += 1;
+        if self.program_uses_extern() {
+            buf.line("__rv_entry()");
+        } else {
+            buf.line("crate::rv_run_main(__rv_entry)");
+        }
+        buf.indent -= 1;
+        buf.line("}");
+        buf.blank();
+    }
+
+    fn emit_test_entry(&self, buf: &mut Buf) -> Result<(), CodegenError> {
+        self.emit_main_wrapper(buf);
+        buf.line("fn __rv_entry() -> std::process::ExitCode {");
         buf.indent += 1;
         buf.line("crate::rv_install_test_panic_hook();");
         // `ravum-lang test --filter X` forwards `--filter X` to this runner
