@@ -7,14 +7,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
-### Known issues
-- `run --profile det --record` never terminates when one thread blocks in a
-  network call that another thread must satisfy (for example the
-  `http-loopback-server` conformance case): the blocking call keeps the
-  deterministic turn. Not fixed: it needs an owner decision
-  (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
-
 ### Fixed
+- `run --profile det --record` no longer hangs on multithreaded network
+  programs (DEC-1223-1): blocking `net`/`http` calls release the turn and the
+  journal records which thread resumes when. New journal format
+  `ravum-rvlog-2`; `ravum-rvlog-1` journals are refused (exit 2), record them
+  again. `*_async` network operations are refused under `--record`/`--replay`
+  while several threads run. DET-4, DET-13 and DET-15 amended.
 - `watch --backend jit` reports `no version active` on a first rejected load
   and reserves `previous version kept` for an existing session.
 - Generic calls share inferred types across arguments and the result. An

@@ -268,19 +268,23 @@ pub fn rv_fs_exists(path: &str) -> bool {
 // Active only when `RAVUM_DET_RECORD=<file>` or `RAVUM_DET_REPLAY=<file>` is
 // set (`ravum-lang run --profile det --record|--replay FILE`). Recording, each
 // external call runs and appends `rank \t name \t digest(args) \t result` to
-// the journal (`ravum-rvlog-1`). Replaying, no external call runs: the next
-// event must have the same rank, name and argument digest, and its result is
-// returned; anything else stops the program (`replay diverged at #n`), never
-// a guessed value nor a real call (fail-closed). Covered: `fs::*`,
-// `io::read_line`, `env::var`; `net` stays refused under `det`.
+// the journal (`ravum-rvlog-2`: `rank \t thread \t name \t digest \t result`).
+// A blocking `net`/`http` call releases the deterministic turn (DEC-1223-1);
+// the point where its thread gets it back is journaled as `det::resume`.
+// Replaying, no external call runs: the next event must have the same rank,
+// thread, name and argument digest; anything else stops the program
+// (`replay diverged at #n`), never a guessed value nor a real call
+// (fail-closed).
 mod rv_rec {
     use super::Error;
     use std::io::Write;
     use std::sync::{Mutex, OnceLock};
 
-    pub const VERSION: &str = "ravum-rvlog-1";
+    pub const VERSION: &str = "ravum-rvlog-2";
+    const RESUME: &str = "det::resume";
 
     struct Event {
+        thread: u64,
         name: String,
         digest: String,
         result: String,
@@ -521,17 +525,26 @@ mod rv_rec {
                     Err(error) => fail(format!("cannot read the journal `{path}`: {error}")),
                 };
                 let mut events = Vec::new();
+                if text.lines().next().and_then(|h| h.split('\t').next()) != Some(VERSION) {
+                    fail(format!("the journal `{path}` is not a {VERSION} journal"));
+                }
+                if !text.ends_with('\n') {
+                    fail(format!("malformed journal `{path}`: its last line is truncated"));
+                }
                 for (index, line) in text.lines().enumerate().skip(1) {
-                    let fields: Vec<&str> = line.splitn(4, '\t').collect();
-                    let ok = fields.len() == 4 && fields[0] == (index - 1).to_string();
-                    if !ok {
-                        fail(format!("malformed journal `{path}` at line {}", index + 1));
+                    let fields: Vec<&str> = line.splitn(5, '\t').collect();
+                    let thread = fields.get(1).and_then(|t| t.parse::<u64>().ok());
+                    match thread {
+                        Some(thread) if fields.len() == 5 && fields[0] == (index - 1).to_string() => {
+                            events.push(Event {
+                                thread,
+                                name: fields[2].to_string(),
+                                digest: fields[3].to_string(),
+                                result: fields[4].to_string(),
+                            });
+                        }
+                        _ => fail(format!("malformed journal `{path}` at line {}", index + 1)),
                     }
-                    events.push(Event {
-                        name: fields[1].to_string(),
-                        digest: fields[2].to_string(),
-                        result: fields[3].to_string(),
-                    });
                 }
                 return Mode::Replay(events, Mutex::new(0));
             }
@@ -552,8 +565,8 @@ mod rv_rec {
         digest(args)
     }
 
-    /// Append one completed event (recording only).
-    pub fn record(name: &str, digest_text: &str, result: &str) {
+    /// Append one completed event of thread `thread` (recording only).
+    fn append(thread: u64, name: &str, digest_text: &str, result: &str) {
         if let Mode::Record(state) = mode() {
             let mut guard = match state.lock() {
                 Ok(guard) => guard,
@@ -561,11 +574,60 @@ mod rv_rec {
             };
             let rank = guard.1;
             guard.1 += 1;
-            let line = format!("{rank}\t{name}\t{digest_text}\t{result}");
+            let line = format!("{rank}\t{thread}\t{name}\t{digest_text}\t{result}");
             if writeln!(guard.0, "{line}").and_then(|_| guard.0.flush()).is_err() {
                 fail("cannot append to the journal".to_string());
             }
         }
+    }
+
+    pub fn record(name: &str, digest_text: &str, result: &str) {
+        append(super::rv_det::me(), name, digest_text, result);
+    }
+
+    /// Recording: `thread` got its blocking call's turn back before the
+    /// scheduler decision number `step`.
+    pub fn record_resume(thread: u64, step: u64) {
+        append(thread, RESUME, &step.to_string(), "");
+    }
+
+    /// Replaying: consume the threads the journal resumes before decision `step`.
+    pub fn take_resumes(step: u64) -> Vec<u64> {
+        let mut threads = Vec::new();
+        if let Mode::Replay(events, position) = mode() {
+            let mut guard = match position.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let step = step.to_string();
+            while let Some(event) = events.get(*guard) {
+                if event.name != RESUME || event.digest != step {
+                    break;
+                }
+                threads.push(event.thread);
+                *guard += 1;
+            }
+        }
+        threads
+    }
+
+    /// Replaying: the journal cannot lead any thread further.
+    pub fn stuck(why: &str) -> ! {
+        let (rank, next) = match mode() {
+            Mode::Replay(events, position) => {
+                let rank = match position.lock() {
+                    Ok(guard) => *guard,
+                    Err(poisoned) => *poisoned.into_inner(),
+                };
+                let next = match events.get(rank) {
+                    Some(event) => format!("the next event is {} of thread {}", event.name, event.thread),
+                    None => "the journal has ended".to_string(),
+                };
+                (rank, next)
+            }
+            _ => (0, String::new()),
+        };
+        fail(format!("replay diverged at #{rank}: {why}; {next}"))
     }
 
     /// Replaying: if the next event is `name(digest)`, consume it and return
@@ -589,7 +651,7 @@ mod rv_rec {
                 ))
             }
         };
-        if event.name != name || event.digest != digest_text {
+        if event.thread != super::rv_det::me() || event.name != name || event.digest != digest_text {
             return None;
         }
         *guard += 1;
@@ -597,6 +659,30 @@ mod rv_rec {
         match dec(&event.result) {
             Some(value) => Some(value),
             None => fail(format!("replay diverged at #{rank}: unreadable result")),
+        }
+    }
+
+    /// A blocking `net`/`http` call: with several threads, it runs without the
+    /// deterministic turn (another thread may have to satisfy it). Replaying,
+    /// the thread waits for the journal to give the turn back.
+    pub fn call_blocking<T>(
+        name: &str,
+        args: &[&str],
+        real: impl FnOnce() -> T,
+        enc: fn(&T) -> String,
+        dec: fn(&str) -> Option<T>,
+    ) -> T {
+        match mode() {
+            Mode::Off => real(),
+            Mode::Record(_) => {
+                let value = super::rv_det::blocking(real);
+                record(name, &digest(args), &enc(&value));
+                value
+            }
+            Mode::Replay(..) => {
+                super::rv_det::blocking(|| ());
+                call(name, args, real, enc, dec)
+            }
         }
     }
 
@@ -609,18 +695,9 @@ mod rv_rec {
     ) -> T {
         match mode() {
             Mode::Off => real(),
-            Mode::Record(state) => {
+            Mode::Record(_) => {
                 let value = real();
-                let mut guard = match state.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                let rank = guard.1;
-                guard.1 += 1;
-                let line = format!("{rank}\t{name}\t{}\t{}", digest(args), enc(&value));
-                if writeln!(guard.0, "{line}").and_then(|_| guard.0.flush()).is_err() {
-                    fail("cannot append to the journal".to_string());
-                }
+                record(name, &digest(args), &enc(&value));
                 value
             }
             Mode::Replay(events, position) => {
@@ -632,14 +709,17 @@ mod rv_rec {
                 *guard += 1;
                 drop(guard);
                 let got = digest(args);
+                let thread = super::rv_det::me();
                 match events.get(rank) {
                     None => fail(format!(
                         "replay diverged at #{rank}: the journal has ended, got {name}({got})"
                     )),
-                    Some(event) if event.name != name || event.digest != got => fail(format!(
-                        "replay diverged at #{rank}: expected {}({}), got {name}({got})",
-                        event.name, event.digest
-                    )),
+                    Some(event) if event.thread != thread || event.name != name || event.digest != got => {
+                        fail(format!(
+                            "replay diverged at #{rank}: expected {}({}) of thread {}, got {name}({got}) of thread {thread}",
+                            event.name, event.digest, event.thread
+                        ))
+                    }
                     Some(event) => match dec(&event.result) {
                         Some(value) => value,
                         None => fail(format!("replay diverged at #{rank}: unreadable result")),
@@ -671,6 +751,12 @@ impl<T> std::future::Future for RvRecFuture<T> {
     type Output = T;
     fn poll(self: std::pin::Pin<&mut Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<T> {
         let this = self.get_mut();
+        // DET-4 (DEC-1223-1): only blocking calls are scheduling points. A
+        // pending future keeps the turn, so with several threads it could wait
+        // for a thread that never runs: refuse instead (DET-6).
+        if rv_det::alive() > 1 {
+            panic!("det: {} cannot be recorded or replayed while several threads run", this.name);
+        }
         match this.inner.as_mut() {
             Some(inner) => match inner.as_mut().poll(context) {
                 std::task::Poll::Ready(value) => {
@@ -795,7 +881,7 @@ fn rv_net_local_port_real(listener: &TcpListener) -> u16 {
 }
 
 pub fn rv_net_accept(listener: &TcpListener) -> Result<TcpStream, Error> {
-    rv_rec::call("net::accept", &[], || rv_net_accept_real(listener), rv_rec::enc_stream, rv_rec::dec_stream)
+    rv_rec::call_blocking("net::accept", &[], || rv_net_accept_real(listener), rv_rec::enc_stream, rv_rec::dec_stream)
 }
 
 fn rv_net_accept_real(listener: &TcpListener) -> Result<TcpStream, Error> {
@@ -806,7 +892,7 @@ fn rv_net_accept_real(listener: &TcpListener) -> Result<TcpStream, Error> {
 }
 
 pub fn rv_net_connect(addr: &str) -> Result<TcpStream, Error> {
-    rv_rec::call("net::connect", &[addr], || rv_net_connect_real(addr), rv_rec::enc_stream, rv_rec::dec_stream)
+    rv_rec::call_blocking("net::connect", &[addr], || rv_net_connect_real(addr), rv_rec::enc_stream, rv_rec::dec_stream)
 }
 
 fn rv_net_connect_real(addr: &str) -> Result<TcpStream, Error> {
@@ -817,7 +903,7 @@ fn rv_net_connect_real(addr: &str) -> Result<TcpStream, Error> {
 }
 
 pub fn rv_net_read_line(stream: &mut TcpStream) -> Result<Option<String>, Error> {
-    rv_rec::call("net::read_line", &[], || rv_net_read_line_real(stream), rv_rec::enc_opt_text, rv_rec::dec_opt_text)
+    rv_rec::call_blocking("net::read_line", &[], || rv_net_read_line_real(stream), rv_rec::enc_opt_text, rv_rec::dec_opt_text)
 }
 
 fn rv_net_read_line_real(stream: &mut TcpStream) -> Result<Option<String>, Error> {
@@ -843,7 +929,7 @@ fn rv_net_read_line_real(stream: &mut TcpStream) -> Result<Option<String>, Error
 
 pub fn rv_net_read_exact(stream: &mut TcpStream, count: usize) -> Result<String, Error> {
     let count_text = count.to_string();
-    rv_rec::call(
+    rv_rec::call_blocking(
         "net::read_exact",
         &[&count_text],
         || rv_net_read_exact_real(stream, count),
@@ -865,7 +951,7 @@ fn rv_net_read_exact_real(stream: &mut TcpStream, count: usize) -> Result<String
 }
 
 pub fn rv_net_write_str(stream: &mut TcpStream, text: &str) -> Result<(), Error> {
-    rv_rec::call("net::write_str", &[text], || rv_net_write_str_real(stream, text), rv_rec::enc_unit, rv_rec::dec_unit)
+    rv_rec::call_blocking("net::write_str", &[text], || rv_net_write_str_real(stream, text), rv_rec::enc_unit, rv_rec::dec_unit)
 }
 
 fn rv_net_write_str_real(stream: &mut TcpStream, text: &str) -> Result<(), Error> {
@@ -881,7 +967,7 @@ fn rv_net_write_str_real(stream: &mut TcpStream, text: &str) -> Result<(), Error
 "##,
     include_str!("http_request.rs"),
     r##"pub fn rv_http_read_request(stream: &mut TcpStream) -> Result<HttpRequest, Error> {
-    rv_rec::call("http::read_request", &[], || rv_http_read_request_real(stream), rv_rec::enc_request, rv_rec::dec_request)
+    rv_rec::call_blocking("http::read_request", &[], || rv_http_read_request_real(stream), rv_rec::enc_request, rv_rec::dec_request)
 }
 
 fn rv_http_read_request_real(stream: &mut TcpStream) -> Result<HttpRequest, Error> {
@@ -897,7 +983,7 @@ pub fn rv_http_respond(
     body: &str,
 ) -> Result<(), Error> {
     let status_text = status.to_string();
-    rv_rec::call(
+    rv_rec::call_blocking(
         "http::respond",
         &[&status_text, content_type, body],
         || {
@@ -910,7 +996,7 @@ pub fn rv_http_respond(
 }
 
 pub fn rv_http_get(url: &str) -> Result<HttpResponse, Error> {
-    rv_rec::call(
+    rv_rec::call_blocking(
         "http::get",
         &[url],
         || rv_http_send(url, "GET", "text/plain", "", rv_net_connect_real),
@@ -920,7 +1006,7 @@ pub fn rv_http_get(url: &str) -> Result<HttpResponse, Error> {
 }
 
 pub fn rv_http_post(url: &str, content_type: &str, body: &str) -> Result<HttpResponse, Error> {
-    rv_rec::call(
+    rv_rec::call_blocking(
         "http::post",
         &[url, content_type, body],
         || rv_http_send(url, "POST", content_type, body, rv_net_connect_real),
@@ -954,15 +1040,68 @@ impl<T> Drop for JoinHandle<T> {
 // `join`, thread end) the next thread is drawn among the runnable ones by a
 // SplitMix64 generator seeded with N. Same seed, same binary, same input:
 // same interleaving, hence the same output. When no thread can run while
-// some wait, the program stops: `panic: deadlock (det, seed=N)`. Without the
+// some wait, the program stops: `panic: deadlock (det, seed=N)`. Under
+// `--record`/`--replay`, a thread in a blocking network call leaves the turn
+// and gets it back at the decision the journal records. Without the
 // variable nothing changes (the functions below return at once).
 mod rv_det {
     use std::cell::Cell;
     use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
     pub struct DetSched {
-        state: Mutex<Turns>,
+        state: Mutex<TurnState>,
         turn: Condvar,
+    }
+
+    /// The shared scheduler transitions plus the threads in a blocking call.
+    struct TurnState {
+        turns: Turns,
+        /// Left the turn for a blocking call and not yet resumed.
+        in_io: BTreeSet<u64>,
+        /// Recording: their call returned; resumed at the next decision.
+        returned: BTreeSet<u64>,
+        /// Number of scheduler decisions taken.
+        step: u64,
+    }
+
+    impl std::ops::Deref for TurnState {
+        type Target = Turns;
+        fn deref(&self) -> &Turns {
+            &self.turns
+        }
+    }
+
+    impl std::ops::DerefMut for TurnState {
+        fn deref_mut(&mut self) -> &mut Turns {
+            &mut self.turns
+        }
+    }
+
+    /// `current` while every thread that could run is in a blocking call.
+    const NOBODY: u64 = u64::MAX;
+
+    impl TurnState {
+        /// Make the threads whose call completed runnable again.
+        fn resume_returned(&mut self) {
+            let step = self.step;
+            let threads: Vec<u64> = match super::rv_rec::mode_kind() {
+                1 => {
+                    let threads: Vec<u64> = std::mem::take(&mut self.returned).into_iter().collect();
+                    for id in &threads {
+                        super::rv_rec::record_resume(*id, step);
+                    }
+                    threads
+                }
+                2 => super::rv_rec::take_resumes(step),
+                _ => return,
+            };
+            for id in threads {
+                if !self.in_io.remove(&id) {
+                    super::rv_rec::stuck("the journal resumes a thread that is not in a call");
+                }
+                self.turns.runnable.insert(id);
+            }
+        }
     }
 
     static SCHED: OnceLock<Option<DetSched>> = OnceLock::new();
@@ -980,7 +1119,12 @@ mod rv_det {
                     Err(_) => panic!("RAVUM_DET_SEED is not a u64: {text:?}"),
                 };
                 Some(DetSched {
-                    state: Mutex::new(Turns::new(seed)),
+                    state: Mutex::new(TurnState {
+                        turns: Turns::new(seed),
+                        in_io: BTreeSet::new(),
+                        returned: BTreeSet::new(),
+                        step: 0,
+                    }),
                     turn: Condvar::new(),
                 })
             })
@@ -990,12 +1134,12 @@ mod rv_det {
 "##,
     include_str!("det_choice.rs"),
     include_str!("det_state.rs"),
-    r##"    fn me() -> u64 {
+    r##"    pub fn me() -> u64 {
         ME.with(|m| m.get())
     }
 
     impl DetSched {
-        fn lock(&self) -> MutexGuard<'_, Turns> {
+        fn lock(&self) -> MutexGuard<'_, TurnState> {
             match self.state.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
@@ -1012,8 +1156,17 @@ mod rv_det {
         }
 
         /// Choose the next thread; DET-6 when none can run but some wait.
-        fn pick<'a>(&'a self, mut st: MutexGuard<'a, Turns>) -> MutexGuard<'a, Turns> {
+        fn pick<'a>(&'a self, mut st: MutexGuard<'a, TurnState>) -> MutexGuard<'a, TurnState> {
+            st.resume_returned();
             if !st.choose_turn() {
+                if !st.in_io.is_empty() {
+                    if super::rv_rec::mode_kind() == 2 {
+                        drop(st);
+                        super::rv_rec::stuck("no thread can run");
+                    }
+                    st.current = NOBODY;
+                    return st;
+                }
                 if st.blocked.is_empty() {
                     return st;
                 }
@@ -1021,11 +1174,12 @@ mod rv_det {
                 drop(st);
                 panic!("deadlock (det, seed={seed})");
             }
+            st.step += 1;
             self.turn.notify_all();
             st
         }
 
-        fn wait_turn<'a>(&'a self, mut st: MutexGuard<'a, Turns>, id: u64) {
+        fn wait_turn<'a>(&'a self, mut st: MutexGuard<'a, TurnState>, id: u64) {
             while st.current != id {
                 st = match self.turn.wait(st) {
                     Ok(guard) => guard,
@@ -1039,6 +1193,30 @@ mod rv_det {
             let id = me();
             let st = self.pick(self.lock());
             self.wait_turn(st, id);
+        }
+
+        /// Run `work` without the turn, then wait to be chosen again.
+        fn outside_turn<T>(&self, work: impl FnOnce() -> T) -> T {
+            let id = me();
+            let mut st = self.lock();
+            st.runnable.remove(&id);
+            st.in_io.insert(id);
+            drop(self.pick(st));
+            let value = work();
+            let mut st = self.lock();
+            if super::rv_rec::mode_kind() == 1 {
+                st.returned.insert(id);
+                if st.current == NOBODY {
+                    st = self.pick(st);
+                }
+            }
+            self.wait_turn(st, id);
+            value
+        }
+
+        fn alive(&self) -> u64 {
+            let st = self.lock();
+            st.next - st.finished.len() as u64
         }
 
         /// Wait for an event (a `send`, a sender dropped, a thread ended).
@@ -1088,6 +1266,19 @@ mod rv_det {
             while !s.is_finished(id) {
                 s.block();
             }
+        }
+    }
+
+    /// Threads not yet finished (1 without the scheduler).
+    pub fn alive() -> u64 {
+        sched().map_or(1, |s| s.alive())
+    }
+
+    /// A blocking call: with several threads it must not keep the turn.
+    pub fn blocking<T>(work: impl FnOnce() -> T) -> T {
+        match sched() {
+            Some(s) if s.alive() > 1 => s.outside_turn(work),
+            _ => work(),
         }
     }
 
