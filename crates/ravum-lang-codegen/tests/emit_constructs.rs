@@ -18,8 +18,9 @@
 //! `cargo test -p ravum-lang-codegen --test emit_constructs`
 
 use ravum_lang_codegen::{generate, GenOptions};
-use ravum_lang_sema::facts::{CheckOptions, Profile};
+use ravum_lang_sema::facts::{CheckOptions, CheckedProgram, Profile};
 use ravum_lang_sema::loader::{load_package_with_options, LoadOptions};
+use ravum_lang_sema::reload::{dsp_contract, reload_contract};
 use ravum_lang_sema::{check, syntax};
 use std::path::PathBuf;
 
@@ -76,6 +77,16 @@ fn compile_with_options(
     crate_root: &str,
     options: &GenOptions,
 ) -> Result<String, String> {
+    compile_with(label, source, crate_root, |_| options.clone())
+}
+
+/// `options` may depend on the checked program (reload and DSP contracts).
+fn compile_with(
+    label: &str,
+    source: &str,
+    crate_root: &str,
+    options: impl FnOnce(&CheckedProgram) -> GenOptions,
+) -> Result<String, String> {
     let dir = TempDir::new(label);
     let manifest =
         format!("[package]\nname = \"{label}\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n");
@@ -119,7 +130,7 @@ fn compile_with_options(
         Some(checked) => checked,
         None => return Err(format!("checker produced no CheckedProgram for `{label}`")),
     };
-    generate(&checked, options)
+    generate(&checked, &options(&checked))
         .map_err(|error| format!("code generation failed for `{label}`: {}", error.message))
 }
 
@@ -1125,4 +1136,137 @@ fn main() {}
     assert!(!code.contains("#![forbid(unsafe_code)]"), "{code}");
     assert_eq!(code.matches("#[allow(unsafe_code)]").count(), 1);
     assert_eq!(code.matches("unsafe {").count(), 1);
+}
+
+/// Compile `rust` with `rustc`; the produced file stays in the returned directory.
+fn rustc(rust: &str, extra: &[&str]) -> TempDir {
+    let dir = TempDir::new("rustc");
+    std::fs::write(dir.path.join("main.rs"), rust).expect("cannot write the generated Rust");
+    let output = std::process::Command::new(
+        std::env::var("RAVUM_RUSTC").unwrap_or_else(|_| "rustc".to_string()),
+    )
+    .args([
+        "--edition",
+        "2021",
+        "--crate-name",
+        "emitted",
+        "-o",
+        "out.bin",
+    ])
+    .args(extra)
+    .arg("main.rs")
+    .current_dir(&dir.path)
+    .output()
+    .expect("cannot run rustc");
+    assert!(
+        output.status.success(),
+        "rustc refused the generated Rust:\n{}\n{rust}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    dir
+}
+
+/// One program, one build: float and enum matches next to a type with a phantom variant,
+/// a generic struct that holds only one of its parameters, and contracts whose
+/// values cannot be shown.
+#[test]
+fn unheld_parameters_and_unshown_contract_values_run_as_written() {
+    let source = r#"use std::io;
+
+enum E<T> { A, B }
+struct P<T, U> { v: U }
+struct Agg { v: i64 }
+
+fn pick<T>(e: E<T>) -> i64 {
+    match e { E::A => 3, E::B => 0 }
+}
+fn scale(x: f64) -> i64 {
+    match x { 1.5 => 15, _ => 0 }
+}
+fn wrap<T>(v: i64) -> P<T, i64> {
+    P { v: v }
+}
+fn mk(x: i64) -> Agg ensures result.v > 0 {
+    Agg { v: x }
+}
+fn read(a: Agg) -> i64 requires a.v > 0 {
+    a.v
+}
+
+fn main() {
+    let e: E<bool> = E::A;
+    let p: P<bool, i64> = wrap(4);
+    let copy = p.clone();
+    io::println(&pick(e).to_string());
+    io::println(&scale(1.5).to_string());
+    io::println(&copy.v.to_string());
+    io::println(&read(mk(7)).to_string());
+    let _bad = mk(-1);
+}
+"#;
+    let code = emitted(source);
+    let dir = rustc(&code, &[]);
+    let output = std::process::Command::new(dir.path.join("out.bin"))
+        .output()
+        .expect("cannot run the generated program");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout, "3\n15\n4\n7\n", "{stderr}");
+    assert!(!output.status.success());
+    // An aggregate result has no rendering: the clause is named without values.
+    assert!(stderr.contains("result.v > 0"), "{stderr}");
+    assert!(!stderr.contains("result ="), "{stderr}");
+}
+
+#[test]
+fn reload_and_dsp_entries_are_emitted_once_when_the_program_has_submodules() {
+    let reload = compile_with(
+        "reload-modules",
+        r#"mod data {
+    pub struct Row { pub id: u64 }
+}
+use data::Row;
+enum State { Empty, One(Row) }
+fn init() -> State { State::Empty }
+fn step(state: State, line: String) -> State { state }
+fn main() {}
+"#,
+        "main.rv",
+        |checked| GenOptions {
+            reload: Some(reload_contract(checked).expect("reload contract")),
+            ..GenOptions::default()
+        },
+    )
+    .expect("accepted");
+    // The canonical impl of `Row` lives in its module, the entry in the root.
+    assert_eq!(
+        reload.matches("fn rv_reload_entry()").count(),
+        1,
+        "{reload}"
+    );
+    assert_eq!(
+        reload.matches("impl crate::RvCanon for").count(),
+        2,
+        "{reload}"
+    );
+    rustc(&reload, &["--emit=metadata"]);
+
+    let dsp = compile_with(
+        "dsp-modules",
+        r#"mod gain {
+    pub fn apply(x: f32) -> f32 { x * 0.5 }
+}
+struct State { z1: f32, z2: f32 }
+fn process_sample(state: &mut State, input: f32) -> f32 { gain::apply(input) }
+fn main() {}
+"#,
+        "main.rv",
+        |checked| GenOptions {
+            dsp: Some(dsp_contract(checked).expect("dsp contract")),
+            ..GenOptions::default()
+        },
+    )
+    .expect("accepted");
+    assert_eq!(dsp.matches("pub mod rv_dsp_abi").count(), 1, "{dsp}");
+    rustc(&dsp, &["--emit=metadata", "--crate-type", "cdylib"]);
 }
