@@ -559,25 +559,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             self.unify_pattern(&ret, expected, &mut subst);
         }
         let ret = self.resolve_vars(&ret);
-        // STD-21.13 (RFC-UI-LANG-2 §7): an arena is not sent to a thread.
-        if sig.path == "std::sync::channel" && self.holds_arena(&ret, &mut Vec::new()) {
-            self.error(
-                "E-CONC-NOT-TRANSFERABLE",
-                span,
-                format!("`{ret}` holds an `Arena`, which never crosses threads (STD-21.13)"),
-            );
-        }
         // The element is usually inferred from a later `send`.
         if sig.path == "std::sync::channel" {
             self.channels.push((span, ret.clone()));
-        }
-        let holds_ui_node = self.holds_ui_node(&ret, &mut Vec::new());
-        if sig.path == "std::sync::channel" && holds_ui_node {
-            self.error(
-                "E-CONC-NOT-TRANSFERABLE",
-                span,
-                format!("`{ret}` holds a `NodeId`, which cannot cross threads (STD-22.7)"),
-            );
         }
         ret
     }
@@ -1016,14 +1000,30 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         )
     }
 
-    /// CONC-4.1 and STD-18.1 (DEC-1223-4): a channel carries no reference and
-    /// no `Future`. Runs once inference is over, when each element type is
-    /// known (it usually comes from a later `send`).
+    /// CONC-4.1, STD-18.1 (DEC-1223-4), STD-21.13 and STD-22.7: a channel
+    /// carries no reference, `Future`, `Arena` or `NodeId`. Runs once
+    /// inference is over, when each element type is known (it usually comes
+    /// from a later `send`).
     pub(super) fn check_channel_elements(&mut self) {
         for (span, ty) in std::mem::take(&mut self.channels) {
             let ty = self.resolve_vars(&ty);
+            if self.holds_arena(&ty, &mut Vec::new()) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    span,
+                    format!("`{ty}` holds an `Arena`, which never crosses threads (STD-21.13)"),
+                );
+            }
             // A `NodeId` has its own diagnostic (STD-22.7).
-            if !is_transferable(&ty) && !self.holds_ui_node(&ty, &mut Vec::new()) {
+            let holds_ui_node = self.holds_ui_node(&ty, &mut Vec::new());
+            if holds_ui_node {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    span,
+                    format!("`{ty}` holds a `NodeId`, which cannot cross threads (STD-22.7)"),
+                );
+            }
+            if !holds_ui_node && !is_transferable(&ty) {
                 self.error(
                     "E-CONC-NOT-TRANSFERABLE",
                     span,

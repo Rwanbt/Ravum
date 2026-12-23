@@ -20,6 +20,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   Loops with `break`, `while` and `for` keep type `()`.
 
 ### Fixed
+- A channel whose element type is inferred from a later `send` now refuses an
+  `Arena` or a `NodeId`, as the annotated form does (STD-21.13, STD-22.7).
 - A channel whose element type is a reference inferred from a later `send` is
   refused (`E-CONC-NOT-TRANSFERABLE`, CONC-4.1), like the annotated form;
   `check` accepted it and `build` could fail (E0597).
