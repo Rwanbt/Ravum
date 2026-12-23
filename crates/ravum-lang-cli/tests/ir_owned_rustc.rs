@@ -5,7 +5,10 @@
 use std::process::Command;
 
 use ravum_lang_ir::compile_source;
-use ravum_lang_ir::interp::{run_with_host, StdHost, DEFAULT_STEPS};
+use ravum_lang_ir::interp::{run_with_host, StdHost};
+
+/// Enough for the dogfood workers, which count primes.
+const STEPS: u64 = 100_000_000;
 
 /// Publication output, checked against `expected`, then both in-process
 /// engines against it, on a thread with the stack the CLI gives a run.
@@ -38,7 +41,7 @@ fn agree(tag: &str, source: &str, expected: &str) {
         .stack_size(64 << 20)
         .spawn(move || {
             let mut host = StdHost::new(vec!["owned".into()]);
-            let (r, output) = run_with_host(&ir, "main", DEFAULT_STEPS, &mut host);
+            let (r, output) = run_with_host(&ir, "main", STEPS, &mut host);
             assert!(
                 r.render().starts_with("value"),
                 "{}: {}",
@@ -48,8 +51,7 @@ fn agree(tag: &str, source: &str, expected: &str) {
             assert_eq!(output.stdout, expected, "interpreter");
             let compiled = ravum_lang_jit::compile(&ir).unwrap();
             let mut host = StdHost::new(vec!["owned".into()]);
-            let (rj, jout) =
-                compiled.run_with_host("main", ravum_lang_jit::DEFAULT_FUEL, &mut host);
+            let (rj, jout) = compiled.run_with_host("main", STEPS, &mut host);
             assert_eq!(rj.render(), r.render(), "{}", jout.stderr);
             assert_eq!(jout.stdout, expected, "JIT");
         })
@@ -86,4 +88,188 @@ fn main() {
 "#,
         "2\n1\n2\n",
     );
+}
+
+#[test]
+fn the_conformance_case_and_the_dogfood_workers_run_alike() {
+    agree(
+        "aggregates-case",
+        include_str!("../../../conformance/cases/run/handles-in-aggregates/src/main.rv"),
+        "42\n",
+    );
+    agree(
+        "finite",
+        include_str!("../../../conformance/cases/run/finite-generic-recursion/src/main.rv"),
+        "up\n",
+    );
+}
+
+/// Every `recv` returns `None` only once each `Sender` was dropped: a leaked
+/// one is a deadlock fault in process, a double drop a stale-handle fault.
+const PRELUDE: &str = r#"use std::io;
+use std::sync;
+use std::thread;
+
+struct Job { out: Sender<i64>, value: i64 }
+enum Slot { Full(Job, Sender<i64>), Named { out: Sender<i64> }, Empty }
+
+fn drain(rx: &Receiver<i64>) -> i64 {
+    let mut total: i64 = 0;
+    loop {
+        match sync::recv(rx) {
+            Some(v) => total += v,
+            None => break,
+        }
+    }
+    total
+}
+
+fn work(job: Job) {
+    let _s = sync::send(&job.out, job.value);
+}
+"#;
+
+fn drops(tag: &str, body: &str, expected: &str) {
+    let source = format!(
+        "{PRELUDE}\nfn fill(ch: &Channel<i64>) {{\n{body}\n}}\n\nfn main() {{\n    let ch: Channel<i64> = sync::channel();\n    fill(&ch);\n    let rx = sync::receiver(ch);\n    io::println(&drain(&rx).to_string());\n}}\n"
+    );
+    agree(tag, &source, expected);
+}
+
+#[test]
+fn handles_in_aggregates_are_dropped_exactly_once() {
+    drops(
+        "struct",
+        r#"    let job = Job { out: sync::sender(ch), value: 1 };
+    let _s = sync::send(&job.out, job.value);
+    let moved: Job = job;"#,
+        "1\n",
+    );
+    drops(
+        "nested",
+        r#"    let a = (Some(Job { out: sync::sender(ch), value: 2 }), 3);
+    let b = Slot::Full(Job { out: sync::sender(ch), value: 4 }, sync::sender(ch));
+    let c = Slot::Empty;
+    let tx = sync::sender(ch);
+    let e = Slot::Named { out: tx };
+    let d = [sync::sender(ch), sync::sender(ch)];"#,
+        "0\n",
+    );
+    drops(
+        "matched",
+        r#"    match Some(Job { out: sync::sender(ch), value: 5 }) {
+        Some(job) => work(job),
+        None => io::println("none"),
+    }
+    for i in 0..3 {
+        let job = Job { out: sync::sender(ch), value: i as i64 };
+        if i == 1 { continue; }
+        work(job);
+    }"#,
+        "7\n",
+    );
+    drops(
+        "spawned",
+        r#"    let h = thread::spawn(work, Job { out: sync::sender(ch), value: 6 });
+    thread::join(h);"#,
+        "6\n",
+    );
+    drops(
+        "conditional",
+        r#"    let job = Job { out: sync::sender(ch), value: 8 };
+    if job.value > 0 {
+        work(job);
+    }
+    let other = Job { out: sync::sender(ch), value: 9 };
+    let kept: Job = if other.value < 0 { other } else { Job { out: sync::sender(ch), value: 1 } };
+    work(kept);"#,
+        "9\n",
+    );
+}
+
+#[test]
+fn an_error_return_releases_the_handles_it_owns() {
+    drops(
+        "error",
+        r#"    let failed: Result<i64, Error> = attempt(Job { out: sync::sender(ch), value: 3 });
+    io::println(if failed.is_err() { "err" } else { "ok" });
+}
+
+fn parse() -> Result<i64, Error> {
+    let n: i64 = "x".parse_i64()?;
+    Ok(n)
+}
+
+fn attempt(job: Job) -> Result<i64, Error> {
+    let _s = sync::send(&job.out, job.value);
+    let spare: Channel<i64> = sync::channel();
+    let kept = Slot::Full(job, sync::sender(&spare));
+    let n = parse()?;
+    Ok(n)"#,
+        "err\n3\n",
+    );
+}
+
+/// What the lowering cannot drop exactly once is refused, never run.
+#[test]
+fn positions_without_a_single_owner_are_refused() {
+    let refused = |body: &str, wanted: &str| {
+        let src = format!(
+            "{PRELUDE}\nfn main() {{\n    let ch: Channel<i64> = sync::channel();\n{body}\n}}\n"
+        );
+        match compile_source(&src) {
+            Err(ravum_lang_ir::CompileError::Lower(e)) => {
+                assert!(e.to_string().contains(wanted), "{e}\n{body}")
+            }
+            other => panic!("accepted or rejected otherwise: {other:?}\n{body}"),
+        }
+    };
+    refused(
+        "    let mut v: Vec<Job> = Vec::new();\n    v.push(Job { out: sync::sender(&ch), value: 1 });",
+        "holding host handles",
+    );
+    refused(
+        "    let mut m: Map<i64, Sender<i64>> = Map::new();\n    let _o = m.insert(1, sync::sender(&ch));",
+        "holding host handles",
+    );
+    refused(
+        "    let mut job = Job { out: sync::sender(&ch), value: 1 };\n    job.out = sync::sender(&ch);",
+        "assignment of a host handle",
+    );
+    refused(
+        "    match Slot::Full(Job { out: sync::sender(&ch), value: 1 }, sync::sender(&ch)) {\n        Slot::Full(j, _) => work(j),\n        _ => io::println(\"e\"),\n    }",
+        "only some of the host handles",
+    );
+}
+
+/// The checker refuses reuse of a moved handle or of a joined thread.
+#[test]
+fn a_moved_handle_cannot_be_used_again() {
+    for body in [
+        "    let job = Job { out: sync::sender(&ch), value: 1 };\n    work(job);\n    work(job);",
+        "    let h = thread::spawn(work, Job { out: sync::sender(&ch), value: 1 });\n    thread::join(h);\n    thread::join(h);",
+    ] {
+        let src = format!("{PRELUDE}\nfn main() {{\n    let ch: Channel<i64> = sync::channel();\n{body}\n}}\n");
+        match compile_source(&src) {
+            Err(ravum_lang_ir::CompileError::Rejected(codes)) => {
+                assert!(codes.iter().any(|c| c.starts_with("E-OWN")), "{codes:?}\n{body}")
+            }
+            other => panic!("accepted or rejected otherwise: {other:?}\n{body}"),
+        }
+    }
+}
+
+/// A `State` holding a handle has no canonical schema, so neither hot swap
+/// nor host-owned state accepts it.
+#[test]
+fn a_state_holding_a_handle_is_refused() {
+    let refused = compile_source(
+        "use std::sync;\nstruct State { out: Option<Sender<i64>> }\nfn step(state: &mut State) {\n}\nfn main() {\n}\n",
+    );
+    match refused {
+        Err(ravum_lang_ir::CompileError::Lower(e)) => {
+            assert!(e.to_string().contains("no canonical schema"), "{e}")
+        }
+        other => panic!("accepted or rejected otherwise: {other:?}"),
+    }
 }

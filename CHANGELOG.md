@@ -17,6 +17,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ### Added
 - The IR interpreter and the JIT lower methods and associated functions of
   generic `impl<T>` blocks, as the published build does.
+- The IR interpreter and the JIT lower host handles held by structs, enums,
+  tuples, arrays, `Option` and `Result`, dropping each one exactly once
+  (DEC-1220-1). Such a struct can be moved to a thread like a tuple. Still
+  refused by name: a handle moved out of a field or element, a match arm taking
+  only some handles, putting a handle in a container, and an early exit while a
+  handle is between owners.
 
 ### Changed
 - Published programs run `main`, tests and `thread::spawn` workers on a
