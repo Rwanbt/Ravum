@@ -128,6 +128,7 @@ mod helpers;
 mod places;
 mod static_str;
 
+pub(crate) use helpers::substitute;
 use helpers::*;
 use static_str::*;
 

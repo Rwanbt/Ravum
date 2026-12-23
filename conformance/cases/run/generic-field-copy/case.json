@@ -1,0 +1,6 @@
+{
+  "id": "run/generic-field-copy",
+  "mode": "run-pass",
+  "stdout_contains": "w\na\nb\nv\nv2\n4\n4\nq\nagain\np\n",
+  "notes": "A field declared T has the Copy-ness of its type argument."
+}

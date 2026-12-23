@@ -252,7 +252,7 @@ pub(super) fn nominal_subst(world: &World, def: &NodeId, args: &[Type]) -> BTree
     subst
 }
 
-pub(super) fn substitute(ty: &Type, subst: &BTreeMap<usize, Type>) -> Type {
+pub(crate) fn substitute(ty: &Type, subst: &BTreeMap<usize, Type>) -> Type {
     match ty {
         Type::Param { index, .. } => subst.get(index).cloned().unwrap_or_else(|| ty.clone()),
         Type::Ref { mutable, inner } => Type::Ref {

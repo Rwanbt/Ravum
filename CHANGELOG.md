@@ -20,6 +20,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   Loops with `break`, `while` and `for` keep type `()`.
 
 ### Fixed
+- A generic struct field instantiated with a `Copy` type (`c.value` with
+  `c: C<bool>`) is `Copy` for the ownership check: reading it in `if`, `while`,
+  `match`, `&&`, `||`, `!` or a `let` passed `check` and failed `build`, and
+  reading it twice was wrongly refused (`E-OWN-DOUBLE-MOVE`).
 - `run --profile det --record` no longer hangs on multithreaded network
   programs (DEC-1223-1): blocking `net`/`http` calls release the turn and the
   journal records which thread resumes when. New journal format

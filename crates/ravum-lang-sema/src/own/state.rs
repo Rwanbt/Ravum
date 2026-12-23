@@ -1,4 +1,5 @@
 use super::*;
+use crate::typeck::substitute;
 use std::collections::{BTreeMap, BTreeSet};
 
 // ----------------------------------------------------------------------
@@ -246,12 +247,15 @@ pub(super) fn field_type(ty: &Type, name: &str, facts: &Facts) -> Type {
         return Type::String;
     }
     match ty {
-        Type::Nominal { def, .. } => {
+        Type::Nominal { def, args, .. } => {
             if let Some(info) = facts.structs.get(def) {
+                // A field declared `T` has the type of the argument, so a
+                // `C<bool>` field is Copy like the emitted Rust says.
+                let subst = args.iter().cloned().enumerate().collect();
                 info.fields
                     .iter()
                     .find(|f| f.name == name)
-                    .map(|f| f.ty.clone())
+                    .map(|f| substitute(&f.ty, &subst))
                     .unwrap_or(Type::Error)
             } else {
                 Type::Error
