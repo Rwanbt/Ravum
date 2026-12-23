@@ -86,9 +86,9 @@ signature), `T12` (Go/No-Go), `D-2026-11-14-6` (clôture T6/T9) et
 
 ## D4 — Audit externe / revue indépendante de sécurité
 
-**Fermée le 2026-12-23 (DEC-1223-10)** : le responsable renonce à tout audit ou
-relecture qui le rendrait dépendant d'autres personnes. Aucun audit n'a été
-réalisé. Le texte ci-dessous est l'analyse antérieure à cette décision.
+**Tranchée le 2026-12-23 (DEC-1223-10)** : l'audit externe est souhaitable, pas
+obligatoire, et ne bloque rien. Aucun audit n'a été réalisé. Le texte ci-dessous
+est l'analyse antérieure à cette décision.
 
 - **Recommandation** : mandater un audit humain du borrow checker, du codegen et
   du prélude avant toute promesse de « production-ready ».

@@ -37,7 +37,7 @@ Cas négatifs overflow/index/null/IO/timeout ; vérification que strict/realtime
 
 Limites acceptées : le profil « strict » cité par la proposition n'existe pas
 (`pure` peut s'arrêter sur une erreur de calcul) ; aucune relecture
-indépendante, le responsable y a renoncé (DEC-1223-10).
+indépendante : elle reste souhaitable, sans bloquer (DEC-1223-10).
 
 Aucun `PROVED` ni audit externe n'est revendiqué.
 

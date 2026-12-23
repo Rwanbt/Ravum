@@ -52,7 +52,7 @@
 1. `PROPOSED` → expérience nommée, résultats, comparaison des alternatives.
 2. `ACCEPTED` exige revue explicite, SHA exact et impact documenté.
 3. Nouvelle information : nouvel ADR qui supersède l'ancien, jamais réécriture silencieuse.
-4. La revue indépendante est facultative et ne bloque aucune décision (DEC-1223-10, 2026-12-23).
+4. Une revue indépendante est souhaitable et ne bloque aucune décision (DEC-1223-10, 2026-12-23).
 5. Les interfaces normatives de contrats ne sont jamais assouplies par un agent autonome.
 
 Modèles : [`../../templates/ADR-template.md`](templates/ADR-template.md) et [`../../templates/RFC-template.md`](templates/RFC-template.md).

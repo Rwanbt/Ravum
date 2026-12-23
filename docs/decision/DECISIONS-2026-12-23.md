@@ -23,11 +23,12 @@ D9 ni T12.
 | DEC-1223-9 | ADR-001 : **Ratifié**, passe à `ACCEPTED` |
 | DEC-1223-9 | ADR-003 : **Ratifié**, passe à `ACCEPTED` |
 | DEC-1223-9 | ADR-017 : **Ratifié**, passe à `ACCEPTED` |
-| DEC-1223-10 | Aucun audit externe ni relecture indépendante ne conditionne l'avancement : le responsable renonce à ce qui le rend dépendant d'autres personnes |
+| DEC-1223-10 | L'audit externe est **souhaitable**, pas obligatoire : ni lui ni une relecture indépendante ne conditionnent l'avancement |
 
-DEC-1223-10 remplace DEC-1220-3 et la partie « audits » de V2-G3, ferme D4 et
-retire l'exigence de revue indépendante du registre des ADR. Elle ne déclare
-aucun audit réalisé : les preuves restent `TESTED`, le code `unsafe` n'a été
-relu par aucun humain et ces limites doivent rester publiées. Une relecture
-facultative reste possible sans rien bloquer. Elle ne change à elle seule le
-statut d'aucun gate en `PASS`.
+DEC-1223-10 précise DEC-1220-3 et la partie « audits » de V2-G3, et remplace
+l'exigence de revue indépendante du registre des ADR. Motif donné par le
+responsable : ne pas dépendre d'autres personnes pour avancer. L'audit n'est pas
+écarté et reste souhaité. Aucun audit n'a été réalisé : les preuves restent
+`TESTED`, le code `unsafe` n'a été relu par aucun humain et ces limites doivent
+rester publiées. Cette décision ne change à elle seule le statut d'aucun gate en
+`PASS`.
