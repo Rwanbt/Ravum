@@ -20,6 +20,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   Loops with `break`, `while` and `for` keep type `()`.
 
 ### Fixed
+- `break`/`continue` in a `while` condition (it targets the enclosing loop) passed
+  `check` and failed `build` (E0590); the generated Rust now labels that loop.
 - A generic struct field instantiated with a `Copy` type (`c.value` with
   `c: C<bool>`) is `Copy` for the ownership check: reading it in `if`, `while`,
   `match`, `&&`, `||`, `!` or a `let` passed `check` and failed `build`, and

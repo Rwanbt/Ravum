@@ -70,6 +70,7 @@ fn array_slot_requires_a_literal_index_strictly_below_length() {
         index: Index::build(&program),
         array_moves: Default::default(),
         shadowed_names: Default::default(),
+        loops: Default::default(),
     };
 
     assert!(matches!(

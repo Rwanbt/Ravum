@@ -27,6 +27,33 @@ impl<'a> Emitter<'a> {
 
     /// Wrap in parentheses when the expression cannot be used as a prefix or
     /// postfix operand as-is. Extra parentheses are always semantically neutral.
+    fn loop_text(&self, head: String, body: &Block, indent: usize) -> Result<String, CodegenError> {
+        self.loops.borrow_mut().labelled.push(false);
+        let body = self.block_text(indent, body);
+        let mut loops = self.loops.borrow_mut();
+        let used = loops.labelled.pop() == Some(true);
+        let text = format!("{head} {}", body?);
+        Ok(match used {
+            true => format!("'rv_loop{}: {text}", loops.labelled.len()),
+            false => text,
+        })
+    }
+
+    fn jump_text(&self, word: &str) -> String {
+        let mut loops = self.loops.borrow_mut();
+        let depth = loops.labelled.len();
+        if loops.condition != Some(depth) {
+            return word.to_string();
+        }
+        match loops.labelled.last_mut() {
+            Some(used) => {
+                *used = true;
+                format!("{word} 'rv_loop{}", depth - 1)
+            }
+            None => word.to_string(),
+        }
+    }
+
     pub(super) fn operand(&self, expr: &Expr, indent: usize) -> Result<String, CodegenError> {
         let text = self.expr(expr, indent)?;
         if Self::is_atomic(&expr.kind) {
@@ -125,18 +152,18 @@ impl<'a> Emitter<'a> {
                 else_branch,
             } => self.if_text(cond, then_block, else_branch, indent),
             ExprKind::Match { scrutinee, arms } => self.match_text(scrutinee, arms, indent),
-            ExprKind::While { cond, body } => Ok(format!(
-                "while {} {}",
-                self.operand(cond, indent)?,
-                self.block_text(indent, body)?
-            )),
-            ExprKind::Loop { body } => Ok(format!("loop {}", self.block_text(indent, body)?)),
-            ExprKind::For { pat, iter, body } => Ok(format!(
-                "for {} in {} {}",
-                self.pattern(pat)?,
-                self.expr(iter, indent)?,
-                self.block_text(indent, body)?
-            )),
+            ExprKind::While { cond, body } => {
+                let depth = self.loops.borrow().labelled.len();
+                let outer = self.loops.borrow_mut().condition.replace(depth);
+                let cond = self.operand(cond, indent);
+                self.loops.borrow_mut().condition = outer;
+                self.loop_text(format!("while {}", cond?), body, indent)
+            }
+            ExprKind::Loop { body } => self.loop_text("loop".to_string(), body, indent),
+            ExprKind::For { pat, iter, body } => {
+                let head = format!("for {} in {}", self.pattern(pat)?, self.expr(iter, indent)?);
+                self.loop_text(head, body, indent)
+            }
             ExprKind::Block(block) => self.block_text(indent, block),
             ExprKind::Unsafe(block) => self.block_text(indent, block),
             ExprKind::Tuple(items) => {
@@ -215,8 +242,8 @@ impl<'a> Emitter<'a> {
                 Some(value) => Ok(format!("return {}", self.expr(value, indent)?)),
                 None => Ok("return".to_string()),
             },
-            ExprKind::Break => Ok("break".to_string()),
-            ExprKind::Continue => Ok("continue".to_string()),
+            ExprKind::Break => Ok(self.jump_text("break")),
+            ExprKind::Continue => Ok(self.jump_text("continue")),
         }
     }
 
