@@ -1,0 +1,11 @@
+use std::sync;
+use std::ui;
+
+fn main() -> () effects(ui, thread, alloc) {
+    let c = sync::channel();
+    let tx = sync::sender(&c);
+    let id: NodeId = ui::node(7);
+    let sent: bool = sync::send(&tx, id);
+    drop(sent);
+    drop(c);
+}

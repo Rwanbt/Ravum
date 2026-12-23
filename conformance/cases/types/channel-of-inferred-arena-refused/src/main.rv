@@ -1,0 +1,10 @@
+use std::sync;
+
+fn main() -> () effects(thread, alloc) {
+    let c = sync::channel();
+    let tx = sync::sender(&c);
+    let tree: Arena<i64> = Arena::new();
+    let sent: bool = sync::send(&tx, tree);
+    drop(sent);
+    drop(c);
+}

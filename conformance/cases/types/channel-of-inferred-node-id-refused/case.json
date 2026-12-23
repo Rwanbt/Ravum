@@ -1,0 +1,8 @@
+{
+  "id": "types/channel-of-inferred-node-id-refused",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-CONC-NOT-TRANSFERABLE"
+  ],
+  "notes": "STD-22.7 holds when the element type comes from a later send."
+}
