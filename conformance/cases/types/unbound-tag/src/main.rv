@@ -1,0 +1,6 @@
+struct Tag<T> { x: i64 }
+fn g<T>(t: Tag<T>) {}
+fn main() {
+    let t = Tag { x: 4 };
+    g(t);
+}

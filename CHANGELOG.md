@@ -15,6 +15,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- Generic calls share inferred types across arguments and the result. An
+  unconstrained `Tag<T>` now reports `E-TYP-AMBIGUOUS` instead of leaking the
+  callee's type parameter into generated Rust (E0425).
 - IR: an unhandled `Err` from `main` ends the run with exit code 1 in the
   interpreter and the JIT, as published (it printed `error: …` and returned
   normally). `watch --backend jit` now shows `main() -> exit 1`.
