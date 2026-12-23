@@ -40,6 +40,11 @@ pub mod number_parse {
             }
             assert_eq!(rv_parse_i64("+0042"), Ok(42));
             assert_eq!(rv_parse_i64("-9223372036854775808"), Ok(i64::MIN));
+            // The message is printed by both engines: each failure has its own.
+            assert_eq!(
+                rv_parse_i64("-9223372036854775809"),
+                Err("number too small to fit in target type")
+            );
             for invalid in [
                 "",
                 " 1.5",

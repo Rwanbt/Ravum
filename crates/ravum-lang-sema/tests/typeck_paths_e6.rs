@@ -1324,3 +1324,198 @@ fn a_binding_starting_with_an_underscore_is_never_reported_unused() {
         ["variable `z` is never used"]
     );
 }
+
+fn codes(source: &str) -> Vec<String> {
+    errors(source).into_iter().map(|(code, _)| code).collect()
+}
+
+#[test]
+fn thread_spawn_checks_its_shape_and_its_target() {
+    let spawn = |items: &str, args: &str| {
+        format!(
+            "{items}\nfn main() effects(thread, alloc) {{ let _a = std::thread::spawn({args}); }}"
+        )
+    };
+    let worker = "fn w(x: i64) -> i64 { x }";
+    let found = errors(&spawn(worker, "w"));
+    assert_eq!(
+        found[0],
+        (
+            "E-TYP-ARITY".to_string(),
+            "`std::thread::spawn` expects 2 argument(s), found 1".to_string()
+        )
+    );
+    for (items, args) in [
+        ("const C: i64 = 1;", "C, 1"),
+        ("", "1, 2"),
+        ("fn g<T>(x: T) {}", "g, 2"),
+    ] {
+        assert_eq!(
+            codes(&spawn(items, args)),
+            ["E-CONC-SPAWN-TARGET"],
+            "{args}"
+        );
+    }
+    assert_errors(
+        &spawn(worker, "w, true"),
+        &[(
+            "E-TYP-MISMATCH",
+            "argument 2 of `thread::spawn`: `w` expects `i64`, found `bool`",
+        )],
+    );
+    assert_eq!(
+        codes(
+            "fn w(a: &[i64]) -> i64 { 1 }\n\
+             fn f(a: &[i64]) effects(thread, alloc) { let _h = std::thread::spawn(w, a); }\n\
+             fn main() {}"
+        ),
+        ["E-CONC-NOT-TRANSFERABLE"]
+    );
+}
+
+#[test]
+fn contracts_are_refused_where_they_cannot_be_checked() {
+    assert_errors(
+        "async fn f(x: i64) -> i64 requires x > 0 { x }\nfn main() {}",
+        &[(
+            "E-CON-UNSUPPORTED",
+            "contracts on an `async fn` are not supported (RFC-CONTRACTS-1)",
+        )],
+    );
+    assert_errors(
+        "fn f() -> ! effects(panic) ensures true { panic(\"x\") }\nfn main() {}",
+        &[(
+            "E-CON-UNSUPPORTED",
+            "`ensures` on a function returning `!`: it never returns",
+        )],
+    );
+    assert!(codes("async fn f(x: &i64) -> &i64 { x }\nfn main() {}")
+        .iter()
+        .all(|code| code == "E-CONC-REF-ACROSS-AWAIT"));
+    assert_eq!(
+        errors("async fn f(x: &i64) -> &i64 { x }\nfn main() {}")[1].1,
+        "an `async fn` may not return the reference type `&i64`"
+    );
+}
+
+#[test]
+fn clone_says_why_a_value_cannot_be_cloned() {
+    for (source, why) in [
+        (
+            "fn f() effects(alloc) { let v: Vec<&i64> = Vec::new(); let _w = v.clone(); }",
+            "is a reference",
+        ),
+        (
+            "fn f(x: &[i64]) effects(alloc) { let _w = (x, 1).clone(); }",
+            "is a reference",
+        ),
+    ] {
+        let found = errors(&format!("{source}\nfn main() {{}}"));
+        assert!(
+            matches!(&found[..], [(code, message)] if code == "E-RES-UNKNOWN" && message.contains(why)),
+            "{source}: {found:?}"
+        );
+    }
+    // The prelude `Error` owns its text: cloning it allocates.
+    assert_errors(
+        "fn f(x: Error) effects(alloc) { let _y = x.clone(); }\nfn main() {}",
+        &[],
+    );
+    assert_eq!(
+        codes("fn f(x: Error) effects() { let _y = x.clone(); }\nfn main() {}"),
+        ["E-EFF-UNDECLARED"]
+    );
+}
+
+#[test]
+fn a_std_module_type_needs_its_use_and_built_in_enums_have_no_other_constructor() {
+    assert_errors(
+        "fn f(x: math::Foo) {}\nfn main() {}",
+        &[(
+            "E-RES-UNKNOWN",
+            "module `math` is not in scope (add `use std::math;`)",
+        )],
+    );
+    assert_errors(
+        "fn main() { let _x = Option::foo(1); let _y = Result::bar(); }",
+        &[
+            ("E-RES-UNKNOWN", "unknown name `foo`"),
+            ("E-RES-UNKNOWN", "unknown name `bar`"),
+        ],
+    );
+}
+
+#[test]
+fn matching_a_borrowed_temporary_is_accepted() {
+    assert_errors(
+        "fn mk() -> Option<i64> { Some(1) }\n\
+         fn main() { match &mk() { Some(_x) => {}, None => {} } }",
+        &[],
+    );
+}
+
+#[test]
+fn a_local_reference_cannot_be_stored_inside_an_aggregate() {
+    for (binding, value) in [
+        ("Option<Option<&i64>> = None", "Some(Some(&local))"),
+        ("Option<Result<i64, &i64>> = None", "Some(Err(&local))"),
+        ("Option<(&i64, i64)> = None", "Some((&local, 2))"),
+        ("Result<i64, (&i64, i64)> = Ok(1)", "Err((&local, 1))"),
+        ("(Option<&i64>, i64) = (None, 1)", "(Some(&local), 2)"),
+        ("[Option<&i64>; 1] = [None]", "[Some(&local)]"),
+    ] {
+        let source = format!(
+            "fn f() effects(alloc) {{ let local: i64 = 1; let mut a: {binding}; a = {value}; }}\n\
+             fn main() {{}}"
+        );
+        assert!(
+            codes(&source).iter().any(|c| c.starts_with("E-OWN-")),
+            "{source}: {:?}",
+            errors(&source)
+        );
+    }
+}
+
+#[test]
+fn map_views_and_c_handles_are_borrowed_and_cloned_without_allocation() {
+    // STD-20.3: the map stays borrowed while the arms hold the view, whether
+    // the receiver is written `m` or `&m`.
+    assert_errors(
+        "fn f(mut m: Map<i64, i64>) {\n\
+             let k: i64 = 1;\n\
+             match (&m).get(&k) { Some(_x) => {}, None => {} }\n\
+             match (&mut m).get_mut(&k) { Some(_x) => {}, None => {} }\n\
+         }\n\
+         fn main() {}",
+        &[],
+    );
+    assert_eq!(
+        codes(
+            "fn f(mut m: Map<i64, i64>) {\n\
+                 let k: i64 = 1;\n\
+                 match (&m).get(&k) { Some(_x) => { let _o = m.insert(k, 2); }, None => {} }\n\
+             }\n\
+             fn main() {}"
+        ),
+        ["E-OWN-BORROW-CONFLICT"]
+    );
+    assert_errors(
+        "extern \"C\" { fn open(p: &str) -> CHandle; }\n\
+         fn f(d: CHandle) effects() { let _x = d.clone(); }\n\
+         fn main() {}",
+        &[],
+    );
+}
+
+#[test]
+fn a_resource_held_through_a_generic_result_field_still_moves() {
+    assert_eq!(
+        codes(
+            "struct W<T> { r: Result<T, i64> }\n\
+             fn take(_x: W<TcpStream>) {}\n\
+             fn g(x: W<TcpStream>) { take(x); take(x); }\n\
+             fn main() {}"
+        ),
+        ["E-OWN-USE-AFTER-MOVE"]
+    );
+}
