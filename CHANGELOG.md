@@ -20,6 +20,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   Loops with `break`, `while` and `for` keep type `()`.
 
 ### Fixed
+- A channel whose element type is a reference inferred from a later `send` is
+  refused (`E-CONC-NOT-TRANSFERABLE`, CONC-4.1), like the annotated form;
+  `check` accepted it and `build` could fail (E0597).
 - `check` refuses generic recursion with ever larger type arguments
   (`fn f<T>(x: T) { f(Some(x)) }`, TYP-11.8) with `E-TYP-RECURSIVE`; `rustc`
   hit its recursion limit when such a function was instantiated. Such a
