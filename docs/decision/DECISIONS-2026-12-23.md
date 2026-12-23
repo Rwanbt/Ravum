@@ -32,3 +32,10 @@ responsable : ne pas dépendre d'autres personnes pour avancer. L'audit n'est pa
 `TESTED`, le code `unsafe` n'a été relu par aucun humain et ces limites doivent
 rester publiées. Cette décision ne change à elle seule le statut d'aucun gate en
 `PASS`.
+
+## Après la requalification de T15
+
+| ID | Décision | Suite |
+|---|---|---|
+| DEC-1223-11 | T15 passe à `PASS (V3)` sur preuves `TESTED`, sans audit externe ([rapport](../reports/T15-QUALIFICATION-2026-12-23.md)) | Matrice mise à jour |
+| DEC-1223-12 | Corriger les cas non couverts signalés par ce rapport | Code et tests |
