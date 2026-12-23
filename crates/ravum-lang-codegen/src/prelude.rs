@@ -78,6 +78,64 @@ fn rv_panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// Stack of each thread that runs user code, on 64-bit hosts: deep recursion,
+/// and the recursive `clone` and drop of a deep structure, need far more than
+/// the platform default. Address space only: pages are committed as used.
+const RV_STACK_BYTES: usize = if cfg!(target_pointer_width = "64") {
+    256 << 20
+} else {
+    0
+};
+
+/// A thread with [`RV_STACK_BYTES`] of stack, or `None` where the target has no
+/// such thread or the host refuses the reservation.
+fn rv_deep_thread<T: Send + 'static>(
+    name: &str,
+    body: impl FnOnce() -> T + Send + 'static,
+) -> Option<std::thread::JoinHandle<T>> {
+    if RV_STACK_BYTES == 0 || cfg!(target_family = "wasm") {
+        return None;
+    }
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .stack_size(RV_STACK_BYTES)
+        .spawn(body)
+        .ok()
+}
+
+/// Run `entry` on a deep stack, else on the calling thread.
+pub fn rv_run_main(entry: fn() -> std::process::ExitCode) -> std::process::ExitCode {
+    match rv_deep_thread("main", entry) {
+        Some(thread) => match thread.join() {
+            Ok(code) => code,
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+        None => entry(),
+    }
+}
+
+/// Take the body out of `slot` and run it: one of the two threads of
+/// `rv_spawn_deep` does, the other never starts.
+fn rv_run_slot<T, F: FnOnce() -> T>(slot: &std::sync::Mutex<Option<F>>) -> T {
+    let body = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match body {
+        Some(body) => body(),
+        None => std::process::abort(),
+    }
+}
+
+/// `std::thread::spawn` with a deep stack where there is one.
+fn rv_spawn_deep<T: Send + 'static>(
+    body: impl FnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(body)));
+    let theirs = std::sync::Arc::clone(&slot);
+    match rv_deep_thread("ravum-spawn", move || rv_run_slot(&theirs)) {
+        Some(thread) => thread,
+        None => std::thread::spawn(move || rv_run_slot(&slot)),
+    }
+}
+
 /// Run-mode panic hook: `panic: <message>` on stderr, then exit code 1.
 pub fn rv_install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
@@ -2136,12 +2194,12 @@ pub fn rv_thread_spawn<A: Send + 'static, R: Send + 'static>(
 ) -> JoinHandle<R> {
     match rv_det::sched() {
         None => JoinHandle {
-            inner: Some(std::thread::spawn(move || worker(arg))),
+            inner: Some(rv_spawn_deep(move || worker(arg))),
             det_id: None,
         },
         Some(s) => {
             let id = s.spawn_id();
-            let inner = std::thread::spawn(move || {
+            let inner = rv_spawn_deep(move || {
                 s.enter(id);
                 let value = worker(arg);
                 s.exit();

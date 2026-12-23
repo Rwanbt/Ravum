@@ -15,6 +15,15 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Changed
+- Published programs run `main`, tests and `thread::spawn` workers on a
+  256 MiB stack on 64-bit hosts (address space reserved, pages committed as
+  used; platform default if the reservation is refused). Recursion, `clone`
+  and drop of a 200000-level structure aborted with a stack overflow and now
+  finish. No depth limit is added: an exhausted stack still aborts with
+  "has overflowed its stack" (now after about 265 MB of memory for plain
+  recursion, more with deep data). Unchanged: programs with `extern "C"`
+  blocks keep the OS main thread, `watch --reload`, DSP libraries, wasm and
+  32-bit targets, and the 512-call limit of the IR interpreter and JIT.
 - DEC-1223-2: a `loop` without a `break` of its own has type `!` and is accepted
   wherever a value is expected (for example one left only through `return`).
   Loops with `break`, `while` and `for` keep type `()`.

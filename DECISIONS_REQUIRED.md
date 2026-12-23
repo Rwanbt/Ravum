@@ -372,6 +372,7 @@ Le tableau garde les constats d'avant ces décisions.
 Restent aussi ouverts : `D2` (ratification), `D4` (audit externe), `D9` (clé
 de signature) et `T12` (Go/No-Go).
 
-Limite connue sans décision attendue : une structure très profonde (200 000
-niveaux) fait déborder la pile du binaire publié (récursion, `clone`,
-destruction) au lieu d'être refusée proprement.
+Limite connue sans décision attendue : le binaire publié exécute le code
+utilisateur sur une pile de 256 Mio (hôtes 64 bits, hors programmes
+`extern "C"` pour le fil principal) ; au-delà, le débordement arrête toujours
+le processus au lieu d'être refusé proprement (EXPR-6.10 ne le spécifie pas).

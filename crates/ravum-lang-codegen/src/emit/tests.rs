@@ -602,6 +602,7 @@ fn banner_modules_and_entry_point() {
     assert!(code.contains("pub mod rvm_root {"));
     assert!(code.contains("pub fn rv_user_main() -> Result<(), crate::Error>"));
     assert!(code.contains("fn main() -> std::process::ExitCode"));
+    assert!(code.contains("crate::rv_run_main(__rv_entry)"));
     assert!(code.contains("crate::rv_install_panic_hook();"));
     assert!(code.contains("eprintln!(\"error: {}\", rv_error.message);"));
     assert!(code.contains("crate::rvm_root::add(2i32, 3i32)"));
@@ -1113,6 +1114,10 @@ fn main() {
     assert!(
         code.contains("unsafe { rvm_ffi_"),
         "the generated extern wrapper must contain the unsafe call:\n{code}"
+    );
+    assert!(
+        !code.contains("crate::rv_run_main("),
+        "an FFI program stays on the OS main thread:\n{code}"
     );
 
     let binary = compile(&code, "ffi-abs");
