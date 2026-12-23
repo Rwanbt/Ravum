@@ -15,3 +15,20 @@ D9 ni T12.
 | DEC-1223-6 (P-6) | Mettre à jour les passages périmés de la spec (async, fils dans l'IR, `println!`, hot reload) | Spec |
 | DEC-1223-7 (P-7) | Pour 1.0, remplacement à chaud entre deux exécutions seulement ; IRS-6 complet reporté en 1.1 | Documentation |
 | DEC-1223-8 (P-8) | Pour 1.0, la FFI reste au lot 1 : déclarations acceptées, appels refusés par l'IR et le JIT ; la RFC reste `PROPOSED` au-delà | Documentation |
+
+## Après lecture des fiches ADR
+
+| ID | Décision |
+|---|---|
+| DEC-1223-9 | ADR-001 : **Ratifié**, passe à `ACCEPTED` |
+| DEC-1223-9 | ADR-003 : **Ratifié**, passe à `ACCEPTED` |
+| DEC-1223-9 | ADR-017 : **Ratifié**, passe à `ACCEPTED` |
+| DEC-1223-10 | L'audit externe est **souhaitable**, pas obligatoire : ni lui ni une relecture indépendante ne conditionnent l'avancement |
+
+DEC-1223-10 précise DEC-1220-3 et la partie « audits » de V2-G3, et remplace
+l'exigence de revue indépendante du registre des ADR. Motif donné par le
+responsable : ne pas dépendre d'autres personnes pour avancer. L'audit n'est pas
+écarté et reste souhaité. Aucun audit n'a été réalisé : les preuves restent
+`TESTED`, le code `unsafe` n'a été relu par aucun humain et ces limites doivent
+rester publiées. Cette décision ne change à elle seule le statut d'aucun gate en
+`PASS`.

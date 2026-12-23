@@ -1,8 +1,8 @@
 # ADR-017 — Codegen initial : Rust sûr comme backend de confiance limité
 
-- **Statut** : `PROPOSED` — validation humaine et preuves en attente.
+- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-23 ([décision DEC-1223-9](../decision/DECISIONS-2026-12-23.md)).
 - **Date de proposition** : 2026-10-23.
-- **Décideur** : à désigner.
+- **Décideur** : le responsable du projet.
 - **Dépendances** : ADR-010, ADR-012.
 - **Impact** : architecture du compilateur, profil cible, sécurité et/ou expérience développeur selon le domaine.
 
@@ -28,6 +28,22 @@ Différentiels oracle entre évaluateur de référence, Rust généré et règle
 
 **Critère d'acceptation** : expérience reproductible, SHA + plateforme + toolchain + résultats + limites documentées, sans fail critique inexpliquée. Mettre à jour l'ADR avec chiffres mesurés avant le passage à `ACCEPTED`.
 
+## Preuves mesurées (avant ratification)
+
+Linux x86_64, `rustc 1.95.0`, commit `dd90cfd`
+([rapport T10](../reports/T10-2026-12-23.md)).
+
+| Preuve exigée | Résultat |
+|---|---|
+| Différentiel sur le Rust généré | 30 000 programmes aléatoires, 0 divergence |
+| Trois moteurs sur le corpus | 195/195, 4 refus explicites |
+| Temps de construction | comparaison avec le JIT dans [T14-T15](../reports/T14-T15-IR-AND-JIT.md) |
+
+Limites acceptées : les appels C produisent du Rust `unsafe` ; la traduction est
+testée, pas prouvée.
+
+Aucun `PROVED` ni audit externe n'est revendiqué.
+
 ## Échec, repli et conditions de réouverture
 
 Le pont Rust impose un coût structurel contraire aux SLA malgré cache, ou bloque des caractéristiques nécessaires.
@@ -44,3 +60,4 @@ Si la preuve échoue : statut maintenu `PROPOSED` ou `REJECTED`, preuve jointe, 
 ## Historique
 
 - 2026-10-23 — Proposition initiale à discuter.
+- 2026-12-23 — Preuves mesurées ajoutées ; ratifié par le responsable (`ACCEPTED`).
