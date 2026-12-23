@@ -294,7 +294,8 @@ pub struct HotEngine {
 /// Fuel is a work bound in the fuel model, **not** a time bound: the time a
 /// unit costs depends on the code and the machine, and is qualified
 /// separately on physical hardware (`tools/qualification/`). At the default,
-/// one attempt of a minimal loop is about 0.25 ms on the reference machine.
+/// one attempt of a minimal loop measured about 0.2 ms at 4 GHz and 0.6 ms on
+/// a core clocked down to 1.4 GHz (AMD Zen 2, backtracking allocator).
 /// Legitimate DSP code uses far less (a 64-tap filter: 64).
 pub const RT_FUEL: u64 = 100_000;
 
@@ -712,7 +713,7 @@ impl HotEngine {
         owner.resize(slots.len(), 0);
         let message_count = self.messages.len();
         let compiled = if !which.is_empty() {
-            let mut module = new_jit_module()?;
+            let mut module = new_jit_module(self.kind.is_real_time())?;
             let (ids, wide_host) = compile_funcs(
                 &mut module,
                 ir,
