@@ -382,6 +382,15 @@ fn registry_v2_properties_are_typed_and_bounded() {
     // Booleans stay bit-exact (`text_wrap` is the v2 boolean).
     assert_eq!(queue.style(h, 20, 2.0), Err(UiError::InvalidNumericValue));
     assert_eq!(queue.style(h, 20, 1.0), Ok(()));
+    // z_index and the alignments accept any finite value, negative included.
+    for prop in [14, 16, 17, 18] {
+        assert_eq!(queue.style(h, prop, -3.0), Ok(()), "{prop}");
+        assert_eq!(
+            queue.style(h, prop, f32::NAN),
+            Err(UiError::InvalidNumericValue),
+            "{prop}"
+        );
+    }
     // Beyond the registry: constant failure, never a silent drop.
     assert_eq!(queue.style(h, 25, 1.0), Err(UiError::InvalidStyleProperty));
     assert_eq!(
