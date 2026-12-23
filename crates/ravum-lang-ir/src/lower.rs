@@ -34,6 +34,8 @@ use crate::ir::*;
 use crate::mono::{substitute, Subst};
 use ravum_lang_sema::contracts::{self, Shown};
 
+mod owned;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LowerError {
     /// The program uses a construct the IR does not cover (fail-closed).
@@ -213,22 +215,6 @@ fn opaque_kind(t: &Type) -> Option<R<Opaque>> {
         d if d == b::PRELUDE_RECEIVER_DEF => channel(Opaque::ReceiverI64),
         _ => return None,
     })
-}
-
-/// IR v1.23: where an owned value holds a host handle. Only these shapes
-/// are lowered; a handle anywhere else (a struct field, a `Vec`, an `Err`
-/// payload, a nested tuple) is refused, so every handle has one owner the
-/// lowering can drop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HandleShape {
-    None,
-    Direct(Opaque),
-    /// `Option<H>`: the handle is the `Some` (variant 1) payload.
-    InOption(Opaque),
-    /// `Result<H, E>`: the handle is the `Ok` (variant 0) payload.
-    InResultOk(Opaque),
-    /// A tuple whose elements are channel ends or hold no handle.
-    Tuple,
 }
 
 fn channel_end(t: &Type) -> bool {
@@ -683,9 +669,6 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
                 _ => return unsupported(format!("const `{}` of this type", c.name.name)),
             },
             ItemKind::Impl(imp) => {
-                if !imp.generics.is_empty() {
-                    return unsupported("generic impl");
-                }
                 let owner = match checked.facts.type_nodes.get(&imp.self_ty.id) {
                     Some(Type::Nominal { def, .. }) => Some(*def),
                     _ => None,
@@ -717,9 +700,18 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
     // Generic functions are lowered per instance, on demand (`FnTable`).
     let by_id: BTreeMap<NodeId, (&ast::Item, &FnItem)> =
         fns.iter().map(|(i, f)| (i.id, (*i, *f))).collect();
+    // A method of a generic `impl` declares no generics of its own: its
+    // signature carries the `impl`'s, and it is monomorphized like any other.
+    let is_generic = |item: &ast::Item| {
+        checked
+            .facts
+            .fn_sigs
+            .get(&item.id)
+            .is_some_and(|sig| !sig.generics.is_empty())
+    };
     let plain: Vec<(&ast::Item, &FnItem)> = fns
         .into_iter()
-        .filter(|(_, f)| f.generics.is_empty())
+        .filter(|(item, f)| f.generics.is_empty() && !is_generic(item))
         .collect();
     let table = std::cell::RefCell::new(FnTable {
         plain: plain
@@ -729,7 +721,7 @@ fn lower_with(checked: &CheckedProgram, entries: Option<&[&str]>) -> R<Module> {
             .collect(),
         generic: by_id
             .iter()
-            .filter(|(_, (_, f))| !f.generics.is_empty())
+            .filter(|(_, (item, f))| !f.generics.is_empty() || is_generic(item))
             .map(|(id, _)| *id)
             .collect(),
         next: plain.len() as FuncId,
@@ -1186,88 +1178,15 @@ struct FnLower<'a> {
     timeouts: bool,
     /// A handle left its owner in this statement and no call has taken it.
     moved: bool,
+    /// Loop depth of the `for` consuming a vector of host handles: the
+    /// elements it has not reached yet have no drop point but its end.
+    draining: Option<usize>,
     /// Parameters owning a handle, registered by `run` once every parameter
     /// slot exists (a drop flag is an ordinary local after them).
     param_owners: Vec<(Local, Type)>,
 }
 
 impl<'a> FnLower<'a> {
-    /// IR v1.23: [`HandleShape`] of an owned value of type `t`.
-    fn handle_shape(&self, t: &Type) -> R<HandleShape> {
-        if let Some(k) = opaque_kind(t) {
-            return Ok(HandleShape::Direct(k?));
-        }
-        let inside = |me: &Self, t: &Type| -> R<bool> {
-            let mut seen = std::collections::BTreeSet::new();
-            me.holds_handle(t, &mut seen)
-        };
-        match t {
-            Type::Option(x) => {
-                if let Some(k) = opaque_kind(x) {
-                    return Ok(HandleShape::InOption(k?));
-                }
-            }
-            Type::Result(ok, err) => {
-                if let Some(k) = opaque_kind(ok) {
-                    if inside(self, err)? {
-                        return unsupported(format!("opaque runtime handle inside `{t}`"));
-                    }
-                    return Ok(HandleShape::InResultOk(k?));
-                }
-            }
-            Type::Tuple(items) if items.iter().any(channel_end) => {
-                for item in items.iter().filter(|i| !channel_end(i)) {
-                    if inside(self, item)? {
-                        return unsupported(format!("opaque runtime handle inside `{t}`"));
-                    }
-                }
-                return Ok(HandleShape::Tuple);
-            }
-            _ => {}
-        }
-        if inside(self, t)? {
-            return unsupported(format!("opaque runtime handle inside `{t}`"));
-        }
-        Ok(HandleShape::None)
-    }
-
-    /// Whether a value of type `t` contains a host handle anywhere.
-    fn holds_handle(&self, t: &Type, seen: &mut std::collections::BTreeSet<NodeId>) -> R<bool> {
-        if matches!(opaque_kind(t), Some(Ok(_))) {
-            return Ok(true);
-        }
-        let parts: Vec<Type> = match t {
-            Type::Option(x) | Type::Vec(x) => vec![(**x).clone()],
-            Type::Array { elem, .. } => vec![(**elem).clone()],
-            Type::Result(a, b) => vec![(**a).clone(), (**b).clone()],
-            Type::Tuple(xs) => xs.clone(),
-            Type::Nominal { def, args, .. } => {
-                if !seen.insert(*def) {
-                    return Ok(false);
-                }
-                let subst: crate::mono::Subst = args.iter().cloned().enumerate().collect();
-                if let Some(info) = self.checked.facts.structs.get(def) {
-                    info.fields
-                        .iter()
-                        .map(|f| substitute(&f.ty, &subst))
-                        .collect()
-                } else if let Some(vs) = self.layouts.variants(t).ok().flatten() {
-                    vs.into_iter().flatten().collect()
-                } else {
-                    vec![]
-                }
-            }
-            _ => vec![],
-        };
-        for p in &parts {
-            if self.holds_handle(p, seen)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// IR v1.23: evaluate `a` as a value moved into a new owner.
     /// Whether the value of `a` can be given to another fiber.
     fn crosses(&self, a: &Expr) -> bool {
         self.type_of(a).is_ok_and(|t| {
@@ -1279,6 +1198,7 @@ impl<'a> FnLower<'a> {
         })
     }
 
+    /// IR v1.23: evaluate `a` as a value moved into a new owner.
     fn moved_value(&mut self, a: &Expr) -> R<Local> {
         self.consuming = true;
         let v = self.expr(a);
@@ -1291,19 +1211,33 @@ impl<'a> FnLower<'a> {
     /// A path to a handle owner, evaluated by value, moves it: its drop flag
     /// is cleared (the new owner drops it).
     fn note_move(&mut self, a: &Expr) -> R<()> {
-        // The tuple would still drop an element moved out of it.
-        if matches!(a.kind, ExprKind::TupleIndex { .. } | ExprKind::Field { .. })
-            && self.handle_shape(&self.type_of(a)?)? != HandleShape::None
+        // The value still holding it would drop a part moved out of it.
+        if matches!(
+            a.kind,
+            ExprKind::TupleIndex { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Unary {
+                    op: ast::UnOp::Deref,
+                    ..
+                }
+        ) && self.owns(&self.type_of(a)?)?
         {
-            return unsupported("a host handle moved out of a tuple or field");
+            return unsupported("a host handle moved out of a tuple, field, element or reference");
         }
-        let ExprKind::Path(p) = &a.kind else {
-            return Ok(());
+        let var = match &a.kind {
+            ExprKind::Path(p) if self.unit_variant(p).is_none() && self.const_of(p).is_none() => {
+                self.var_of_path(p).ok()
+            }
+            ExprKind::SelfValue => match self.checked.facts.resolutions.get(&a.id) {
+                Some(Resolution::Local { name, decl, .. }) => {
+                    self.vars.get(&(*decl, name.clone())).cloned()
+                }
+                _ => None,
+            },
+            _ => None,
         };
-        if self.unit_variant(p).is_some() || self.const_of(p).is_some() {
-            return Ok(());
-        }
-        let Ok((slot, _)) = self.var_of_path(p) else {
+        let Some((slot, t)) = var else {
             return Ok(());
         };
         if let Some((flag, _, _)) = self.owners.iter().find(|(_, s, _)| *s == slot).cloned() {
@@ -1312,6 +1246,10 @@ impl<'a> FnLower<'a> {
                 value: Const::Bool(false),
             });
             self.moved = true;
+        } else if self.owns(&t)? {
+            return unsupported(format!(
+                "a `{t}` moved while another value owns its handles"
+            ));
         }
         Ok(())
     }
@@ -1343,7 +1281,7 @@ impl<'a> FnLower<'a> {
 
     /// Register a new owner of a handle, flagged as holding it.
     fn own(&mut self, slot: Local, t: &Type) -> R<()> {
-        if self.handle_shape(t)? == HandleShape::None {
+        if !self.owns(t)? {
             return Ok(());
         }
         let flag = self.new_local(Ty::Bool);
@@ -1373,62 +1311,6 @@ impl<'a> FnLower<'a> {
             self.set_term(Term::Jump(join));
             self.switch_to(join);
         }
-        Ok(())
-    }
-
-    /// Release the handle a value of type `t` holds (if its variant has one).
-    fn drop_value(&mut self, v: Local, t: &Type) -> R<()> {
-        let (k, variant) = match self.handle_shape(t)? {
-            HandleShape::None => return Ok(()),
-            HandleShape::Direct(k) => {
-                return self.host_drop(k, v);
-            }
-            HandleShape::InOption(k) => (k, 1),
-            HandleShape::InResultOk(k) => (k, 0),
-            // Declaration order, as Rust drops a tuple.
-            HandleShape::Tuple => {
-                for (off, ft) in self.layouts.fields(t)? {
-                    let Some(k) = opaque_kind(&ft) else { continue };
-                    let k = k?;
-                    let h = self.new_local(Ty::Handle(k));
-                    self.emit(Inst::Load {
-                        dst: h,
-                        ty: Ty::Handle(k),
-                        addr: v,
-                        offset: off,
-                    });
-                    self.host_drop(k, h)?;
-                }
-                return Ok(());
-            }
-        };
-        let tag = self.new_local(Ty::U32);
-        self.emit(Inst::Load {
-            dst: tag,
-            ty: Ty::U32,
-            addr: v,
-            offset: 0,
-        });
-        let want = self.tag_const(variant);
-        let has = self.cmp(BinOp::Eq, Ty::U32, tag, want);
-        let (yes, join) = (self.new_block(), self.new_block());
-        self.set_term(Term::Branch {
-            cond: has,
-            then_to: yes,
-            else_to: join,
-        });
-        self.switch_to(yes);
-        let (off, _) = self.layouts.variant_fields(t, variant)?[0].clone();
-        let h = self.new_local(Ty::Handle(k));
-        self.emit(Inst::Load {
-            dst: h,
-            ty: Ty::Handle(k),
-            addr: v,
-            offset: off,
-        });
-        self.host_drop(k, h)?;
-        self.set_term(Term::Jump(join));
-        self.switch_to(join);
         Ok(())
     }
 
@@ -1536,18 +1418,27 @@ impl<'a> FnLower<'a> {
     /// Whether a tuple argument can cross to another thread: it holds a
     /// channel end, and each element is one value that owns no frame memory.
     fn crossing_tuple(&self, t: &Type) -> R<bool> {
-        if self.handle_shape(t)? != HandleShape::Tuple {
-            return Ok(false);
-        }
-        let Type::Tuple(items) = t else {
-            return Ok(false);
+        let items: Vec<Type> = match t {
+            Type::Tuple(items) => items.clone(),
+            Type::Nominal { def, .. } if self.checked.facts.structs.contains_key(def) => self
+                .layouts
+                .fields(t)?
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect(),
+            _ => return Ok(false),
         };
-        for item in items {
-            if Layouts::is_agg(item) || matches!(map_ty(item)?, Ty::Ptr | Ty::Unit) {
+        let mut crossing = false;
+        for item in &items {
+            if Layouts::is_agg(item)
+                || matches!(map_ty(item)?, Ty::Ptr | Ty::Unit)
+                || !channel_end(item) && self.owns(item)?
+            {
                 return Ok(false);
             }
+            crossing |= channel_end(item);
         }
-        Ok(true)
+        Ok(crossing)
     }
 
     /// A frame is private to its fiber, so a tuple crosses as its elements:
@@ -1633,7 +1524,7 @@ impl<'a> FnLower<'a> {
         match path {
             "std::thread::spawn" => {
                 arity(2)?;
-                self.handle_shape(&self.type_of(e)?)?;
+                self.owns(&self.type_of(e)?)?;
                 let item =
                     *self.checked.facts.spawn_targets.get(&e.id).ok_or_else(|| {
                         LowerError::MissingFact("target of `thread::spawn`".into())
@@ -1937,13 +1828,13 @@ impl<'a> FnLower<'a> {
         instance: Instance,
     ) -> R<Self> {
         let Instance { subst, arrays } = instance;
-        if (0..f.generics.len()).any(|i| !subst.contains_key(&i)) {
-            return unsupported("generic function without its type arguments");
-        }
         let sig0 =
             checked.facts.fn_sigs.get(&item.id).ok_or_else(|| {
                 LowerError::MissingFact(format!("signature of `{}`", f.name.name))
             })?;
+        if (0..sig0.generics.len()).any(|i| !subst.contains_key(&i)) {
+            return unsupported("generic function without its type arguments");
+        }
         let mut sig = sig0.clone();
         sig.ret = substitute(&sig.ret, &subst);
         // IR v1.26: an `async fn` is an ordinary function; its future is only
@@ -2095,6 +1986,7 @@ impl<'a> FnLower<'a> {
                 |c| matches!(c, CallTarget::BuiltinFn { path } if path == "std::task::timeout"),
             ),
             moved: false,
+            draining: None,
             param_owners: Vec::new(),
         }
     }
@@ -3278,7 +3170,7 @@ impl<'a> FnLower<'a> {
                     if matches!(ty, Type::Ref { .. }) && map_ty(&ty)? != Ty::Obj {
                         return unsupported("`let` binding a reference");
                     }
-                    let owning = self.handle_shape(&ty)? != HandleShape::None;
+                    let owning = self.owns(&ty)?;
                     // A directly awaited TCP value has one new owner in this
                     // block. Do not let the block return that owner's slot.
                     let awaited_tcp = matches!(init.kind, ExprKind::Await(_))
@@ -3287,13 +3179,13 @@ impl<'a> FnLower<'a> {
                             Some(Ok(Opaque::TcpListener | Opaque::TcpStream))
                         )
                         && b.tail.as_ref().is_none_or(|tail| {
-                            self.type_of(tail).is_ok_and(|t| {
-                                matches!(self.handle_shape(&t), Ok(HandleShape::None))
-                            })
+                            self.type_of(tail)
+                                .is_ok_and(|t| matches!(self.owns(&t), Ok(false)))
                         });
                     if owning
                         && self.depth != 1
                         && !matches!(init.kind, ExprKind::Path(_))
+                        && !self.is_construction(init)
                         && !awaited_tcp
                     {
                         return unsupported(format!(
@@ -3325,7 +3217,7 @@ impl<'a> FnLower<'a> {
                     // its statement, as in Rust.
                     let t = self.type_of(expr).ok();
                     match t {
-                        Some(t) if self.handle_shape(&t)? != HandleShape::None => {
+                        Some(t) if self.owns(&t)? => {
                             let v = self.moved_value(expr)?;
                             self.drop_value(v, &t)?;
                         }
@@ -3340,13 +3232,49 @@ impl<'a> FnLower<'a> {
         }
         match &b.tail {
             // The function's result moves out of the body.
-            Some(t) if self.depth == 1 => self.moved_value(t),
-            Some(t) => self.expr(t),
+            Some(t) => self.yielded(t),
             None => Ok(self.unit()),
         }
     }
 
+    /// The value a block or a match arm yields: handles it owns move out.
+    fn yielded(&mut self, e: &Expr) -> R<Local> {
+        if self.depth == 1
+            || self
+                .type_of(e)
+                .is_ok_and(|t| self.owns(&t).is_ok_and(|o| o))
+        {
+            self.moved_value(e)
+        } else {
+            self.expr(e)
+        }
+    }
+
+    /// A literal or constructor: the value it makes has no other owner.
+    fn is_construction(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::StructLit { .. } => true,
+            ExprKind::Call { .. } => match self.checked.facts.calls.get(&e.id) {
+                Some(CallTarget::VariantCtor { .. }) => true,
+                Some(CallTarget::BuiltinFn { path }) => {
+                    matches!(path.as_str(), "Option::Some" | "std::collections::Vec::new")
+                        || path.ends_with("Vec::new")
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     // ---- expressions -----------------------------------------------------
+
+    /// `return` and `?` leave no owner for the handles not yet consumed.
+    fn no_early_exit(&self) -> R<()> {
+        if self.moved || self.draining.is_some() {
+            return unsupported("an early exit while a host handle is between owners");
+        }
+        Ok(())
+    }
 
     fn expr(&mut self, e: &Expr) -> R<Local> {
         // IR v1.23: a handle-holding value made anywhere but where an owner
@@ -3355,7 +3283,7 @@ impl<'a> FnLower<'a> {
         let consuming = std::mem::take(&mut self.consuming);
         if !consuming && !matches!(e.kind, ExprKind::Path(_)) {
             if let Ok(t) = self.type_of(e) {
-                if self.handle_shape(&t)? != HandleShape::None {
+                if self.owns(&t)? {
                     return unsupported(format!(
                         "opaque runtime handle `{t}` as a temporary in this position"
                     ));
@@ -3414,7 +3342,10 @@ impl<'a> FnLower<'a> {
                     // IR v1.23: `&s` / `&mut s` of a host handle: the word.
                     Place::Reg(l) if matches!(self.locals[l as usize], Ty::Handle(_)) => Ok(l),
                     // `&v[i]` of a `Vec<String>`: the element is the handle.
-                    p @ Place::VecElem { ty: Ty::Obj, .. } => self.read(p),
+                    p @ Place::VecElem {
+                        ty: Ty::Obj | Ty::Handle(_),
+                        ..
+                    } => self.read(p),
                     // `&v[i]` of an aggregate element: a private copy is a
                     // sound shared borrow; `&mut` would need its address.
                     p @ Place::VecAgg { .. } if *op == ast::UnOp::Ref => self.read(p),
@@ -3488,6 +3419,11 @@ impl<'a> FnLower<'a> {
                 // `*r = v` through a `&mut String`/`&mut Vec<T>`: the borrow
                 // is the object's handle, so the object takes `v`'s contents
                 // in place (every alias of the object sees the new value).
+                // The old owner would not be dropped and the source would
+                // stay an owner.
+                if self.owns(&self.type_of(value)?)? {
+                    return unsupported("assignment of a host handle");
+                }
                 if let ExprKind::Unary {
                     op: ast::UnOp::Deref,
                     expr: inner,
@@ -3501,11 +3437,6 @@ impl<'a> FnLower<'a> {
                             return Ok(self.unit());
                         }
                     }
-                }
-                // The old owner would not be dropped and the source would
-                // stay an owner.
-                if self.handle_shape(&self.type_of(value)?)? != HandleShape::None {
-                    return unsupported("assignment of a host handle");
                 }
                 // Evaluate the value first (into a private copy for an
                 // aggregate), then write it into the place.
@@ -3560,19 +3491,17 @@ impl<'a> FnLower<'a> {
                 let t = self.type_of(e)?;
                 let dst = self.alloc(&t)?;
                 let fields = self.layouts.fields(&t)?;
-                let owning = self.handle_shape(&t)? == HandleShape::Tuple;
                 for (item, (off, fty)) in items.iter().zip(fields) {
-                    let v = if owning {
-                        self.moved_value(item)?
-                    } else {
-                        self.expr(item)?
-                    };
+                    let v = self.moved_value(item)?;
                     self.store_value(dst, off, v, &fty)?;
                 }
                 Ok(dst)
             }
             ExprKind::ArrayRepeat { value, .. } => {
                 let t = self.type_of(e)?;
+                if self.owns(&t)? {
+                    return unsupported("an array repeating a host handle");
+                }
                 let dst = self.alloc(&t)?;
                 let v = self.expr(value)?;
                 for (off, fty) in self.layouts.fields(&t)? {
@@ -3601,7 +3530,7 @@ impl<'a> FnLower<'a> {
                         .position(|n| *n == fi.name.name)
                         .ok_or_else(|| LowerError::MissingFact("variant field".into()))?;
                     let ft = self.type_of(&fi.value)?;
-                    let val = self.expr(&fi.value)?;
+                    let val = self.moved_value(&fi.value)?;
                     // A private copy: a later initializer must not see it change.
                     let val = if Layouts::is_agg(&ft) {
                         self.snapshot(val, &ft)?
@@ -3621,7 +3550,7 @@ impl<'a> FnLower<'a> {
                 let dst = self.alloc(&t)?;
                 // Field initializers run in source order (left to right).
                 for fi in fields {
-                    let v = self.expr(&fi.value)?;
+                    let v = self.moved_value(&fi.value)?;
                     let (off, fty) = self.layouts.named_field(&t, &fi.name.name)?;
                     self.store_value(dst, off, v, &fty)?;
                 }
@@ -3656,7 +3585,7 @@ impl<'a> FnLower<'a> {
                 self.set_term(Term::Jump(join));
                 self.switch_to(be);
                 if let Some(eb) = else_branch {
-                    let v = self.expr(eb)?;
+                    let v = self.yielded(eb)?;
                     self.join_value(result, v, &t, agg)?;
                 }
                 self.set_term(Term::Jump(join));
@@ -3708,6 +3637,9 @@ impl<'a> FnLower<'a> {
             }
             ExprKind::For { pat, iter, body } => self.for_range(pat, iter, body),
             ExprKind::Break => {
+                if self.draining == Some(self.loops.len()) {
+                    return unsupported("`break` out of a loop that consumes host handles");
+                }
                 let (to, base, owners) = self
                     .loops
                     .last()
@@ -3730,6 +3662,7 @@ impl<'a> FnLower<'a> {
                 Ok(self.unit())
             }
             ExprKind::Return(v) => {
+                self.no_early_exit()?;
                 let val = match v {
                     Some(v) => self.moved_value(v)?,
                     None => self.unit(),
@@ -3910,24 +3843,35 @@ impl<'a> FnLower<'a> {
         let wb_before = self.loop_wb.len();
         // A temporary has no previous owner. Named scrutinees can remain
         // live after a non-moving pattern and need separate move analysis.
-        let shape = self.handle_shape(&st)?;
+        let owning = self.owns(&st)?;
         // A tuple of channel ends must give every end a binding: the
         // bindings own them, and the matched tuple no longer does.
-        if shape == HandleShape::Tuple {
+        let ends = matches!(&st, Type::Tuple(items) if items.iter().any(channel_end));
+        if ends {
             self.moves_every_end(arms, &st)?;
         }
-        let temporary = if shape != HandleShape::None {
-            let named_tuple =
-                shape == HandleShape::Tuple && matches!(scrutinee.kind, ExprKind::Path(_));
+        let temporary = if owning {
+            let named_tuple = ends && matches!(scrutinee.kind, ExprKind::Path(_));
             if !(named_tuple
-                || matches!(scrutinee.kind, ExprKind::Call { .. } | ExprKind::Await(_)))
-                || self.handle_shape(&t)? != HandleShape::None
+                || matches!(
+                    scrutinee.kind,
+                    ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Await(_)
+                ))
+                || self.owns(&t)?
             {
                 return unsupported(
                     "opaque runtime handle in a non-temporary or escaping match pattern",
                 );
             }
-            Some(self.moved_value(scrutinee)?)
+            for arm in arms {
+                if self.pat_takes(&arm.pat, &st)? == (true, true) {
+                    return unsupported("a match arm taking only some of the host handles");
+                }
+            }
+            let moved = self.moved;
+            let value = self.moved_value(scrutinee)?;
+            self.moved = moved;
+            Some(value)
         } else {
             None
         };
@@ -3972,7 +3916,7 @@ impl<'a> FnLower<'a> {
                     self.own(slot, &st)?;
                 }
             }
-            let v = self.expr(&arm.body)?;
+            let v = self.yielded(&arm.body)?;
             self.join_value(result, v, &t, agg)?;
             self.drop_since(base)?;
             self.owners.truncate(base);
@@ -4079,7 +4023,7 @@ impl<'a> FnLower<'a> {
             let bound = self.pat_bind(&arm.pat, &place, &inner);
             self.bind_ref = outer;
             bound?;
-            let v = self.expr(&arm.body)?;
+            let v = self.yielded(&arm.body)?;
             self.join_value(result, v, t, agg)?;
             self.set_term(Term::Jump(join));
             self.switch_to(next);
@@ -4204,10 +4148,7 @@ impl<'a> FnLower<'a> {
 
     /// Bind the variables of a pattern that matched the value at `p`.
     fn pat_bind(&mut self, pat: &ast::Pat, p: &Place, t: &Type) -> R<()> {
-        if self.bind_ref.is_some()
-            && matches!(pat.kind, PatKind::Binding { .. })
-            && self.handle_shape(t)? != HandleShape::None
-        {
+        if self.bind_ref.is_some() && matches!(pat.kind, PatKind::Binding { .. }) && self.owns(t)? {
             return unsupported(format!(
                 "opaque runtime handle `{t}` bound by a pattern (inner scope)"
             ));
@@ -4679,7 +4620,16 @@ impl<'a> FnLower<'a> {
         let et = *et;
         let agg = self.vec_agg_elem(iter)?.is_some();
         let elem = if agg { Ty::Obj } else { self.vec_elem(iter)? };
-        let h = self.expr(iter)?;
+        // Consuming a vector of handles: each iteration owns its element.
+        let owning = self.owns(&et)?;
+        if owning && (opaque_kind(&et).is_none() || self.timeouts || self.draining.is_some()) {
+            return unsupported(format!("`for` consuming a `Vec<{et}>` of host handles"));
+        }
+        let h = if owning {
+            self.moved_value(iter)?
+        } else {
+            self.expr(iter)?
+        };
         let len = self.new_local(Ty::U64);
         self.heap(Some(len), HeapOp::VecLen, Some(h), None);
         let i = self.u64_const(0);
@@ -4713,16 +4663,26 @@ impl<'a> FnLower<'a> {
             raw
         };
         if let Some(name) = name {
-            self.vars.insert((pat.span, name), (var, et));
+            self.vars.insert((pat.span, name), (var, et.clone()));
         }
+        let base = self.owners.len();
         self.loops.push(LoopCtx {
             break_to: exit,
             continue_to: step,
-            owner_base: self.owners.len(),
+            owner_base: base,
             wb_base: self.loop_wb.len(),
         });
+        if owning {
+            self.draining = Some(self.loops.len());
+            self.own(var, &et)?;
+        }
         self.block(body)?;
         self.loops.pop();
+        if owning {
+            self.draining = None;
+            self.drop_since(base)?;
+            self.owners.truncate(base);
+        }
         self.set_term(Term::Jump(step));
         self.switch_to(step);
         // `i < len <= u64::MAX` holds here, so `i + 1` cannot overflow.
@@ -4860,7 +4820,7 @@ impl<'a> FnLower<'a> {
         }
         let (k, v) = map_kv(&self.type_of(recv)?)
             .ok_or_else(|| LowerError::MissingFact("receiver of a `Map` method".into()))?;
-        let h = self.expr(recv)?;
+        let h = self.borrowed_receiver(recv)?;
         let vword = if Layouts::is_agg(&v) {
             Ty::Obj
         } else {
@@ -4971,7 +4931,7 @@ impl<'a> FnLower<'a> {
     fn arena_method(&mut self, recv: &Expr, path: &str, args: &[Expr]) -> R<Local> {
         let (_, v) = map_kv(&self.type_of(recv)?)
             .ok_or_else(|| LowerError::MissingFact("receiver of an `Arena` method".into()))?;
-        let h = self.expr(recv)?;
+        let h = self.borrowed_receiver(recv)?;
         let vword = if Layouts::is_agg(&v) {
             Ty::Obj
         } else {
@@ -5404,9 +5364,11 @@ impl<'a> FnLower<'a> {
             mutable,
             inner: Box::new(et.clone()),
         };
-        let heap = map_ty(&rt)? == Ty::Obj;
-        let elem = if agg || heap {
+        let heap = matches!(map_ty(&rt)?, Ty::Obj | Ty::Handle(_));
+        let elem = if agg {
             Ty::Obj
+        } else if heap {
+            map_ty(&rt)?
         } else {
             self.vec_elem(iter)?
         };
@@ -5854,6 +5816,7 @@ impl<'a> FnLower<'a> {
             "f64::powf" => Some(BinOp::Pow),
             _ => None,
         };
+        self.gate_owned_method(&self.type_of(recv)?, &path)?;
         let ty = self.ty_of(recv)?;
         if let Some(r) = self.map_method(recv, &path, args)? {
             return Ok(r);
@@ -6647,7 +6610,7 @@ impl<'a> FnLower<'a> {
             self.heap(Some(dst), HeapOp::StrOfChar, Some(c), None);
             return Ok(Some(dst));
         }
-        let h = self.expr(recv)?;
+        let h = self.borrowed_receiver(recv)?;
         let len = |me: &mut Self, op: HeapOp| {
             let n = me.new_local(Ty::Usize);
             me.heap(Some(n), op, Some(h), None);
@@ -6822,7 +6785,7 @@ impl<'a> FnLower<'a> {
             }
             ("Vec::push", [a]) => {
                 self.vec_elem(recv)?;
-                let x = self.expr(a)?;
+                let x = self.moved_value(a)?;
                 self.heap(None, HeapOp::VecPush, Some(h), Some(x));
                 self.unit()
             }
@@ -6886,6 +6849,7 @@ impl<'a> FnLower<'a> {
     /// `x?` (EXPR, `check_try`): on `None`/`Err(e)` return `None`/`Err(e)`
     /// from the function (same error type: no conversion), else the payload.
     fn try_expr(&mut self, inner: &Expr) -> R<Local> {
+        self.no_early_exit()?;
         let it = self.type_of(inner)?;
         let (good, bad) = match it {
             Type::Option(_) => (1, 0),
@@ -6969,7 +6933,7 @@ impl<'a> FnLower<'a> {
         // until its tag has been read. A named receiver remains borrowed.
         let temporary = matches!(recv.kind, ExprKind::Await(_))
             && matches!(m, "is_some" | "is_none")
-            && self.handle_shape(&ot)? != HandleShape::None;
+            && self.owns(&ot)?;
         let p = if temporary {
             Place::Mem {
                 addr: self.moved_value(recv)?,
@@ -7149,18 +7113,6 @@ impl<'a> FnLower<'a> {
         for a in args {
             arg_types.push(self.type_of(a)?);
         }
-        let func = match self.func_for_call(e, item, &arg_types) {
-            Ok(f) => f,
-            // A method takes `&self` where the receiver is a place: retry
-            // with the receiver auto-referenced.
-            Err(_) => {
-                arg_types[0] = Type::Ref {
-                    mutable: false,
-                    inner: Box::new(arg_types[0].clone()),
-                };
-                self.func_for_call(e, item, &arg_types)?
-            }
-        };
         let sig = self
             .checked
             .facts
@@ -7169,6 +7121,18 @@ impl<'a> FnLower<'a> {
             .ok_or_else(|| LowerError::MissingFact("method signature".into()))?;
         let by_ref = !matches!(sig.receiver, Some(ast::Receiver::ByValue));
         let rt = self.type_of(recv)?;
+        // The receiver as the signature takes it (auto-reference or copy), so
+        // that the type arguments of a generic `impl` bind.
+        arg_types[0] = match (by_ref, &rt) {
+            (true, Type::Ref { .. }) => rt.clone(),
+            (true, _) => Type::Ref {
+                mutable: false,
+                inner: Box::new(rt.clone()),
+            },
+            (false, Type::Ref { inner, .. }) => (**inner).clone(),
+            (false, _) => rt.clone(),
+        };
+        let func = self.func_for_call(e, item, &arg_types)?;
         self.wb_marks.push(self.writebacks.len());
         let first = if by_ref {
             if matches!(rt, Type::Ref { .. }) {
@@ -7190,9 +7154,12 @@ impl<'a> FnLower<'a> {
         } else {
             let (v, t) = if let Type::Ref { inner, .. } = &rt {
                 // `x.m()` with `x: &S` and `fn m(self)`: a copy of `*x`.
+                if self.owns(inner)? {
+                    return unsupported("a by-value method on borrowed host handles");
+                }
                 (self.expr(recv)?, (**inner).clone())
             } else {
-                (self.expr(recv)?, rt.clone())
+                (self.moved_value(recv)?, rt.clone())
             };
             if Layouts::is_agg(&t) {
                 self.snapshot(v, &t)?
@@ -7273,7 +7240,7 @@ impl<'a> FnLower<'a> {
                     return Err(LowerError::MissingFact(format!("arity of `{path}`")));
                 };
                 let t = self.type_of(e)?;
-                if self.handle_shape(&t)? != HandleShape::None {
+                if self.owns(&t)? {
                     return unsupported("`task::timeout` of a host handle");
                 }
                 let ms = self.expr(ms)?;
@@ -7928,7 +7895,7 @@ impl<'a> FnLower<'a> {
             Some(CallTarget::BuiltinFn { path }) if path.ends_with("drop") && args.len() == 1 => {
                 // IR v1.23: dropping a handle releases its host object.
                 let t = self.type_of(&args[0])?;
-                if self.handle_shape(&t)? != HandleShape::None {
+                if self.owns(&t)? {
                     let v = self.moved_value(&args[0])?;
                     self.drop_value(v, &t)?;
                 } else {

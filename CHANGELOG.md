@@ -14,6 +14,18 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   deterministic turn. Not fixed: it needs an owner decision
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
+### Added
+- The IR interpreter and the JIT lower methods and associated functions of
+  generic `impl<T>` blocks, as the published build does.
+- The IR interpreter and the JIT lower host handles held by structs, enums,
+  tuples, arrays, `Option` and `Result`, and by `Vec` (`push`, `pop`, `len`,
+  `for`), dropping each one exactly once (DEC-1220-1). Such a struct can be
+  moved to a thread like a tuple. Still refused by name: a handle moved out of a
+  field or element, a match arm taking only some handles, putting a handle in a
+  `Map`, an `Arena` or a `Vec` of aggregates, other container methods, and an
+  early exit while a handle is between owners (including `break`/`?` out of a
+  `for` that consumes a vector of handles).
+
 ### Changed
 - Published programs run `main`, tests and `thread::spawn` workers on a
   256 MiB stack on 64-bit hosts (address space reserved, pages committed as
