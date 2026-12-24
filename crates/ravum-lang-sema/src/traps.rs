@@ -112,6 +112,7 @@ pub fn rt_builtin(path: &str) -> Option<RtBuiltin> {
         | "std::math::ln" | "std::math::log10" => Safe,
         "std::http::status" | "std::ffi::null" | "std::ffi::is_null" => Safe,
         "drop" | "std::mem::drop" => Safe,
+        "Option::Some" | "Option::None" | "Result::Ok" | "Result::Err" => Safe,
         _ => return None,
     })
 }
@@ -481,6 +482,7 @@ fn report(diags: &mut DiagnosticBag, span: Span, operation: &str, advice: &str) 
 fn forbidden_by_effects(path: &str) -> bool {
     let effects = builtins::builtin_fn(path)
         .map(|f| f.effects)
+        .or_else(|| builtins::builtin_assoc_fn(path).map(|f| f.effects))
         .or_else(|| builtins::builtin_method_effects(path));
     effects.is_some_and(|effects| effects.iter().any(|e| *e != Effect::Nondet))
 }
