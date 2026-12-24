@@ -727,3 +727,12 @@ fn typ_1_8_an_unverifiable_match_is_refused_in_bounded_time() {
         "E-TYP-NONEXHAUSTIVE",
     );
 }
+
+/// Two-byte elements count twice: 2^30 of them pass the array byte limit.
+#[test]
+fn typ_5_9_the_array_limit_counts_the_element_size() {
+    expect_code(
+        "fn f() { let a = [0i16; 1073741824]; }",
+        "E-TYP-ARRAY-REPEAT",
+    );
+}
