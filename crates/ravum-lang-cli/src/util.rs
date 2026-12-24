@@ -5,7 +5,6 @@
 //! asked for an explicit output path.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 pub const EXIT_OK: i32 = 0;
@@ -56,25 +55,8 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 pub fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "ravum.tmp".to_string());
-    let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(contents)?;
-        let _ = file.sync_all();
-        drop(file);
-        fs::rename(&tmp, path)
-    })();
-    if let Err(e) = result {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("cannot write `{}`: {e}", path.display()));
-    }
-    Ok(())
+    ravum_lang_sema::loader::atomic_write(path, contents)
+        .map_err(|e| format!("cannot write `{}`: {e}", path.display()))
 }
 
 /// Publish `source` at `target` with a single atomic rename.
@@ -165,6 +147,35 @@ pub fn ensure_cache_dir(root: &Path) -> Result<PathBuf, String> {
     // file '.obj'"). The canonical form is only needed for the containment check
     // above, which is already done.
     Ok(strip_verbatim(&canonical_cache))
+}
+
+/// Create `<cache>/<relative>` one component at a time, refusing a symbolic
+/// link (or a non-directory) anywhere below the cache: a project may ship its
+/// own `.ravum` directory.
+pub fn ensure_cache_subdir(cache: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let mut current = cache.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        if let Err(e) = fs::create_dir(&current) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(format!("cannot create `{}`: {e}", current.display()));
+            }
+        }
+        let meta = fs::symlink_metadata(&current)
+            .map_err(|e| format!("cannot inspect `{}`: {e}", current.display()))?;
+        if !meta.is_dir() {
+            return Err(format!(
+                "`{}` is a symbolic link or not a directory; refusing to write through it",
+                current.display()
+            ));
+        }
+    }
+    Ok(current)
+}
+
+/// `<root>/.ravum/<relative>`, with the same refusals at every level.
+pub fn ensure_in_cache(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    ensure_cache_subdir(&ensure_cache_dir(root)?, relative)
 }
 
 /// Collect every `.rv` file under `dir` (sorted, symlinks refused).

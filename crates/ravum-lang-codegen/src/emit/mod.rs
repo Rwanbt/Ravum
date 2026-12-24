@@ -602,7 +602,7 @@ impl<'a> Emitter<'a> {
     #[cfg(debug_assertions)]
     fn expr_location(&self, expr: &Expr) -> String {
         match self.checked.files.get(expr.span.file as usize) {
-            Some(file) => format!("{}:{}", file.path, file.line_of(expr.span.start)),
+            Some(file) => format!("{}:{}", one_line(&file.path), file.line_of(expr.span.start)),
             None => "unknown-file".to_string(),
         }
     }
@@ -648,7 +648,7 @@ impl<'a> Emitter<'a> {
             ravum_lang_syntax::LANGUAGE_EDITION
         ));
         if let Some(first) = self.checked.files.first() {
-            buf.line(&format!("// rv source: {}", first.path));
+            buf.line(&format!("// rv source: {}", one_line(&first.path)));
         }
         buf.line("#![allow(dead_code, unused_variables, unused_mut, unused_assignments, unused_imports, unused_parens, unused_braces, unused_labels, unused_must_use, unused_comparisons, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code, unreachable_patterns, arithmetic_overflow, unconditional_panic)]");
         if self.program_uses_extern() || self.options.dsp.is_some() {
@@ -1043,7 +1043,7 @@ impl<'a> Emitter<'a> {
         match self.checked.files.get(span.file as usize) {
             Some(file) => {
                 let (line, col) = file.line_col_of(span.start);
-                (file.path.clone(), line, col)
+                (one_line(&file.path), line, col)
             }
             None => ("<unknown>".to_string(), 0, 0),
         }
@@ -1095,6 +1095,12 @@ mod paths;
 #[cfg(debug_assertions)]
 use paths::{collect_fn_bodies, collect_module_exprs};
 use paths::{ArrayMovePlan, PathMode};
+
+/// A file name as written into the generated source: control characters could
+/// end a comment and turn the rest of the name into code.
+fn one_line(path: &str) -> String {
+    path.replace(char::is_control, "?")
+}
 
 // ---------------------------------------------------------------------------
 // Tests.

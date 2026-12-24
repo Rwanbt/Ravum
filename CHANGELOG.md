@@ -7,6 +7,23 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Security
+- `ravum-daemon --listen` accepts loopback addresses only, and every connection
+  starts with `{"cmd":"auth","token":…}`, using the token of the `listening`
+  line. **Breaking** for TCP clients.
+- The daemon accepts only allow-listed build flags (lint levels, `--cfg`,
+  `--check-cfg`, `--cap-lints`, a few `-C` keys, a `--target` triple).
+  **Breaking** for callers passing other flags.
+- `ravum-lang` ignores a project's `rust-toolchain(.toml)` and `rustup`
+  per-directory overrides: choose a compiler with `rustup default`,
+  `RUSTUP_TOOLCHAIN` or `RAVUM_RUSTC`.
+- Temporary files are created exclusively under random names, and linked
+  directories under `.ravum/` are refused.
+- The VS Code extension no longer starts a `ravum-lang` found in the opened
+  folder; its server settings are machine-scoped.
+- `http::get` / `http::post` return `Err` for a URL with control characters.
+- Control characters of a file name no longer reach the generated Rust.
+
 ### Known issues
 - `run --profile det --record` never terminates when one thread blocks in a
   network call that another thread must satisfy (for example the
