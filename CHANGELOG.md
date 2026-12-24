@@ -15,6 +15,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- Profile `rt` accepted builtins that can panic or allocate: integer `abs`,
+  `math::sum_i64` and `Arena::remove` are now `E-EFF-PROFILE` (EFF-4.12).
+  Unbounded recursion under `rt` is unchanged.
 - The checker no longer takes exponential time or memory on doubling tuple
   types, wide struct chains under `clone()`, or crafted `match` arms. Types of
   more than 1000 components are refused (`E-TYP-SIZE`, TYP-1.8); a `match`

@@ -1,0 +1,12 @@
+{
+  "id": "effects/rt-sum-i64-fail",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "EFF-4.7: `math::sum_i64` allocates and starts threads on large inputs."
+}

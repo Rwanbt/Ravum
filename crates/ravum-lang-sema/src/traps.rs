@@ -13,14 +13,17 @@
 //! * integer `+ - *` and unary `-` only through `wrapping_*`, `saturating_*` or
 //!   `checked_*`;
 //! * shifts by a literal smaller than the type width;
-//! * all floating-point arithmetic and `as` casts.
+//! * all floating-point arithmetic and `as` casts;
+//! * the builtins classified [`RtBuiltin::Safe`] ([`rt_builtin`]): one that can
+//!   trap or allocate is refused even when its effect set does not say so.
 //!
 //! `core` and `pure` are **not** affected: the pass only runs for `rt`
 //! (`check.rs`). With `--rt-entry` (T6) only the functions reachable from the
 //! real-time entry are checked; setup code outside that set may allocate and
 //! perform I/O. This is a deliberate asymmetry, documented in the RFC.
 
-use crate::facts::CheckedProgram;
+use crate::builtins;
+use crate::facts::{CallTarget, CheckedProgram, Effect, MethodTarget};
 use crate::types::Type;
 use ravum_lang_syntax::ast::{
     BinOp, Block, Expr, ExprKind, FieldPat, ItemKind, Module, NodeId, Pat, PatKind, PathRoot,
@@ -29,6 +32,89 @@ use ravum_lang_syntax::ast::{
 use ravum_lang_syntax::diag::{Diagnostic, DiagnosticBag};
 use ravum_lang_syntax::span::Span;
 use std::collections::BTreeSet;
+
+/// What a builtin without a forbidden effect may still do to a real-time
+/// thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtBuiltin {
+    /// Neither traps nor allocates. It may free what it removes, like the end
+    /// of a scope.
+    Safe,
+    /// Refused in `rt`: what it can do, and what to write instead.
+    Refused(&'static str, &'static str),
+}
+
+/// The `rt` class of a builtin, by canonical path. `None` is refused too: a new
+/// builtin without a forbidden effect has to be classified here
+/// (`every_builtin_allowed_by_effects_is_classified_for_rt`).
+pub fn rt_builtin(path: &str) -> Option<RtBuiltin> {
+    use RtBuiltin::{Refused, Safe};
+    Some(match path {
+        "int::abs" => Refused(
+            "can panic (`MIN` has no absolute value)",
+            "use `wrapping_neg`, `saturating_neg` or `checked_neg`",
+        ),
+        "std::math::sum_i64" => Refused(
+            "allocates and starts threads on large inputs",
+            "sum with a loop and `wrapping_add`",
+        ),
+        "Arena::remove" => Refused(
+            "allocates (the arena keeps a free list)",
+            "remove outside the real-time functions",
+        ),
+        "String::len"
+        | "String::is_empty"
+        | "String::as_str"
+        | "String::contains"
+        | "String::starts_with"
+        | "String::ends_with"
+        | "String::find"
+        | "String::is_char_boundary" => Safe,
+        "str::len"
+        | "str::is_empty"
+        | "str::as_str"
+        | "str::contains"
+        | "str::starts_with"
+        | "str::ends_with"
+        | "str::find"
+        | "str::is_char_boundary" => Safe,
+        "slice::len" | "slice::is_empty" => Safe,
+        "Vec::len" | "Vec::is_empty" | "Vec::pop" | "Vec::clear" | "Vec::as_slice" => Safe,
+        "Map::len" | "Map::is_empty" | "Map::remove" | "Map::contains_key" | "Map::get"
+        | "Map::get_mut" => Safe,
+        "Arena::len" | "Arena::is_empty" | "Arena::contains" | "Arena::get" | "Arena::get_mut" => {
+            Safe
+        }
+        "Clone::copy" => Safe,
+        "Option::is_some" | "Option::is_none" | "Option::unwrap_or" | "Option::ok_or" => Safe,
+        "Result::is_ok" | "Result::is_err" | "Result::unwrap_or" | "Result::ok" | "Result::err" => {
+            Safe
+        }
+        "int::wrapping_add"
+        | "int::wrapping_sub"
+        | "int::wrapping_mul"
+        | "int::wrapping_neg"
+        | "int::saturating_add"
+        | "int::saturating_sub"
+        | "int::saturating_mul"
+        | "int::saturating_neg"
+        | "int::checked_add"
+        | "int::checked_sub"
+        | "int::checked_mul"
+        | "int::checked_div"
+        | "int::checked_rem"
+        | "int::checked_neg" => Safe,
+        "f64::abs" | "f64::sqrt" | "f64::floor" | "f64::ceil" | "f64::round" | "f64::powf"
+        | "f64::min" | "f64::max" => Safe,
+        "std::math::abs" | "std::math::sqrt" | "std::math::floor" | "std::math::ceil"
+        | "std::math::round" | "std::math::pow" | "std::math::min" | "std::math::max"
+        | "std::math::sin" | "std::math::cos" | "std::math::tan" | "std::math::exp"
+        | "std::math::ln" | "std::math::log10" => Safe,
+        "std::http::status" | "std::ffi::null" | "std::ffi::is_null" => Safe,
+        "drop" | "std::mem::drop" => Safe,
+        _ => return None,
+    })
+}
 
 /// Check the functions of a program for intrinsic traps (profile `rt` only).
 ///
@@ -139,12 +225,21 @@ impl Ctx<'_> {
                 self.expr(index);
             }
             ExprKind::Call { callee, args } => {
+                if let Some(CallTarget::BuiltinFn { path }) = self.checked.facts.calls.get(&expr.id)
+                {
+                    self.builtin(expr.span, path);
+                }
                 self.expr(callee);
                 for arg in args {
                     self.expr(arg);
                 }
             }
             ExprKind::MethodCall { receiver, args, .. } => {
+                if let Some(MethodTarget::Builtin { path, .. }) =
+                    self.checked.facts.methods.get(&expr.id)
+                {
+                    self.builtin(expr.span, path);
+                }
                 self.expr(receiver);
                 for arg in args {
                     self.expr(arg);
@@ -226,6 +321,28 @@ impl Ctx<'_> {
             }
             ExprKind::Return(Some(value)) => self.expr(value),
             _ => {}
+        }
+    }
+
+    /// A builtin the effect gate lets through (its forbidden effects are
+    /// reported there).
+    fn builtin(&mut self, span: Span, path: &str) {
+        if forbidden_by_effects(path) {
+            return;
+        }
+        let name = path.trim_start_matches("std::");
+        match rt_builtin(path) {
+            Some(RtBuiltin::Safe) => {}
+            Some(RtBuiltin::Refused(what, advice)) => self.diags.push(Diagnostic::error(
+                "E-EFF-PROFILE",
+                span,
+                format!("`{name}` {what} in profile `rt`; {advice} (RFC-RT-TRAPS-1)"),
+            )),
+            None => self.diags.push(Diagnostic::error(
+                "E-EFF-PROFILE",
+                span,
+                format!("`{name}` is not certified for profile `rt` (RFC-RT-TRAPS-1)"),
+            )),
         }
     }
 
@@ -355,9 +472,17 @@ fn report(diags: &mut DiagnosticBag, span: Span, operation: &str, advice: &str) 
         span,
         format!(
             "`{operation}` can panic (trap) in profile `rt`; {advice} \
-             (RFC-RT-TRAPS-1, PENDING_HUMAN_APPROVAL)"
+             (RFC-RT-TRAPS-1)"
         ),
     ));
+}
+
+/// Whether the effect gate of `rt` already refuses the builtin.
+fn forbidden_by_effects(path: &str) -> bool {
+    let effects = builtins::builtin_fn(path)
+        .map(|f| f.effects)
+        .or_else(|| builtins::builtin_method_effects(path));
+    effects.is_some_and(|effects| effects.iter().any(|e| *e != Effect::Nondet))
 }
 
 fn is_reachable(id: NodeId, reachable: Option<&BTreeSet<NodeId>>) -> bool {
@@ -690,6 +815,37 @@ mod tests {
 
     fn is_trap(codes: &[String]) -> bool {
         codes.iter().any(|code| code == "E-EFF-PROFILE")
+    }
+
+    #[test]
+    fn every_builtin_allowed_by_effects_is_classified_for_rt() {
+        let fns = builtins::BUILTIN_FNS.iter().map(|f| f.path);
+        let methods = builtins::BUILTIN_METHODS.iter().map(|m| m.path);
+        let assoc = builtins::BUILTIN_ASSOC_FNS
+            .iter()
+            .filter(|f| f.effects.iter().all(|e| *e == Effect::Nondet))
+            .map(|f| f.path);
+        let unclassified: Vec<&str> = fns
+            .chain(methods)
+            .filter(|path| !forbidden_by_effects(path))
+            .chain(assoc)
+            .filter(|path| rt_builtin(path).is_none())
+            .collect();
+        assert!(unclassified.is_empty(), "classify: {unclassified:?}");
+    }
+
+    #[test]
+    fn trapping_and_allocating_builtins_are_refused_in_rt() {
+        for source in [
+            "fn f(x: i32) -> i32 { x.abs() }\nfn main() {}",
+            "use std::math;\nfn f(v: &Vec<i64>) -> i128 { math::sum_i64(v) }\nfn main() {}",
+            "fn f(a: &mut Arena<i32>, h: Handle<i32>) { let x = a.remove(h); }\nfn main() {}",
+        ] {
+            assert!(is_trap(&check_rt(source)), "{source}");
+        }
+        assert!(!is_trap(&check_rt(
+            "fn f(x: f64) -> f64 { x.abs().sqrt() }\nfn main() {}"
+        )));
     }
 
     // -- coverage drivers -------------------------------------------------
