@@ -1002,6 +1002,25 @@ fn artifact_file_name(
     }
 }
 
+/// A directory that did not exist before, so that `rustc` never writes its
+/// output over something already there.
+fn new_out_dir(cache: &Path, out: &Path) -> Result<PathBuf, BuildError> {
+    let parent = util::ensure_cache_subdir(cache, out).map_err(BuildError::Write)?;
+    loop {
+        let dir = parent.join(format!("{}-{}", std::process::id(), next_invocation_id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(BuildError::Write(format!(
+                    "cannot create `{}`: {error}",
+                    dir.display()
+                )))
+            }
+        }
+    }
+}
+
 pub fn compile_program(
     frontend: &Frontend,
     options: &BuildOptions,
@@ -1037,17 +1056,11 @@ pub fn compile_program_with_timings(
     // directory, because rustc writes `-o` non-atomically. Every added path
     // component is kept short on purpose: Windows' MSVC linker chokes when the
     // full path approaches `MAX_PATH`.
-    let identity_dir = cache.join("build").join(identity.directory());
-    let gen_dir = identity_dir.join("gen");
-    let out_dir =
-        identity_dir
-            .join("out")
-            .join(format!("{}-{}", std::process::id(), next_invocation_id()));
-    for dir in [&gen_dir, &out_dir] {
-        std::fs::create_dir_all(dir).map_err(|error| {
-            BuildError::Write(format!("cannot create `{}`: {error}", dir.display()))
-        })?;
-    }
+    let identity_relative = Path::new("build").join(identity.directory());
+    let identity_dir = cache.join(&identity_relative);
+    let gen_dir = util::ensure_cache_subdir(&cache, &identity_relative.join("gen"))
+        .map_err(BuildError::Write)?;
+    let out_dir = new_out_dir(&cache, &identity_relative.join("out"))?;
 
     let gen_options = GenOptions {
         source_comments: true,
@@ -1073,11 +1086,16 @@ pub fn compile_program_with_timings(
     util::write_bytes_atomic(&intermediate, rust.as_bytes()).map_err(BuildError::Write)?;
 
     let file_name = artifact_file_name(frontend, options, &crate_name, is_library);
-    let stable_dir = if is_library || options.dsp.is_some() {
-        cache.join("lib")
+    let stable_name = if is_library || options.dsp.is_some() {
+        "lib"
     } else {
-        cache.join("bin")
+        "bin"
     };
+    let stable_dir =
+        util::ensure_cache_subdir(&cache, Path::new(stable_name)).map_err(BuildError::Write)?;
+    // Checked before compiling: nothing is published if it is unusable.
+    let stable_gen_dir =
+        util::ensure_cache_subdir(&cache, Path::new("gen")).map_err(BuildError::Write)?;
     let stable_artifact = stable_dir.join(&file_name);
     let intermediate_artifact = out_dir.join(&file_name);
 
@@ -1126,7 +1144,11 @@ pub fn compile_program_with_timings(
     // rest of `<package>/.ravum/`. `RAVUM_NO_INCREMENTAL=1` disables it (used
     // for the before/after measurement and as a kill switch).
     if let Some(incremental) = incremental_dir(&cache, &identity, options) {
-        let _ = std::fs::create_dir_all(&incremental);
+        util::ensure_cache_subdir(
+            &cache,
+            incremental.strip_prefix(&cache).unwrap_or(&incremental),
+        )
+        .map_err(BuildError::Write)?;
         command
             .arg("-C")
             .arg(format!("incremental={}", incremental.display()));
@@ -1181,7 +1203,7 @@ pub fn compile_program_with_timings(
     // to rustc/link are plain (no Windows `\\?\` verbatim prefix), which the MSVC
     // linker mis-parses.
     util::publish_rename(&intermediate_artifact, &stable_artifact).map_err(BuildError::Write)?;
-    let stable_generated = cache.join("gen").join(generated_file);
+    let stable_generated = stable_gen_dir.join(generated_file);
     util::write_bytes_atomic(&stable_generated, rust.as_bytes()).map_err(BuildError::Write)?;
     let generated = match &options.emit_rust {
         Some(path) => {

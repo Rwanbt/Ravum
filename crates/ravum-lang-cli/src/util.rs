@@ -149,6 +149,35 @@ pub fn ensure_cache_dir(root: &Path) -> Result<PathBuf, String> {
     Ok(strip_verbatim(&canonical_cache))
 }
 
+/// Create `<cache>/<relative>` one component at a time, refusing a symbolic
+/// link (or a non-directory) anywhere below the cache: a project may ship its
+/// own `.ravum` directory.
+pub fn ensure_cache_subdir(cache: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let mut current = cache.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        if let Err(e) = fs::create_dir(&current) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(format!("cannot create `{}`: {e}", current.display()));
+            }
+        }
+        let meta = fs::symlink_metadata(&current)
+            .map_err(|e| format!("cannot inspect `{}`: {e}", current.display()))?;
+        if !meta.is_dir() {
+            return Err(format!(
+                "`{}` is a symbolic link or not a directory; refusing to write through it",
+                current.display()
+            ));
+        }
+    }
+    Ok(current)
+}
+
+/// `<root>/.ravum/<relative>`, with the same refusals at every level.
+pub fn ensure_in_cache(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    ensure_cache_subdir(&ensure_cache_dir(root)?, relative)
+}
+
 /// Collect every `.rv` file under `dir` (sorted, symlinks refused).
 pub fn collect_rv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();

@@ -163,3 +163,28 @@ fn temporary_files_do_not_follow_planted_links() {
     );
 }
 
+#[test]
+fn linked_output_directories_are_refused() {
+    for (link, command) in [
+        (".ravum/bin", &["build", "."][..]),
+        (".ravum/gen", &["build", "."]),
+        (".ravum/build", &["build", "."]),
+        (".ravum/doc", &["doc", "."]),
+    ] {
+        let scratch = Scratch::new("linked");
+        let outside = scratch.root.join("outside");
+        fs::create_dir_all(&outside).expect("outside dir");
+        fs::create_dir_all(scratch.app().join(".ravum")).expect("cache dir");
+        symlink(&outside, scratch.app().join(link)).expect("plant link");
+        let output = ravum(&scratch.app(), command)
+            .output()
+            .expect("run ravum-lang");
+        assert!(!output.status.success(), "{link}: {}", text(&output));
+        assert_eq!(
+            fs::read_dir(&outside).expect("list").count(),
+            0,
+            "{link}: wrote outside the project: {}",
+            text(&output)
+        );
+    }
+}
