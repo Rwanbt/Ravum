@@ -573,6 +573,18 @@ fn index_statements() -> Vec<String> {
         ));
         out.push(format!("v.push(v[{index}]);"));
     }
+    for value in [
+        "mutate(&mut v) as i64",
+        "v.len() as i64",
+        "{ v.clear(); 1 }",
+        "{ v = Vec::new(); 1 }",
+        "v[0]",
+    ] {
+        for target in ["v[0]", "v[v.len() - 1]"] {
+            out.push(format!("{target} = {value};"));
+            out.push(format!("{target} += {value};"));
+        }
+    }
     for index in [
         "0",
         "g.len() - 1",
