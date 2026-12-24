@@ -20,6 +20,10 @@
 //!   previous version. If the new code traps, it returns to the previous
 //!   version and re-runs the same sample with it, so a bad edit never produces
 //!   a trap on the audio output.
+//! * **Migration (HR-1.7).** The new state is computed from the snapshot
+//!   taken at a safepoint. Samples processed between that snapshot and the
+//!   adoption update the old state only, so adopting the migrated state takes
+//!   it back to the snapshot.
 //! * **Host calls.** `HostCall` is an editor-side entry for hot-swappable UI
 //!   view/update functions. It may allocate, print and emit UI commands. Each
 //!   call gets a fresh `OutputSink`; a non-value outcome restores
