@@ -1,4 +1,4 @@
-# Statut architectural — Ravum (mise à jour 2026-11-15)
+# Statut architectural — Ravum (mise à jour 2026-12-24)
 
 > **Deux lignes de travail, deux statuts — ne pas mélanger leurs chiffres.**
 >
@@ -7,33 +7,32 @@
 >    des lignes ci-dessous.
 > 2. **Langage Core 1.0** (`crates/ravum-lang-*`) : compilateur réel, **fusionné
 >    dans `main` le 2026-11-12** (PR #101 → `dev` `a2b8db5`, puis PR #104 →
->    `main` `94f3ac4`), cible décidée **D2 « production ready »**. Il ne vit plus
->    sur une branche séparée. État mesuré le 2026-11-15 (E1) : conformance
->    **503 cas : 502 PASS / 0 FAIL / 1 SKIP**, `build_verified: true`, workspace
->    **1740 passés / 0 échec / 8 ignorés**.
->    C'est un sous-ensemble Core 1.0 **DRAFT** : aucun ADR ratifié, aucun tag,
->    aucune release, et l'audit externe (T4) comme le Go/No-Go (T12) restent
->    humains. Registre canonique :
->    [CORE-1.0-GATE-MATRIX.md](../roadmap/CORE-1.0-GATE-MATRIX.md) ; chiffres de
->    référence et seuils de non-régression :
->    [GOAL-BASELINE.md](../reports/GOAL-BASELINE.md).
+>    `main` `94f3ac4`), cible décidée **D2 « production ready »**. Mesuré sur
+>    `dev` `c08800e` (Linux x86_64, rustc 1.95.0) : conformance
+>    **903 cas : 901 PASS / 0 FAIL / 2 SKIP**, `build_verified: true`, workspace
+>    **2785 passés / 0 échec / 24 ignorés**, parité des trois moteurs 205/205
+>    (3 refus). C'est un sous-ensemble Core 1.0 **DRAFT** : ADR-001, 003, 010 et
+>    017 `ACCEPTED`, aucun tag, aucune release, aucun audit externe ; le
+>    Go/No-Go (T12) reste humain. Registre canonique des gates T0–T19 :
+>    [CORE-1.0-GATE-MATRIX.md](../roadmap/CORE-1.0-GATE-MATRIX.md) ; seuils de
+>    non-régression historiques : [GOAL-BASELINE.md](../reports/GOAL-BASELINE.md).
 
 > **Document de situation, non un certificat de réalisation.** Ce qui est marqué
 > « mesuré » l'a été sur la machine de référence locale, avec les limites publiées dans
-> les rapports liés. Aucun ADR n'est accepté, aucune release n'existe, aucune garantie
+> les rapports liés. Quatre ADR sont acceptés (001, 003, 010, 017), aucune release n'existe, aucune garantie
 > hard-RT ni preuve générale n'est revendiquée.
 
 | Élément | État |
 |---|---|
 | Charte P0-A…P0-I | Documentée, validation humaine en attente |
-| ADR-000 à ADR-041 | 42 propositions originales ; **toutes PROPOSED** |
+| ADR-000 à ADR-041 | 42 textes ; **001, 003, 010, 017 `ACCEPTED`** par le responsable, les autres `PROPOSED` ([registre](../adr/README.md)). ADR-003 n'est pas entièrement tenu : en profil `rt`, une récursion non bornée est acceptée et peut planter |
 | Consolidation v0.3 | Revue multi-IA ; **REVIEW CANDIDATE**, non ratifiée |
 | Intégration `dev` | **MVP-0a, 0b et 0c présents sur `dev`** le 9 novembre 2026 (`6b0ac7b`) via une chaîne d'intégration propre : 114 commits produit rejoués, outillage d'agents local exclu, arbres vérifiés identiques hors outillage — [intégration](../mvp/INTEGRATION-0abc.md) |
 | MVP-0d / Lot A — incrémentalité | **Implémenté et testé** : activation Cargo résolue (`cargo metadata`), `context_id` v2 (features, crate types, build script, kind), `--cfg feature` transmis à rustc, chemins normalisés (déterminisme du `.rmeta`) ; **replis conservateurs maintenus** pour build scripts et dépendances optionnelles — [MVP-0d-incremental](../mvp/MVP-0d-incremental.md) |
 | MVP-0d / Lot B — overlays | **Prototype testé, partiel** : `BaseSnapshot` content-adressée, overlays privés, intégration tout ou rien, CAS de base, conflits de chemin refusés, 9 tests dont concurrence 8 threads ; stockage mesuré −92,0 % vs 8 copies complètes ; **publication Git non branchée**, campagne A/B/C/D non exécutée — [MVP-0d-overlays](../mvp/MVP-0d-overlays.md) |
 | MVP-0d / Lot C — groupement adaptatif | **Implémenté et mesuré** (trace synthétique) : fenêtre bornée 10–100 ms, croissance sur densité, rétrécissement sur rareté ; fixe 0/50/100 = 12/4/4 lots, attente 200/360/510 ms ; adaptative = 4 lots / 450 ms — [MVP-0d-batch-window](../mvp/MVP-0d-batch-window.md) |
 | MVP-0d / Lot D — projets représentatifs | **`NOT_RUN`** : aucun corpus externe exécuté pendant ce cycle — [rapport](../mvp/MVP-0d-REPORT.md) |
-| Langage Core 1.0 (`ravum-lang`) | **Intégré à `main` depuis le 2026-11-12** : lexer/parser, résolution, typage, ownership, effets, codegen Rust, CLI, LSP, 503 cas de conformance. Mesures du 2026-11-15 (E1) : 502 PASS / 0 FAIL / 1 SKIP, `build_verified: true` (périmètre 222/222), workspace 1740 passés / 0 échec / 8 ignorés. Sous-ensemble **DRAFT** : ADR non ratifiés, audit externe et Go/No-Go humains absents, aucun `PROVED`, aucune release. Détail : [LANGUAGE-CORE-STATUS](../reports/LANGUAGE-CORE-STATUS.md), [GOAL-BASELINE](../reports/GOAL-BASELINE.md) |
+| Langage Core 1.0 (`ravum-lang`) | **Intégré à `main` depuis le 2026-11-12** : lexer/parser, résolution, typage, ownership, effets, codegen Rust, IR, JIT, CLI, LSP. Mesures à `c08800e` : conformance 901 PASS / 0 FAIL / 2 SKIP, `build_verified: true` (périmètre 346/346), workspace 2785 passés / 0 échec / 24 ignorés. Sous-ensemble **DRAFT** : audit externe et Go/No-Go absents, aucun `PROVED`, aucune release. Gates : [matrice](../roadmap/CORE-1.0-GATE-MATRIX.md) §2 |
 | Outil Rust MVP-0a (M1) | **Implémenté, expérimental** : boucle analyse → build → vérification → hot patch, voir [docs/mvp/architecture.md](../mvp/architecture.md) |
 | Hot swap natif (une entrée `f64 -> f64`) | **Démontré** par tests et démonstration ; migration d'état **non** implémentée |
 | MVP-0b / L0 — audit et baseline | **Fait** : 139/139 tests reproduits, démonstrations M1–M4 reproduites, risques R1–R10 publiés — [MVP-0b-audit.md](../mvp/MVP-0b-audit.md) |
@@ -59,7 +58,7 @@
 | Verticale full-stack (M4) | Application témoin : UI statique, API HTTP, SQLite, contrat v1, migrations additives, E2E API + **E2E navigateur** ; pas de TLS |
 | Prouveur externe (Kani…) | **Non installé** : l'adaptateur renvoie `Unsupported`, jamais un succès |
 | Protection de branches | **Appliquée** sur `main` et `dev` : PR requises (0 approbation), force push et suppression interdits, check `mvp` requis sur `main` (#77) |
-| Licence | **`MIT OR Apache-2.0`** sur les 23 membres du workspace (D1 résolue ; PR de licence fusionnée) — [décision](../adr/README.md) |
+| Licence | **`MIT OR Apache-2.0`** sur les membres du workspace (D1 résolue ; PR de licence fusionnée) — [décision](../adr/README.md) |
 | Gate M5 pour un nouveau langage | Proposed, **pas accepté** |
 | Code de release | Aucun |
 
