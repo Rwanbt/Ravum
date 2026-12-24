@@ -362,7 +362,7 @@ impl Runner {
     /// watched source tree) and run it.
     fn activate(&mut self, root: &Path, artifact: &Path) {
         self.reap();
-        let copy = match self.copy_artifact(artifact) {
+        let copy = match self.copy_artifact(root, artifact) {
             Ok(copy) => copy,
             Err(message) => {
                 say(&format!("[ravum] cannot stage the new build: {message}"));
@@ -405,10 +405,9 @@ impl Runner {
         say("[ravum] warning: no version is running; the next successful build will start one");
     }
 
-    fn copy_artifact(&mut self, artifact: &Path) -> Result<PathBuf, String> {
-        fs::create_dir_all(&self.dir).map_err(|error| {
-            format!("cannot create `{}`: {error}", util::pretty_path(&self.dir))
-        })?;
+    fn copy_artifact(&mut self, root: &Path, artifact: &Path) -> Result<PathBuf, String> {
+        let relative = Path::new("watch").join(std::process::id().to_string());
+        util::ensure_in_cache(root, &relative)?;
         self.counter = self.counter.saturating_add(1);
         let stem = artifact
             .file_stem()
@@ -419,6 +418,8 @@ impl Runner {
             .map(|extension| format!(".{}", extension.to_string_lossy()))
             .unwrap_or_default();
         let copy = self.dir.join(format!("{stem}-{}{extension}", self.counter));
+        // `copy` writes through an existing link: remove whatever is there.
+        let _ = fs::remove_file(&copy);
         fs::copy(artifact, &copy).map_err(|error| {
             format!(
                 "cannot copy `{}` to `{}`: {error}",

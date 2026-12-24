@@ -118,6 +118,31 @@ fn an_incompatible_entry_is_refused_and_the_running_version_continues() {
 }
 
 #[test]
+fn a_rejected_version_never_runs_again() {
+    // A traps on large inputs only; B traps on every input.
+    let a = "fn process(x: f64) -> f64 effects() {\n    let mut d: i64 = 1;\n    if x > 0.5 {\n        d = 0;\n    }\n    let k: i64 = 10 / d;\n    return x * 0.5;\n}\n";
+    let b = "fn process(x: f64) -> f64 effects() {\n    let d: i64 = 0;\n    let k: i64 = 10 / d;\n    return x * 0.25;\n}\n";
+    let (mut engine, mut rt) = HotEngine::start(&compile_source(a).unwrap(), "process").unwrap();
+    let first = rt.generation();
+    let rejected = engine.update(&compile_source(b).unwrap()).unwrap();
+    assert!(rt.poll());
+    assert_eq!(rt.process_f64(0.3), 0.15);
+    let mb = engine.mailbox().clone();
+    assert_eq!(mb.rolled_back_generation.load(SeqCst), rejected.generation);
+    assert_eq!(mb.previous_generation.load(SeqCst), 0);
+    // A traps in turn: nothing to return to, so A stays and outputs silence.
+    assert_eq!(rt.process_f64(0.9), 0.0);
+    assert_eq!(rt.generation(), first);
+    assert_eq!(rt.process_f64(0.3), 0.15);
+    // The next edit is adopted and can roll back to A again.
+    engine.update(&compile_source(b).unwrap()).unwrap();
+    engine.collect();
+    assert!(rt.poll());
+    assert_eq!(rt.process_f64(0.3), 0.15);
+    assert_eq!(rt.generation(), first);
+}
+
+#[test]
 fn a_trapping_edit_rolls_back_to_the_previous_version() {
     let v1 = compile_source(&program("0.5", 2, "")).unwrap();
     let (mut engine, mut rt) = HotEngine::start(&v1, "process").unwrap();

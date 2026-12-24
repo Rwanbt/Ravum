@@ -126,26 +126,55 @@ pub(super) fn read_text_limited(
     }
 }
 
-pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Atomic write: a new temporary sibling, then a rename over the target. The
+/// sibling is created exclusively, so nothing already on disk (a symbolic link
+/// in particular) is ever opened or followed.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
+    let (tmp, mut file) = create_temp_sibling(parent, path)?;
+    let written = file.write_all(bytes).and_then(|()| {
+        let _ = file.sync_all();
+        drop(file);
+        fs::rename(&tmp, path)
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+fn create_temp_sibling(parent: &Path, path: &Path) -> std::io::Result<(PathBuf, fs::File)> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(test)]
+    if let Some(fixed) = TEST_TEMP_PATH.with_borrow(Clone::clone) {
+        return options.open(&fixed).map(|file| (fixed, file));
+    }
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "tmp".to_string());
-    let tmp = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
-    {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        let _ = file.sync_all();
-    }
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
+    let mut attempts = 0;
+    loop {
+        // `RandomState` is keyed from the system's random source.
+        let suffix = RandomState::new().hash_one(std::process::id());
+        let tmp = parent.join(format!(".{file_name}.tmp-{suffix:016x}"));
+        match options.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+            }
+            Err(e) => return Err(e),
         }
     }
+}
+
+// Test override of the temporary name, to inject a creation failure.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_TEMP_PATH: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 pub(super) fn symlink_metadata_optional(path: &Path) -> std::io::Result<Option<fs::Metadata>> {

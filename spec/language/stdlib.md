@@ -808,7 +808,7 @@ pub fn response_body(response: &HttpResponse) -> String effects(alloc)
 | STD-19.3 | Limites fixes : une ligne ≤ 8 KiB, au plus 100 en-têtes, un corps ≤ 16 MiB ; au-delà, `Err`. Les octets de la ligne, des en-têtes et du corps doivent être de l'UTF-8 strict, sinon `Err`. | MUST |
 | STD-19.4 | `header(request, nom)` compare les noms sans tenir compte de la casse ASCII et rend la valeur sans blancs en tête ni en queue, ou `None`. | MUST |
 | STD-19.5 | `respond` et `respond_async` écrivent une seule réponse complète : ligne de statut, `Content-Type`, `Content-Length`, `Connection: close`, puis le corps. Un statut hors de `100..=999` ou un `content_type` contenant `\r` ou `\n` rend `Err` (pas d'injection d'en-tête). | MUST |
-| STD-19.6 | `get` et `post` n'acceptent que `http://hôte[:port]/chemin` (port 80 par défaut), envoient `Connection: close` et lisent le corps par `Content-Length`, ou jusqu'à la fermeture. `https://` rend `Err` : il n'y a pas de TLS en 1.0. | MUST |
+| STD-19.6 | `get` et `post` n'acceptent que `http://hôte[:port]/chemin` (port 80 par défaut), envoient `Connection: close` et lisent le corps par `Content-Length`, ou jusqu'à la fermeture. `https://` rend `Err` : il n'y a pas de TLS en 1.0. Une URL contenant un caractère de contrôle rend `Err` avant toute connexion. | MUST |
 | STD-19.7 | Toute erreur de connexion, de lecture ou de format est `Err`, jamais une panique. | MUST |
 | STD-19.8 | Une connexion par requête : ni keep-alive, ni pipelining, ni HTTP/2, ni TLS, ni compression. Un serveur Ravum 1.0 est destiné à la boucle locale et au réseau local. | MUST |
 

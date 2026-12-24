@@ -42,6 +42,18 @@ fn daemon_binary() -> PathBuf {
 struct Server {
     child: Child,
     address: String,
+    token: String,
+}
+
+fn authenticate(address: &str, token: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(address).expect("connect daemon");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .expect("read timeout");
+    send_command(&mut stream, &json!({"cmd": "auth", "token": token}));
+    let response = read_response(&mut stream);
+    assert_eq!(response["ok"], true, "authentication: {response}");
+    stream
 }
 
 impl Server {
@@ -66,15 +78,16 @@ impl Server {
             .as_str()
             .expect("listening address")
             .to_owned();
-        Server { child, address }
+        let token = value["token"].as_str().unwrap_or_default().to_owned();
+        Server {
+            child,
+            address,
+            token,
+        }
     }
 
     fn connect(&self) -> TcpStream {
-        let stream = TcpStream::connect(&self.address).expect("connect daemon");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .expect("read timeout");
-        stream
+        authenticate(&self.address, &self.token)
     }
 
     fn stop(mut self) -> i32 {
@@ -134,15 +147,14 @@ fn two_simultaneous_clients_get_correct_answers_and_clean_shutdown() {
     let work = temp_dir("two-clients");
     let server = Server::start(&work, &[]);
     let address = server.address.clone();
+    let token = server.token.clone();
     // Two real TCP connections analysed concurrently.
     let mut handles = Vec::new();
     for client in 0..2u32 {
         let address = address.clone();
+        let token = token.clone();
         handles.push(std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(&address).expect("connect");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(60)))
-                .expect("timeout");
+            let mut stream = authenticate(&address, &token);
             let mut responses = Vec::new();
             for index in 0..2u32 {
                 let seed = client * 10 + index + 1;
@@ -217,5 +229,67 @@ fn occupied_port_is_a_clear_error() {
         "clear bind error expected, got: {stderr}"
     );
     drop(occupied);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Sends `first` as the opening line and returns everything the server answers
+/// until it closes the connection.
+fn refused_exchange(address: &str, first: &[u8]) -> String {
+    let mut stream = TcpStream::connect(address).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("timeout");
+    stream.write_all(first).expect("write");
+    let mut reply = String::new();
+    let _ = std::io::Read::read_to_string(&mut stream, &mut reply);
+    reply
+}
+
+#[test]
+fn a_connection_without_the_token_executes_nothing() {
+    let work = temp_dir("auth");
+    let server = Server::start(&work, &[]);
+    for first in [
+        "{\"id\":1,\"cmd\":\"shutdown\"}\n",
+        "{\"cmd\":\"auth\",\"token\":\"0000\"}\n{\"id\":2,\"cmd\":\"shutdown\"}\n",
+        "{\"id\":3,\"cmd\":\"stats\"}\n",
+        "POST / HTTP/1.1\r\n",
+    ] {
+        let reply = refused_exchange(&server.address, first.as_bytes());
+        assert!(!reply.contains("\"shutdown\":true"), "{first:?} -> {reply}");
+        assert!(!reply.contains("\"stats\""), "{first:?} -> {reply}");
+    }
+    let answer = server.round_trip(&json!({"id": "alive", "cmd": "ping"}));
+    assert_eq!(answer["pong"], true, "{answer}");
+    assert_eq!(
+        server.token.len(),
+        64,
+        "per-run token in the listening line"
+    );
+    assert_eq!(server.stop(), 0);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn a_non_loopback_address_is_refused() {
+    let work = temp_dir("bind");
+    for address in ["0.0.0.0:0", "[::]:0"] {
+        let mut child = Command::new(daemon_binary())
+            .arg("--work-dir")
+            .arg(&work)
+            .args(["--listen", address])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("first line");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(line.contains("\"invalid_address\""), "{address}: {line}");
+    }
     let _ = std::fs::remove_dir_all(&work);
 }

@@ -220,7 +220,8 @@ pub struct Mailbox {
     snapshot_schema: AtomicU64,
     pending: AtomicPtr<Version>,
     retired: AtomicPtr<Version>,
-    /// Generation the runner executes, and the one it keeps for rollback.
+    /// Generation the runner executes, and the one it can roll back to (0 =
+    /// none).
     pub active_generation: AtomicU64,
     pub previous_generation: AtomicU64,
     /// Oldest generation the runner may still execute. One word, stored
@@ -339,6 +340,9 @@ pub struct RtRunner {
     mailbox: Arc<Mailbox>,
     current: Box<Version>,
     previous: Option<Box<Version>>,
+    /// `previous` trapped and was rolled back from: it is only held until the
+    /// next adoption retires it, and never runs again.
+    previous_rejected: bool,
     ctx: Ctx,
     kind: EntryKind,
     fuel: u64,
@@ -427,6 +431,7 @@ impl HotEngine {
             mailbox: engine.mailbox.clone(),
             current: version,
             previous: None,
+            previous_rejected: false,
             ctx: Ctx {
                 code: 0,
                 depth: 0,
@@ -1117,6 +1122,7 @@ impl RtRunner {
             old.bufs = left;
         }
         ev.adopted = true;
+        self.previous_rejected = false;
         if let Some(prev) = self.previous.replace(old) {
             self.mailbox.retired.store(Box::into_raw(prev), SeqCst);
         }
@@ -1145,10 +1151,11 @@ impl RtRunner {
         self.current.generation
     }
 
-    /// Roll back to the previous version after a trap (HR-1.5).
+    /// Roll back to the previous version after a trap (HR-1.5). Without one
+    /// that has not been rejected, the running version stays.
     fn roll_back(&mut self, code: u32) -> bool {
         self.mailbox.last_trap.store(code as u64, SeqCst);
-        match self.previous.take() {
+        match self.previous.take_if(|_| !self.previous_rejected) {
             Some(mut prev) => {
                 // Back to the previous version's own state if it ran on
                 // another schema (it was left with it at adoption).
@@ -1161,12 +1168,11 @@ impl RtRunner {
                     .rolled_back_generation
                     .store(bad.generation, SeqCst);
                 self.previous = Some(bad);
+                self.previous_rejected = true;
                 self.mailbox
                     .active_generation
                     .store(self.current.generation, SeqCst);
-                self.mailbox
-                    .previous_generation
-                    .store(self.previous.as_ref().unwrap().generation, SeqCst);
+                self.mailbox.previous_generation.store(0, SeqCst);
                 true
             }
             None => false,

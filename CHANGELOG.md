@@ -7,6 +7,23 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Security
+- `ravum-daemon --listen` accepts loopback addresses only, and every connection
+  starts with `{"cmd":"auth","token":…}`, using the token of the `listening`
+  line. **Breaking** for TCP clients.
+- The daemon accepts only allow-listed build flags (lint levels, `--cfg`,
+  `--check-cfg`, `--cap-lints`, a few `-C` keys, a `--target` triple).
+  **Breaking** for callers passing other flags.
+- `ravum-lang` ignores a project's `rust-toolchain(.toml)` and `rustup`
+  per-directory overrides: choose a compiler with `rustup default`,
+  `RUSTUP_TOOLCHAIN` or `RAVUM_RUSTC`.
+- Temporary files are created exclusively under random names, and linked
+  directories under `.ravum/` are refused.
+- The VS Code extension no longer starts a `ravum-lang` found in the opened
+  folder; its server settings are machine-scoped.
+- `http::get` / `http::post` return `Err` for a URL with control characters.
+- Control characters of a file name no longer reach the generated Rust.
+
 ### Known issues
 - `run --profile det --record` never terminates when one thread blocks in a
   network call that another thread must satisfy (for example the
@@ -33,6 +50,20 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   value is used, and an index expression can no longer modify the base it
   indexes (OWN-3.18, OWN-3.19). `check` accepted these; the generated Rust did
   not compile. `v[v.len() - 1] = e` on a `Vec` is now refused by `check`.
+- IR interpreter and JIT: an operation whose result would pass the heap limit
+  (`replace`, `join`, `split`, `chars`, clones, case conversions) faults
+  `heap limit` before building it instead of aborting the process.
+- Hot swap: a version rolled back after a trap can no longer become current
+  again. Without another version to return to, the running one stays.
+- `watch --backend jit --entry process_sample` drives the DSP block instead of
+  panicking; an entry with other parameters is refused.
+- `build --emit dsp-block` on a library package produces a `cdylib`, not an
+  `rlib` under the same name.
+- A non-UTF-8 program argument panics with `non-UTF-8 argument` (STD-4.2).
+  `ravum-lang` no longer panics on a non-UTF-8 argument or when its output
+  cannot be written.
+- `run --profile det --record` writes a journal for a program with no input.
+- `help` with an unknown command name is a usage error (exit 2).
 - The IR interpreter and the JIT free heap values during a run (DEC-1224-2): a
   loop allocating one `String` or `Vec` per iteration now stays at a few MiB
   instead of growing until `fault: heap limit`

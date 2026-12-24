@@ -250,6 +250,20 @@ impl Heap {
         Ok(())
     }
 
+    /// The fault `alloc` would report for `n` more bytes, without charging
+    /// them: called before building a large result.
+    fn fits(&self, n: usize) -> Result<(), HeapStop> {
+        if self.bytes.saturating_add(n) > HEAP_LIMIT {
+            return Err(HeapStop::Fault("heap limit"));
+        }
+        Ok(())
+    }
+
+    /// [`Heap::fits`] for one object of `payload` bytes.
+    fn fits_object(&self, payload: usize) -> Result<(), HeapStop> {
+        self.fits(payload.saturating_add(std::mem::size_of::<Slot>()))
+    }
+
     pub fn alloc(&mut self, o: Object) -> Result<u64, HeapStop> {
         let n = match &o {
             Object::Str(s) => s.len(),
@@ -433,12 +447,13 @@ impl Heap {
         Ok(match op {
             StrNew => self.alloc(Object::Str(String::new()))?,
             StrClone => {
+                self.fits_object(self.str(a)?.len())?;
                 let s = self.str(a)?.to_string();
                 self.alloc(Object::Str(s))?
             }
             StrPush => {
+                self.charge(self.str(b)?.len())?;
                 let add = self.str(b)?.to_string();
-                self.charge(add.len())?;
                 self.str_mut(a)?.push_str(&add);
                 0
             }
@@ -459,6 +474,7 @@ impl Heap {
                 })?
             }
             VecClone => {
+                self.fits_object(self.vec(a)?.len() * 8)?;
                 let v = self.vec(a)?.clone();
                 self.alloc(Object::Vec(v))?
             }
@@ -579,19 +595,26 @@ impl Heap {
                 if sep.is_empty() {
                     return Err(HeapStop::Fault("empty separator"));
                 }
-                let parts: Vec<String> = h.split(sep).map(str::to_string).collect();
-                let mut words = Vec::with_capacity(parts.len());
-                for t in parts {
-                    words.push(self.text(&t)?);
+                // Every part and the vector naming them, before the first.
+                let (count, total) = h
+                    .split(sep)
+                    .fold((0usize, 0usize), |(n, len), t| (n + 1, len + t.len()));
+                let per_part = std::mem::size_of::<Slot>() + 8;
+                self.fits_object(total.saturating_add(count.saturating_mul(per_part)))?;
+                let (h, sep) = (h.to_string(), sep.to_string());
+                let mut words = Vec::with_capacity(count);
+                for t in h.split(&sep) {
+                    words.push(self.text(t)?);
                 }
                 self.alloc(Object::Vec(words))?
             }
             StrTail => {
-                let h = self.str(a)?;
-                let t = h
+                let t = self
+                    .str(a)?
                     .get(b as usize..)
-                    .ok_or(HeapStop::Fault("string index not on a char boundary"))?
-                    .to_string();
+                    .ok_or(HeapStop::Fault("string index not on a char boundary"))?;
+                self.fits_object(t.len())?;
+                let t = t.to_string();
                 self.text(&t)?
             }
             StrTruncate => {
@@ -603,6 +626,7 @@ impl Heap {
                 0
             }
             StrChars => {
+                self.fits_object(self.str(a)?.chars().count().saturating_mul(8))?;
                 let v: Vec<u64> = self.str(a)?.chars().map(|c| c as u64).collect();
                 self.alloc(Object::Vec(v))?
             }
@@ -621,6 +645,7 @@ impl Heap {
                 self.text(c.encode_utf8(&mut [0; 4]))?
             }
             StrTrim => {
+                self.fits_object(self.str(a)?.trim().len())?;
                 let trimmed = self.str(a)?.trim().to_string();
                 self.text(&trimmed)?
             }
@@ -630,23 +655,33 @@ impl Heap {
                 0
             }
             StrToLower => {
+                let chars = self.str(a)?.chars().flat_map(char::to_lowercase);
+                self.fits_object(chars.map(char::len_utf8).sum())?;
                 let lowered = self.str(a)?.to_lowercase();
                 self.text(&lowered)?
             }
             StrToUpper => {
+                let chars = self.str(a)?.chars().flat_map(char::to_uppercase);
+                self.fits_object(chars.map(char::len_utf8).sum())?;
                 let upper = self.str(a)?.to_uppercase();
                 self.text(&upper)?
             }
             StrJoin => {
-                let sep = self.str(b)?.to_string();
-                let mut out = String::new();
-                for (i, w) in self.vec(a)?.iter().enumerate() {
+                let sep = self.str(b)?;
+                let parts = self.vec(a)?;
+                let mut len = sep.len().saturating_mul(parts.len().saturating_sub(1));
+                for w in parts {
+                    len = len.saturating_add(self.str(*w)?.len());
+                }
+                self.fits_object(len)?;
+                let mut out = String::with_capacity(len);
+                for (i, w) in parts.iter().enumerate() {
                     if i > 0 {
-                        out.push_str(&sep);
+                        out.push_str(sep);
                     }
                     out.push_str(self.str(*w)?);
                 }
-                self.text(&out)?
+                self.alloc(Object::Str(out))?
             }
             Replace => {
                 // `b` was moved into the assignment: take its contents
@@ -675,8 +710,12 @@ impl Heap {
     /// STD-9.8: replace all non-overlapping occurrences. Rust's `str::replace`
     /// also defines empty-pattern insertion between Unicode scalar values.
     pub fn str_replace(&mut self, h: u64, from: u64, to: u64) -> Result<u64, HeapStop> {
-        let out = self.str(h)?.replace(self.str(from)?, self.str(to)?);
-        self.text(&out)
+        let (text, from, to) = (self.str(h)?, self.str(from)?, self.str(to)?);
+        let count = text.matches(from).count();
+        let len = (text.len() - count * from.len()).saturating_add(count.saturating_mul(to.len()));
+        self.fits_object(len)?;
+        let out = text.replace(from, to);
+        self.alloc(Object::Str(out))
     }
 
     /// `VecSet`: three operands.
@@ -842,6 +881,7 @@ impl Heap {
 
     /// A new string holding `text`.
     pub fn text(&mut self, text: &str) -> Result<u64, HeapStop> {
+        self.fits_object(text.len())?;
         self.alloc(Object::Str(text.to_string()))
     }
 }

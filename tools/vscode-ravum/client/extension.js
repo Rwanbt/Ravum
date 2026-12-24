@@ -5,66 +5,23 @@
 // extension shows in VS Code is exactly what the compiler's analysis produced.
 "use strict";
 
-const fs = require("fs");
-const path = require("path");
 const vscode = require("vscode");
+const { resolveServerPath } = require("./resolve");
 
 /** @type {import("vscode-languageclient/node").LanguageClient | undefined} */
 let client;
-
-function firstExisting(candidates) {
-  for (const candidate of candidates) {
-    try {
-      if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        return candidate;
-      }
-    } catch {
-      // Unreadable path: not a candidate.
-    }
-  }
-  return undefined;
-}
 
 function workspaceFolderPath() {
   const folders = vscode.workspace.workspaceFolders;
   return folders && folders.length > 0 ? folders[0].uri.fsPath : undefined;
 }
 
-/** Resolution order: setting, env var, workspace build output, PATH. */
-function resolveServerPath() {
-  const configured = vscode.workspace.getConfiguration("ravum.server").get("path", "");
-  if (configured) {
-    return configured;
-  }
-  if (process.env.RAVUM_LSP_BIN) {
-    return process.env.RAVUM_LSP_BIN;
-  }
-  const root = workspaceFolderPath();
-  if (root) {
-    // Walk upwards so a nested package still finds the workspace target dir.
-    let current = root;
-    for (let depth = 0; depth < 8; depth += 1) {
-      const found = firstExisting([
-        path.join(current, "target", "debug", "ravum-lang.exe"),
-        path.join(current, "target", "debug", "ravum-lang"),
-        path.join(current, "target", "release", "ravum-lang.exe"),
-        path.join(current, "target", "release", "ravum-lang"),
-      ]);
-      if (found) {
-        return found;
-      }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        break;
-      }
-      current = parent;
-    }
-  }
-  return "ravum-lang";
-}
-
 function serverOptions() {
-  const binary = resolveServerPath();
+  const configured = vscode.workspace.getConfiguration("ravum.server").get("path", "");
+  const binary = resolveServerPath(configured);
+  if (!binary) {
+    return undefined;
+  }
   const args = vscode.workspace.getConfiguration("ravum.server").get("args", ["lsp"]);
   return {
     command: binary,
@@ -88,6 +45,12 @@ function clientOptions() {
 async function activate(context) {
   const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
   const server = serverOptions();
+  if (!server) {
+    void vscode.window.showErrorMessage(
+      "Ravum: serveur de langage introuvable. Installez `ravum-lang` dans le PATH ou indiquez son chemin absolu dans `ravum.server.path` (réglage utilisateur)."
+    );
+    return undefined;
+  }
   server.options = { ...(server.options || {}) };
   void TransportKind;
 

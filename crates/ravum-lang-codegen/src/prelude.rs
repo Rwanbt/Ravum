@@ -105,6 +105,11 @@ fn rv_deep_thread<T: Send + 'static>(
 
 /// Run `entry` on a deep stack, else on the calling thread.
 pub fn rv_run_main(entry: fn() -> std::process::ExitCode) -> std::process::ExitCode {
+    // `--record` must leave a journal even if the program reads nothing. A
+    // replay keeps reading it at the first event, where its errors belong.
+    if std::env::var_os("RAVUM_DET_RECORD").is_some() {
+        rv_rec::mode_kind();
+    }
     match rv_deep_thread("main", entry) {
         Some(thread) => match thread.join() {
             Ok(code) => code,
@@ -253,7 +258,12 @@ fn rv_read_line_real() -> Result<String, Error> {
 }
 
 pub fn rv_args() -> Vec<String> {
-    std::env::args().collect()
+    std::env::args_os()
+        .map(|a| match a.into_string() {
+            Ok(text) => text,
+            Err(_) => panic!("non-UTF-8 argument"),
+        })
+        .collect()
 }
 
 pub fn rv_env_var(name: &str) -> Result<String, Error> {

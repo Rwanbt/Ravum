@@ -121,7 +121,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           # The integration branch must be resolvable for push-triggered runs.
           git fetch origin dev main 2>$null | Out-Null
-          $fallbackJson = '{"schema":"ravum-impact/1","full":true,"uncertain":true,"packages":[],"packages_scope":"workspace","direct_packages":[],"naive_packages":[],"browser_e2e_required":true,"browser_e2e_reason":"fallback: décision impossible — E2E navigateur exigés par prudence (fail-closed)","browser_e2e_reasons":["fallback: décision impossible — E2E navigateur exigés par prudence (fail-closed)"],"commands":[{"id":"cargo-test-workspace","kind":"cargo","argv":["cargo","test","--workspace","--","--test-threads=1"],"reason":"fallback: aucune décision produite par impact.mjs","package":null}],"reasons":["full:fallback — aucune décision produite par impact.mjs","uncertain:mapping — la CI doit échouer explicitement"],"unknown_paths":[],"notes":[],"limits":[],"docs_required":false,"changed":[],"components":{},"provenance":{}}'
+          $fallbackJson = '{"schema":"ravum-impact/1","full":true,"sharded_full":true,"uncertain":true,"packages":[],"packages_scope":"workspace","direct_packages":[],"naive_packages":[],"browser_e2e_required":true,"browser_e2e_reason":"fallback: décision impossible — E2E navigateur exigés par prudence (fail-closed)","browser_e2e_reasons":["fallback: décision impossible — E2E navigateur exigés par prudence (fail-closed)"],"commands":[{"id":"cargo-test-workspace","kind":"cargo","argv":["cargo","test","--workspace","--","--test-threads=1"],"reason":"fallback: aucune décision produite par impact.mjs","package":null}],"reasons":["full:fallback — aucune décision produite par impact.mjs","uncertain:mapping — la CI doit échouer explicitement"],"unknown_paths":[],"notes":[],"limits":[],"docs_required":false,"changed":[],"components":{},"provenance":{}}'
 
           Write-Host "Base du diff: $env:BASE_REF"
           $raw = (& node tools/impact/impact.mjs --base "$env:BASE_REF" --json 2> impact.stderr.txt) -join "`n"
@@ -148,8 +148,10 @@ jobs:
           # Fail-closed : `incertain` manquant => considéré INCERTAIN.
           $uncertainFlag = 'true'
           if ($decision.uncertain -eq $false) { $uncertainFlag = 'false' }
+          # full = passer par les jobs shardés : FULL, ou sélection trop longue pour
+          # un seul job. Champ absent => shardé (fail-closed).
           $fullFlag = 'true'
-          if ($decision.full -eq $false) { $fullFlag = 'false' }
+          if ($decision.full -eq $false -and $decision.sharded_full -eq $false) { $fullFlag = 'false' }
           $docsFlag = 'false'
           if ($decision.docs_required -eq $true) { $docsFlag = 'true' }
           # Fail-closed : exigence navigateur absente/indéterminée => REQUISE
@@ -318,6 +320,9 @@ jobs:
           $lines += "- Fichiers modifiés: $($d.changed.Count)"
           $packagesLabel = if ($d.full -eq $true) { '(workspace entier)' } else { (($d.packages) -join ', ') }
           $lines += "- Paquets requis: $packagesLabel"
+          if ($d.full -eq $false -and $d.sharded_full -eq $true) {
+            $lines += '- Exécution: suite complète shardée (sur-ensemble de la sélection, trop longue pour un seul job)'
+          }
           $lines += ''
           $lines += '### Commandes exigées'
           foreach ($command in $d.commands) { $lines += ('- `' + ($command.argv -join ' ') + '`') }

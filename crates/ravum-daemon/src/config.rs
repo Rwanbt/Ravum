@@ -146,10 +146,8 @@ impl Default for BuildContext {
 }
 
 impl BuildContext {
-    /// Rejects a context the daemon cannot honour safely. In particular the
-    /// daemon owns `--out-dir`, `--emit`, the error format, the crate identity
-    /// and the incremental directory: a caller flag that would override one of
-    /// those is not a build context, it is an attempt to escape the contract.
+    /// Rejects a context the daemon cannot honour safely: build flags are
+    /// limited to the allow-list of `flags.rs`.
     pub fn validate(&self) -> Result<()> {
         if !is_valid_edition(&self.edition) {
             return Err(DaemonError::invalid(format!(
@@ -186,13 +184,8 @@ impl BuildContext {
                     "build flags must not contain control characters".to_owned(),
                 ));
             }
-            if is_reserved_flag(flag) {
-                return Err(DaemonError::invalid(format!(
-                    "build flag {flag:?} is reserved by the daemon contract"
-                )));
-            }
         }
-        Ok(())
+        crate::flags::validate(&self.flags)
     }
 
     /// Identity of `(context, toolchain)`, used in the snapshot and cache keys.
@@ -222,27 +215,6 @@ fn is_valid_crate_name(name: &str) -> bool {
         _ => return false,
     }
     name.len() <= 128 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.is_empty()
-}
-
-/// Flags the daemon must keep sole control of to preserve provenance and
-/// isolation. Rejecting them is fail-closed: better a clear error than a result
-/// attributed to the wrong context.
-fn is_reserved_flag(flag: &str) -> bool {
-    let lower = flag.to_ascii_lowercase();
-    lower.starts_with("--out-dir")
-        || lower == "-o"
-        || lower.starts_with("-o=")
-        || lower.starts_with("--emit")
-        || lower.starts_with("--error-format")
-        || lower.starts_with("--json")
-        || lower.starts_with("--crate-name")
-        || lower.starts_with("--crate-type")
-        || lower.starts_with("--edition")
-        || lower.starts_with("incremental=")
-        || lower.starts_with("-cincremental")
-        || lower == "@"
-        || flag.starts_with('@')
-        || lower.contains("incremental=")
 }
 
 /// Interactive priority. Interactive requests are admitted before background
@@ -412,6 +384,58 @@ mod tests {
         );
     }
 }
+#[cfg(test)]
+mod flag_allow_list_tests {
+    use super::BuildContext;
+
+    fn validate(flags: &[&str]) -> bool {
+        BuildContext {
+            flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok()
+    }
+
+    #[test]
+    fn only_allow_listed_flags_are_accepted() {
+        for flags in [
+            &["-o/elsewhere/file"][..],
+            &["--extern", "name=/elsewhere/lib.so"],
+            &["--extern=name=/elsewhere/lib.so"],
+            &["-L", "/elsewhere"],
+            &["-Clinker=/elsewhere/tool"],
+            &["-C", "link-arg=-x"],
+            &["-Zunstable-options"],
+            &["--sysroot", "/elsewhere"],
+            &["--target", "/elsewhere/spec.json"],
+            &["--target=spec.json"],
+            &["--print=sysroot"],
+            &["--cfg", "@args"],
+            &["-D", "@args"],
+            &["-D"],
+            &["src/other.rs"],
+        ] {
+            assert!(!validate(flags), "{flags:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn lint_cfg_and_codegen_flags_are_accepted() {
+        for flags in [
+            &["-D", "warnings"][..],
+            &["-Dwarnings", "-Aunused_variables", "-W", "clippy::all"],
+            &["--deny=warnings", "--cap-lints", "warn"],
+            &["--cfg", "feature=\"std\""],
+            &["--cfg=test", "--check-cfg", "cfg(loom)"],
+            &["-C", "debug-assertions=off", "-Copt-level=2"],
+            &["--target", "wasm32-wasip1"],
+        ] {
+            assert!(validate(flags), "{flags:?} must be accepted");
+        }
+    }
+}
+
 #[cfg(test)]
 mod extern_validation_tests {
     use super::{validate_extern_name, validate_interface_id};

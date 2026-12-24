@@ -971,10 +971,7 @@ impl Daemon {
             return;
         }
         if let Ok(bytes) = serde_json::to_vec(externs) {
-            let temporary = artifacts.join(format!(".tmp-{interface_id}.externs.json"));
-            if std::fs::write(&temporary, bytes).is_ok() {
-                let _ = std::fs::rename(&temporary, &sidecar);
-            }
+            let _ = crate::fsutil::atomic_write(&sidecar, &bytes);
         }
     }
 
@@ -1032,23 +1029,12 @@ impl Daemon {
             self.record_artifact_externs(&sha256, direct_externs);
             return Some(sha256);
         }
-        let temporary = artifacts.join(format!(".tmp-{sha256}-{}", std::process::id()));
-        std::fs::write(&temporary, &bytes).ok()?;
-        match std::fs::rename(&temporary, &final_path) {
-            Ok(()) => {
-                self.record_artifact_externs(&sha256, direct_externs);
-                Some(sha256)
-            }
-            Err(_) => {
-                let _ = std::fs::remove_file(&temporary);
-                if final_path.is_file() {
-                    self.record_artifact_externs(&sha256, direct_externs);
-                    Some(sha256)
-                } else {
-                    None
-                }
-            }
+        // A concurrent writer of the same content address is not a failure.
+        if crate::fsutil::atomic_write(&final_path, &bytes).is_err() && !final_path.is_file() {
+            return None;
         }
+        self.record_artifact_externs(&sha256, direct_externs);
+        Some(sha256)
     }
     fn is_superseded(&self, request: &AnalysisRequest) -> bool {
         self.inner.revisions.is_superseded(request.revision)

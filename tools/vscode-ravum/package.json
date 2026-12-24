@@ -44,11 +44,13 @@
       "properties": {
         "ravum.server.path": {
           "type": "string",
+          "scope": "machine",
           "default": "",
-          "markdownDescription": "Absolute path to the `ravum-lang` binary. Empty means: use `RAVUM_LSP_BIN`, then the workspace `target/{debug,release}/ravum-lang[.exe]`, then `ravum-lang` on `PATH`."
+          "markdownDescription": "Absolute path to the `ravum-lang` binary (user or machine setting, never read from the opened folder). Empty means: use `RAVUM_LSP_BIN`, then `ravum-lang` on `PATH`. A binary built inside the opened folder is never started automatically."
         },
         "ravum.server.args": {
           "type": "array",
+          "scope": "machine",
           "items": {
             "type": "string"
           },
@@ -71,7 +73,8 @@
     }
   },
   "scripts": {
-    "test": "node ./test/runTest.js"
+    "test": "node ./test/runTest.js",
+    "test:unit": "node --test test/unit/resolve.test.js"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

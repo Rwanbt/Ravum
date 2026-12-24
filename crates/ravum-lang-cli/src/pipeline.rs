@@ -58,6 +58,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::toolchain::rustc_process;
 use crate::util;
 
 /// Result of loading + checking one package (both crate roots when present).
@@ -836,7 +837,7 @@ fn current_snapshot_digest(frontend: &Frontend) -> Result<String, String> {
 /// Compute the deterministic identity of a build (`options` + `frontend`).
 pub fn build_identity(frontend: &Frontend, options: &BuildOptions) -> BuildIdentity {
     let crate_name = util::rust_crate_name(frontend.pkg.package_name.as_deref());
-    let is_library = !options.test_mode && frontend.pkg.crate_kind == Some(CrateKind::Lib);
+    let is_library = builds_rlib(frontend, options);
     let crate_kind = if options.test_mode {
         "tests"
     } else if is_library {
@@ -947,13 +948,10 @@ impl BuildError {
     }
 }
 
-pub fn rustc_command() -> String {
-    std::env::var("RAVUM_RUSTC").unwrap_or_else(|_| "rustc".to_string())
-}
+pub use crate::toolchain::rustc_command;
 
 pub fn rustc_version() -> Option<String> {
-    let rustc = rustc_command();
-    let output = Command::new(&rustc).arg("--version").output().ok()?;
+    let output = rustc_process().arg("--version").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -972,6 +970,11 @@ pub fn node_version() -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// A DSP block is a `cdylib` whatever the package kind (DSP-1.1).
+fn builds_rlib(frontend: &Frontend, options: &BuildOptions) -> bool {
+    !options.test_mode && options.dsp.is_none() && frontend.pkg.crate_kind == Some(CrateKind::Lib)
 }
 
 /// File name of the published artifact (also used for the manifest).
@@ -1004,6 +1007,25 @@ fn artifact_file_name(
     }
 }
 
+/// A directory that did not exist before, so that `rustc` never writes its
+/// output over something already there.
+fn new_out_dir(cache: &Path, out: &Path) -> Result<PathBuf, BuildError> {
+    let parent = util::ensure_cache_subdir(cache, out).map_err(BuildError::Write)?;
+    loop {
+        let dir = parent.join(format!("{}-{}", std::process::id(), next_invocation_id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(BuildError::Write(format!(
+                    "cannot create `{}`: {error}",
+                    dir.display()
+                )))
+            }
+        }
+    }
+}
+
 pub fn compile_program(
     frontend: &Frontend,
     options: &BuildOptions,
@@ -1022,7 +1044,7 @@ pub fn compile_program_with_timings(
     let root = frontend.root();
     let cache = util::ensure_cache_dir(&root).map_err(BuildError::Cache)?;
     let crate_name = util::rust_crate_name(frontend.pkg.package_name.as_deref());
-    let is_library = !options.test_mode && frontend.pkg.crate_kind == Some(CrateKind::Lib);
+    let is_library = builds_rlib(frontend, options);
     if options.target.is_wasm() && is_library {
         return Err(BuildError::Unsupported(
             "`--target wasm32-wasip1` is only supported for binary crates; \
@@ -1039,17 +1061,11 @@ pub fn compile_program_with_timings(
     // directory, because rustc writes `-o` non-atomically. Every added path
     // component is kept short on purpose: Windows' MSVC linker chokes when the
     // full path approaches `MAX_PATH`.
-    let identity_dir = cache.join("build").join(identity.directory());
-    let gen_dir = identity_dir.join("gen");
-    let out_dir =
-        identity_dir
-            .join("out")
-            .join(format!("{}-{}", std::process::id(), next_invocation_id()));
-    for dir in [&gen_dir, &out_dir] {
-        std::fs::create_dir_all(dir).map_err(|error| {
-            BuildError::Write(format!("cannot create `{}`: {error}", dir.display()))
-        })?;
-    }
+    let identity_relative = Path::new("build").join(identity.directory());
+    let identity_dir = cache.join(&identity_relative);
+    let gen_dir = util::ensure_cache_subdir(&cache, &identity_relative.join("gen"))
+        .map_err(BuildError::Write)?;
+    let out_dir = new_out_dir(&cache, &identity_relative.join("out"))?;
 
     let gen_options = GenOptions {
         source_comments: true,
@@ -1075,16 +1091,21 @@ pub fn compile_program_with_timings(
     util::write_bytes_atomic(&intermediate, rust.as_bytes()).map_err(BuildError::Write)?;
 
     let file_name = artifact_file_name(frontend, options, &crate_name, is_library);
-    let stable_dir = if is_library || options.dsp.is_some() {
-        cache.join("lib")
+    let stable_name = if is_library || options.dsp.is_some() {
+        "lib"
     } else {
-        cache.join("bin")
+        "bin"
     };
+    let stable_dir =
+        util::ensure_cache_subdir(&cache, Path::new(stable_name)).map_err(BuildError::Write)?;
+    // Checked before compiling: nothing is published if it is unusable.
+    let stable_gen_dir =
+        util::ensure_cache_subdir(&cache, Path::new("gen")).map_err(BuildError::Write)?;
     let stable_artifact = stable_dir.join(&file_name);
     let intermediate_artifact = out_dir.join(&file_name);
 
     let rustc = rustc_command();
-    let mut command = Command::new(&rustc);
+    let mut command = rustc_process();
     command
         .arg("--edition")
         .arg("2021")
@@ -1128,7 +1149,11 @@ pub fn compile_program_with_timings(
     // rest of `<package>/.ravum/`. `RAVUM_NO_INCREMENTAL=1` disables it (used
     // for the before/after measurement and as a kill switch).
     if let Some(incremental) = incremental_dir(&cache, &identity, options) {
-        let _ = std::fs::create_dir_all(&incremental);
+        util::ensure_cache_subdir(
+            &cache,
+            incremental.strip_prefix(&cache).unwrap_or(&incremental),
+        )
+        .map_err(BuildError::Write)?;
         command
             .arg("-C")
             .arg(format!("incremental={}", incremental.display()));
@@ -1183,7 +1208,7 @@ pub fn compile_program_with_timings(
     // to rustc/link are plain (no Windows `\\?\` verbatim prefix), which the MSVC
     // linker mis-parses.
     util::publish_rename(&intermediate_artifact, &stable_artifact).map_err(BuildError::Write)?;
-    let stable_generated = cache.join("gen").join(generated_file);
+    let stable_generated = stable_gen_dir.join(generated_file);
     util::write_bytes_atomic(&stable_generated, rust.as_bytes()).map_err(BuildError::Write)?;
     let generated = match &options.emit_rust {
         Some(path) => {
