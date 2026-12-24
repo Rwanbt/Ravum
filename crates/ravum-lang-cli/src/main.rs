@@ -16,6 +16,32 @@
 // `deny` (not `forbid`) leaves room for that one local `#[allow(unsafe_code)]`.
 #![deny(unsafe_code)]
 
+// The std macros panic when the stream cannot be written (closed pipe, full
+// disk). These shadow them for every module declared below.
+macro_rules! print {
+    ($($arg:tt)*) => {
+        crate::util::out(format_args!($($arg)*))
+    };
+}
+macro_rules! println {
+    () => {
+        crate::util::out(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        crate::util::out(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+macro_rules! eprint {
+    ($($arg:tt)*) => {
+        crate::util::diag(format_args!($($arg)*))
+    };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        crate::util::diag(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
 mod args;
 mod commands;
 mod json;
@@ -53,10 +79,10 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
-    match args::parse(&raw) {
+    match args::parse_os(std::env::args_os().skip(1).collect()) {
         Ok(args::Invocation::Help(Some(topic))) => {
-            print!("{}", args::help_for(&topic));
+            // `parse` only accepts a topic that has a page.
+            print!("{}", args::help_for(&topic).unwrap_or_default());
             ExitCode::SUCCESS
         }
         Ok(args::Invocation::Help(None)) => {

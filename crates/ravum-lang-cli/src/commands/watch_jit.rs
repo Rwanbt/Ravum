@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ravum_lang_ir::lower::LowerError;
 use ravum_lang_ir::CompileError;
-use ravum_lang_jit::hot::{HotEngine, RtRunner};
+use ravum_lang_jit::hot::{EntryKind, HotEngine, RtRunner};
 use ravum_lang_sema::loader::{
     declared_dependencies, load_package_with_parse_cache, LoadOptions, ParseCache,
 };
@@ -607,14 +607,24 @@ fn attempt(
     let front = started.elapsed();
     match session {
         None => {
-            let dsp = ir.func_id(DSP_ENTRY).is_some() && entry_opt.is_none();
-            let entry = if dsp {
-                DSP_ENTRY
-            } else {
-                entry_opt.unwrap_or("main")
+            let entry = match entry_opt {
+                Some(e) => e,
+                None if ir.func_id(DSP_ENTRY).is_some() => DSP_ENTRY,
+                None => "main",
             };
             match HotEngine::start_if(&ir, entry, || fresh(target)) {
                 Ok((engine, runner)) => {
+                    let dsp = match runner.kind() {
+                        EntryKind::DspF32 => true,
+                        EntryKind::Nullary(_) => false,
+                        _ => {
+                            say(&format!(
+                                "[ravum] refused: entry `{entry}` takes parameters; `watch` runs \
+                                 a function without parameters or a DSP `process_sample`; {status}"
+                            ));
+                            return false;
+                        }
+                    };
                     say(&format!(
                         "[ravum] jit: {} functions compiled (front {:.1} ms, total {:.1} ms)",
                         ir.functions.len(),
