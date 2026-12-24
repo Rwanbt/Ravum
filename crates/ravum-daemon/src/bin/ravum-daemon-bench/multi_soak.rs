@@ -79,6 +79,22 @@ fn daemon_binary() -> Result<PathBuf, String> {
 struct Server {
     child: Child,
     address: String,
+    token: String,
+}
+
+/// Opens one authenticated connection (see `--listen`).
+fn open(address: &str, token: &str) -> Result<TcpStream, String> {
+    let mut stream = TcpStream::connect(address)
+        .map_err(|error| format!("cannot connect to {address}: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(120)))
+        .map_err(|error| format!("cannot set read timeout: {error}"))?;
+    send(&mut stream, &json!({"cmd": "auth", "token": token}))?;
+    let response = read(&mut stream)?;
+    if response["ok"] != true {
+        return Err(format!("authentication refused: {response}"));
+    }
+    Ok(stream)
 }
 
 impl Server {
@@ -111,7 +127,15 @@ impl Server {
             .as_str()
             .ok_or_else(|| format!("listening line has no address: {line:?}"))?
             .to_owned();
-        Ok(Server { child, address })
+        let token = value["token"]
+            .as_str()
+            .ok_or_else(|| "listening line has no token".to_owned())?
+            .to_owned();
+        Ok(Server {
+            child,
+            address,
+            token,
+        })
     }
 
     fn pid(&self) -> u32 {
@@ -123,12 +147,7 @@ impl Server {
     }
 
     fn connect(&self) -> Result<TcpStream, String> {
-        let stream = TcpStream::connect(&self.address)
-            .map_err(|error| format!("cannot connect to {}: {error}", self.address))?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(120)))
-            .map_err(|error| format!("cannot set read timeout: {error}"))?;
-        Ok(stream)
+        open(&self.address, &self.token)
     }
 
     fn stop(&mut self) -> i32 {
@@ -222,7 +241,13 @@ fn latency_stats(values: &[u64]) -> Value {
     })
 }
 
-fn client_thread(address: String, client: usize, deadline: Instant, pace_ms: u64) -> ClientResult {
+fn client_thread(
+    address: String,
+    token: String,
+    client: usize,
+    deadline: Instant,
+    pace_ms: u64,
+) -> ClientResult {
     let mut result = ClientResult {
         client,
         requests: 0,
@@ -231,14 +256,13 @@ fn client_thread(address: String, client: usize, deadline: Instant, pace_ms: u64
         timeouts: 0,
         last_seed: 0,
     };
-    let mut stream = match TcpStream::connect(&address) {
+    let mut stream = match open(&address, &token) {
         Ok(stream) => stream,
         Err(error) => {
-            result.errors.push(format!("connect failed: {error}"));
+            result.errors.push(error);
             return result;
         }
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let mut index: u64 = 0;
     let mut last: Option<u64> = None;
     while Instant::now() < deadline {
@@ -358,9 +382,10 @@ fn run_campaign(
     let handles: Vec<_> = (0..clients)
         .map(|client| {
             let address = address.clone();
+            let token = server.token.clone();
             let requests_total = Arc::clone(&requests_total);
             std::thread::spawn(move || {
-                let result = client_thread(address, client, deadline, pace_ms);
+                let result = client_thread(address, token, client, deadline, pace_ms);
                 requests_total.fetch_add(result.requests, Ordering::SeqCst);
                 result
             })
