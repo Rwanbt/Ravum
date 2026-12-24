@@ -663,3 +663,76 @@ fn f() -> i32 { return P { x: 0 }.get(); }
 "#,
     );
 }
+
+// --------------------------------------------------- TYP-1.8 (bounded types)
+
+/// `(a, a)` doubles the type at each level: refused, in bounded time.
+#[test]
+fn typ_1_8_a_type_that_doubles_at_each_level_is_refused() {
+    let lets: String = (1..=60)
+        .map(|i| format!("let a{i} = (a{}, a{});\n", i - 1, i - 1))
+        .collect();
+    expect_code(&format!("fn f() {{ let a0 = 1; {lets} }}"), "E-TYP-SIZE");
+}
+
+/// Two fields of the same type at each level: one visit per type, not 2^40.
+#[test]
+fn own_6_14_cloning_a_wide_struct_chain_is_checked_in_bounded_time() {
+    let structs: String = (0..40)
+        .map(|i| format!("struct S{i} {{ a: S{}, b: S{} }}\n", i + 1, i + 1))
+        .collect();
+    accept(&format!(
+        "{structs}struct S40 {{ x: String }}\n\
+         fn f(s: S0) -> S0 effects(alloc) {{ return s.clone(); }}"
+    ));
+}
+
+/// The same generic struct at two depths is not a recursive type: what the
+/// inner one holds decides the clonability.
+#[test]
+fn own_6_14_a_resource_behind_a_repeated_generic_struct_is_not_clonable() {
+    expect_code(
+        "use std::net;\nstruct W<T> { v: T }\n\
+         fn f(s: W<W<TcpStream>>) -> () effects(alloc) { let t = s.clone(); }",
+        "E-RES-UNKNOWN",
+    );
+}
+
+/// Coverage of a product is exponential in the worst case: past its budget the
+/// `match` is refused and needs a `_` arm.
+#[test]
+fn typ_1_8_an_unverifiable_match_is_refused_in_bounded_time() {
+    let mut seed = 7usize;
+    let mut next = |n: usize| {
+        seed = (seed * 48271) % 2_147_483_647;
+        seed % n
+    };
+    let arms: String = (0..385)
+        .map(|_| {
+            let mut columns = vec!["_"; 90];
+            let mut set = 0;
+            while set < 3 {
+                let column = next(90);
+                if columns[column] == "_" {
+                    columns[column] = if next(2) == 0 { "false" } else { "true" };
+                    set += 1;
+                }
+            }
+            format!("({}) => {{}}\n", columns.join(", "))
+        })
+        .collect();
+    let ty = vec!["bool"; 90].join(", ");
+    expect_code(
+        &format!("fn f(t: ({ty})) {{ match t {{ {arms} }} }}"),
+        "E-TYP-NONEXHAUSTIVE",
+    );
+}
+
+/// Two-byte elements count twice: 2^30 of them pass the array byte limit.
+#[test]
+fn typ_5_9_the_array_limit_counts_the_element_size() {
+    expect_code(
+        "fn f() { let a = [0i16; 1073741824]; }",
+        "E-TYP-ARRAY-REPEAT",
+    );
+}

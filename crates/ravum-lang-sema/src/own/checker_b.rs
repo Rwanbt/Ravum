@@ -203,6 +203,7 @@ impl<'a> OwnChecker<'a> {
     pub(super) fn eval_method_call(&mut self, expr: &Expr, receiver: &Expr, args: &[Expr]) {
         let snapshot = self.loans.len();
         self.call_depth = self.call_depth.saturating_add(1);
+        let mut receiver_loans = snapshot;
         match self.facts.methods.get(&expr.id).cloned() {
             Some(MethodTarget::User { item }) => {
                 let sig = self.facts.fn_sigs.get(&item);
@@ -222,6 +223,7 @@ impl<'a> OwnChecker<'a> {
                     Some(Receiver::ByValue) => self.eval_value(receiver),
                     None => self.borrow_receiver(receiver, false),
                 }
+                receiver_loans = self.loans.len();
                 if params.is_empty() {
                     for arg in args {
                         self.eval_call_arg(arg, None, true);
@@ -247,6 +249,7 @@ impl<'a> OwnChecker<'a> {
                 } else {
                     self.borrow_receiver(receiver, mutating);
                 }
+                receiver_loans = self.loans.len();
                 let stores_refs = builtin_method_stores_refs(&path);
                 for arg in args {
                     self.eval_call_arg(arg, None, !stores_refs);
@@ -259,7 +262,19 @@ impl<'a> OwnChecker<'a> {
                 }
             }
         }
-        self.loans.truncate(snapshot);
+        // A view returned by the method keeps what it borrows: the receiver
+        // alone for `Map`/`Arena` access, every operand otherwise (OWN-3.7).
+        let kept = if !self.may_borrow(expr) {
+            snapshot
+        } else if matches!(
+            self.facts.methods.get(&expr.id),
+            Some(MethodTarget::Builtin { path, .. }) if crate::builtins::is_view_method(path)
+        ) {
+            receiver_loans
+        } else {
+            self.loans.len()
+        };
+        self.loans.truncate(kept);
         self.call_depth = self.call_depth.saturating_sub(1);
         if self.facts.expr_types.get(&expr.id) == Some(&Type::Never) {
             self.diverged = true;
@@ -267,7 +282,7 @@ impl<'a> OwnChecker<'a> {
     }
 
     pub(super) fn borrow_receiver(&mut self, receiver: &Expr, mutable: bool) {
-        if let Some(mut place) = self.eval_place_expr(receiver) {
+        if let Some(mut place) = self.eval_place_for(receiver, mutable) {
             self.auto_deref(&mut place);
             self.borrow_place(&place, receiver.span, mutable, receiver.id);
         } else {
@@ -345,7 +360,13 @@ impl<'a> OwnChecker<'a> {
         if kind == UseKind::Move {
             self.own.consumed.insert(node);
         }
-        if !self.check_availability(place, span, Access::Move) {
+        // Taking a `Copy` value only reads it (OWN-2.3).
+        let access = if kind == UseKind::Copy && self.place_type(place) != Type::Error {
+            Access::Read
+        } else {
+            Access::Move
+        };
+        if !self.check_availability(place, span, access) {
             return;
         }
         if self.place_type(place).is_error_or_copy(self.facts) {
@@ -1121,6 +1142,19 @@ impl<'a> OwnChecker<'a> {
             }
         }
         out
+    }
+}
+
+/// Whether a value of `ty` holds a reference at any depth.
+pub(super) fn holds_reference(ty: &Type) -> bool {
+    match ty {
+        Type::Ref { .. } => true,
+        Type::Option(i) | Type::Vec(i) | Type::Slice(i) | Type::Array { elem: i, .. } => {
+            holds_reference(i)
+        }
+        Type::Result(a, b) => holds_reference(a) || holds_reference(b),
+        Type::Tuple(items) => items.iter().any(holds_reference),
+        _ => false,
     }
 }
 

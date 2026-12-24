@@ -459,6 +459,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             }
         }
         self.report_type_depth();
+        self.report_late_type_size();
         for index in unresolved {
             let span = self.var_spans.get(index).copied().unwrap_or(Span::dummy());
             self.error(
@@ -466,6 +467,37 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 span,
                 "cannot infer this type; add an explicit type annotation".to_string(),
             );
+        }
+    }
+
+    /// TYP-1.8: one diagnostic for a type of more than [`MAX_TYPE_SIZE`] nodes,
+    /// none when a written type was already refused.
+    fn report_type_size(&mut self, span: Span) {
+        if self.diags.iter().any(|d| d.code == "E-TYP-SIZE") {
+            return;
+        }
+        self.error(
+            "E-TYP-SIZE",
+            span,
+            format!(
+                "this type has more than {MAX_TYPE_SIZE} components; \
+                 split it with a named struct"
+            ),
+        );
+    }
+
+    /// The types that crossed the bound only once a later constraint bound one
+    /// of their variables.
+    fn report_late_type_size(&mut self) {
+        let first = self
+            .facts
+            .expr_types
+            .iter()
+            .filter(|(_, ty)| ty.exceeds_size(MAX_TYPE_SIZE))
+            .filter_map(|(id, _)| self.expr_spans.get(id).copied())
+            .min_by_key(|span| (span.file, span.end, span.start));
+        if let Some(span) = first {
+            self.report_type_size(span);
         }
     }
 
@@ -1105,7 +1137,16 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         // (`s += v[i]`, `y = v[i]`, ...) voit encore `$0` et émet un faux
         // `E-TYP-MISMATCH`. `resolve_vars` ne lie rien : il substitue seulement
         // les variables déjà liées, donc aucune inférence n'est ajoutée.
-        let ty = self.resolve_vars(&ty);
+        let mut ty = self.resolve_vars(&ty);
+        if ty.exceeds_size(MAX_TYPE_SIZE) {
+            // Replaced at once, so no later expression builds on it.
+            self.report_type_size(expr.span);
+            ty = Type::Error;
+        }
+        if matches!(ty, Type::Array { .. }) && ty.min_bytes() > MAX_ARRAY_BYTES {
+            self.error("E-TYP-ARRAY-REPEAT", expr.span, resolve::array_too_large());
+            ty = Type::Error;
+        }
         self.record_expr_type(expr.id, &ty);
         ty
     }

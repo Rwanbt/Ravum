@@ -885,6 +885,12 @@ fn lint_deny_turns_warning_into_error() {
 
     let output = run(&["lint", package.to_str().unwrap(), "--deny", "all"]);
     assert_eq!(output.status.code(), Some(1));
+
+    // Split so the registry audit does not count this unknown code as emitted.
+    let unknown = concat!("W-RES", "-UNUSED");
+    let output = run(&["lint", package.to_str().unwrap(), "--deny", unknown]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("unknown warning code"));
 }
 
 // ---------------------------------------------------------------------------

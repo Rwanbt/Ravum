@@ -325,13 +325,19 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         // G-6.22 / TYP-10.4 (MUST): the coverage check descends into variant
         // payloads and tuple components, so `Some(Some(n))` no longer counts as
         // covering `Some` and a complete `(bool, bool)` enumeration is accepted.
+        self.coverage_budget.set(super::coverage::MAX_COVERAGE_WORK);
         if !self.patterns_exhaustive(&scrutinee_ty, &patterns, 0) {
+            let message = if self.coverage_budget.get() == 0 {
+                format!("cannot verify that the arms cover every value of `{scrutinee_ty}`")
+            } else {
+                format!(
+                    "non-exhaustive match: the arms do not cover every value of `{scrutinee_ty}`"
+                )
+            };
             self.error_note(
                 "E-TYP-NONEXHAUSTIVE",
                 expr_span_match(scrutinee, arms),
-                format!(
-                    "non-exhaustive match: the arms do not cover every value of `{scrutinee_ty}`"
-                ),
+                message,
                 "cover every constructor and tuple element, or add a `_` arm",
                 None,
             );

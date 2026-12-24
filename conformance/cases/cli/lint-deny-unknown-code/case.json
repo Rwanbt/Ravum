@@ -1,0 +1,13 @@
+{
+  "id": "cli/lint-deny-unknown-code",
+  "mode": "cli",
+  "args": [
+    "lint",
+    "{project}",
+    "--deny",
+    "W-RES-UNUSED"
+  ],
+  "exit_code": 2,
+  "stderr_contains": "unknown warning code",
+  "notes": "`lint --deny` with a code that does not exist is a usage error, not a silent success."
+}

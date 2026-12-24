@@ -24,8 +24,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 _ => false,
             };
             if structural {
-                let mut seen = Vec::new();
-                match clonability(self.world, self.facts, &base, &mut seen) {
+                match clonability(self.world, self.facts, &base) {
                     Ok(alloc) => {
                         if !matches!(base, Type::Vec(_)) {
                             let path = if alloc { "Clone::clone" } else { "Clone::copy" };
@@ -530,6 +529,13 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     return ty;
                 }
                 let inner_ty = self.check_expr(operand, expected.filter(|t| t.is_numeric()));
+                if inner_ty.is_signed_int() && is_minimum_literal(operand, &inner_ty) {
+                    self.error(
+                        "E-TYP-LITERAL-RANGE",
+                        expr.span,
+                        format!("the negation of the minimum of `{inner_ty}` does not fit in it"),
+                    );
+                }
                 match &inner_ty {
                     t if t.is_signed_int() || t.is_float() => inner_ty.clone(),
                     Type::Never | Type::Error => inner_ty.clone(),
@@ -1091,4 +1097,16 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     // ------------------------------------------------------------------
     // Contrôle
     // ------------------------------------------------------------------
+}
+
+/// Whether `expr` is the literal `-MIN` of the signed type `ty`.
+fn is_minimum_literal(expr: &Expr, ty: &Type) -> bool {
+    let ExprKind::Unary {
+        op: UnOp::Neg,
+        expr: literal,
+    } = &expr.kind
+    else {
+        return false;
+    };
+    matches!(literal.kind, ExprKind::Int { value, .. } if value == int_bounds(ty).0)
 }

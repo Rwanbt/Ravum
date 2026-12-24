@@ -298,7 +298,7 @@ pub(super) fn has_unbound_param(ty: &Type) -> bool {
 /// Résout les variables d'inférence connues ; les variables libres restent
 /// telles quelles (elles peuvent être liées plus tard).
 pub(super) fn resolve_vars_keep(vars: &[Option<Type>], ty: &Type) -> Type {
-    resolve_vars_impl(vars, ty, None, 0)
+    resolve_vars_impl(vars, ty, None, 0, &mut (MAX_TYPE_SIZE + 1))
 }
 
 /// Résout les variables d'inférence pour de bon : une variable libre devient
@@ -308,7 +308,7 @@ pub(super) fn resolve_vars_final(
     ty: &Type,
     unresolved: &mut BTreeSet<usize>,
 ) -> Type {
-    resolve_vars_impl(vars, ty, Some(unresolved), 0)
+    resolve_vars_impl(vars, ty, Some(unresolved), 0, &mut (MAX_TYPE_SIZE + 1))
 }
 
 /// Substitutes the bound inference variables of `ty`.
@@ -316,6 +316,8 @@ pub(super) fn resolve_vars_final(
 /// The structural recursion stops past [`MAX_TYPE_DEPTH`]: the part below is
 /// replaced by `Error`, which keeps the type deeper than the bound, so
 /// `finalize_inference` still reports `E-TYP-DEPTH` on it. Links between
+/// `budget` bounds the nodes built the same way (TYP-1.8): a variable bound to
+/// a type that mentions another twice doubles at each link. Links between
 /// variables are followed in a loop and do not count as a level. The occurs
 /// check (`var_occurs`) makes the chains acyclic, so a chain visits each
 /// variable at most once; a longer walk is a forged cycle and yields `Error`.
@@ -324,10 +326,12 @@ pub(super) fn resolve_vars_impl(
     ty: &Type,
     mut unresolved: Option<&mut BTreeSet<usize>>,
     depth: usize,
+    budget: &mut usize,
 ) -> Type {
-    if depth >= MAX_TYPE_DEPTH {
+    if depth >= MAX_TYPE_DEPTH || *budget == 0 {
         return Type::Error;
     }
+    *budget -= 1;
     let mut ty = ty;
     let mut links = 0;
     while let Some(index) = infer_var_index(ty) {
@@ -351,10 +355,16 @@ pub(super) fn resolve_vars_impl(
     match ty {
         Type::Ref { mutable, inner } => Type::Ref {
             mutable: *mutable,
-            inner: Box::new(resolve_vars_impl(vars, inner, unresolved, depth + 1)),
+            inner: Box::new(resolve_vars_impl(
+                vars,
+                inner,
+                unresolved,
+                depth + 1,
+                budget,
+            )),
         },
         Type::Array { elem, len } => Type::Array {
-            elem: Box::new(resolve_vars_impl(vars, elem, unresolved, depth + 1)),
+            elem: Box::new(resolve_vars_impl(vars, elem, unresolved, depth + 1, budget)),
             len: *len,
         },
         Type::Slice(inner) => Type::Slice(Box::new(resolve_vars_impl(
@@ -362,11 +372,12 @@ pub(super) fn resolve_vars_impl(
             inner,
             unresolved,
             depth + 1,
+            budget,
         ))),
         Type::Tuple(items) => Type::Tuple(
             items
                 .iter()
-                .map(|t| resolve_vars_impl(vars, t, unresolved.as_deref_mut(), depth + 1))
+                .map(|t| resolve_vars_impl(vars, t, unresolved.as_deref_mut(), depth + 1, budget))
                 .collect(),
         ),
         Type::Vec(inner) => Type::Vec(Box::new(resolve_vars_impl(
@@ -374,12 +385,14 @@ pub(super) fn resolve_vars_impl(
             inner,
             unresolved,
             depth + 1,
+            budget,
         ))),
         Type::Option(inner) => Type::Option(Box::new(resolve_vars_impl(
             vars,
             inner,
             unresolved,
             depth + 1,
+            budget,
         ))),
         Type::Result(ok, err) => Type::Result(
             Box::new(resolve_vars_impl(
@@ -387,15 +400,16 @@ pub(super) fn resolve_vars_impl(
                 ok,
                 unresolved.as_deref_mut(),
                 depth + 1,
+                budget,
             )),
-            Box::new(resolve_vars_impl(vars, err, unresolved, depth + 1)),
+            Box::new(resolve_vars_impl(vars, err, unresolved, depth + 1, budget)),
         ),
         Type::Nominal { def, name, args } => Type::Nominal {
             def: *def,
             name: name.clone(),
             args: args
                 .iter()
-                .map(|t| resolve_vars_impl(vars, t, unresolved.as_deref_mut(), depth + 1))
+                .map(|t| resolve_vars_impl(vars, t, unresolved.as_deref_mut(), depth + 1, budget))
                 .collect(),
         },
         other => other.clone(),
@@ -475,104 +489,112 @@ pub(super) fn truncate_int(value: i128, target: &Type) -> i128 {
 /// effect `alloc`); `Err(why)` names the first component that is not.
 /// Clonability is a property of the type: a *resource* of `std` or of the
 /// runtime is never clonable, and neither is anything that contains one.
-pub(super) fn clonability(
-    world: &World,
-    facts: &Facts,
-    ty: &Type,
-    seen: &mut Vec<NodeId>,
-) -> Result<bool, String> {
-    use crate::builtins as b;
-    match ty {
-        Type::String => Ok(true),
-        Type::Vec(inner) => clonability(world, facts, inner, seen).map(|_| true),
-        Type::Option(inner) | Type::Array { elem: inner, .. } => {
-            clonability(world, facts, inner, seen)
+pub(super) fn clonability(world: &World, facts: &Facts, ty: &Type) -> Result<bool, String> {
+    Clonability {
+        world,
+        facts,
+        active: Vec::new(),
+        done: BTreeMap::new(),
+    }
+    .of(ty)
+}
+
+struct Clonability<'a> {
+    world: &'a World<'a>,
+    facts: &'a Facts,
+    /// The user types being decided: a recursive type meets itself.
+    active: Vec<Type>,
+    /// The user types already found clonable. Without it, two fields of the
+    /// same type at each level make the walk exponential. A failure ends the
+    /// whole walk, so only successes are kept.
+    done: BTreeMap<Type, bool>,
+}
+
+impl Clonability<'_> {
+    fn all<'t>(&mut self, types: impl IntoIterator<Item = &'t Type>) -> Result<bool, String> {
+        let mut alloc = false;
+        for ty in types {
+            alloc |= self.of(ty)?;
         }
-        Type::Result(ok, err) => {
-            Ok(clonability(world, facts, ok, seen)? | clonability(world, facts, err, seen)?)
-        }
-        Type::Tuple(items) => {
-            let mut alloc = false;
-            for t in items {
-                alloc |= clonability(world, facts, t, seen)?;
-            }
-            Ok(alloc)
-        }
-        Type::Ref { .. } => Err(format!(
-            "`{ty}` is a reference (clone the value it points to)"
-        )),
-        Type::Param { name, .. } => Err(format!(
-            "`{name}` is a type parameter: its clonability is unknown without trait bounds"
-        )),
-        Type::Slice(_) => Err(format!("`{ty}` is a borrowed view")),
-        Type::Nominal { def, args, name } => {
-            if b::RESOURCE_DEFS.contains(def) {
-                return Err(format!("`{name}` is a resource, never clonable"));
-            }
-            if *def == b::PRELUDE_ERROR_DEF {
-                return Ok(true);
-            }
-            // HDL-7: a handle is a value (copied, no allocation); an arena is
-            // clonable when its elements are (a new arena identifier).
-            if *def == b::PRELUDE_HANDLE_DEF || *def == b::PRELUDE_UI_NODE_ID_DEF {
-                return Ok(false);
-            }
-            if *def == b::PRELUDE_ARENA_DEF {
-                let mut alloc = true;
-                for a in args {
-                    alloc |= clonability(world, facts, a, seen)?;
+        Ok(alloc)
+    }
+
+    fn of(&mut self, ty: &Type) -> Result<bool, String> {
+        use crate::builtins as b;
+        match ty {
+            Type::String => Ok(true),
+            Type::Vec(inner) => self.of(inner).map(|_| true),
+            Type::Option(inner) | Type::Array { elem: inner, .. } => self.of(inner),
+            Type::Result(ok, err) => Ok(self.of(ok)? | self.of(err)?),
+            Type::Tuple(items) => self.all(items),
+            Type::Ref { .. } => Err(format!(
+                "`{ty}` is a reference (clone the value it points to)"
+            )),
+            Type::Param { name, .. } => Err(format!(
+                "`{name}` is a type parameter: its clonability is unknown without trait bounds"
+            )),
+            Type::Slice(_) => Err(format!("`{ty}` is a borrowed view")),
+            Type::Nominal { def, args, name } => {
+                if b::RESOURCE_DEFS.contains(def) {
+                    return Err(format!("`{name}` is a resource, never clonable"));
                 }
-                return Ok(alloc);
-            }
-            if *def == b::PRELUDE_MAP_DEF {
-                let mut alloc = true;
-                for a in args {
-                    alloc |= clonability(world, facts, a, seen)?;
+                if *def == b::PRELUDE_ERROR_DEF {
+                    return Ok(true);
                 }
-                return Ok(alloc);
-            }
-            if *def == b::PRELUDE_CHANDLE_DEF {
-                return Ok(false);
-            }
-            if seen.contains(def) {
-                // A recursive type: its own clonability is being decided.
-                return Ok(true);
-            }
-            seen.push(*def);
-            let subst = nominal_subst(world, def, args);
-            let mut alloc = false;
-            let fields: Vec<(String, Type)> = if let Some(info) = facts.structs.get(def) {
-                info.fields
-                    .iter()
-                    .map(|f| (f.name.clone(), f.ty.clone()))
-                    .collect()
-            } else if let Some(info) = facts.enums.get(def) {
-                info.variants
-                    .iter()
-                    .flat_map(|v| {
-                        v.tuple_types
-                            .iter()
-                            .map(move |t| (v.name.clone(), t.clone()))
-                            .chain(v.fields.iter().map(|f| (f.name.clone(), f.ty.clone())))
-                    })
-                    .collect()
-            } else {
-                seen.pop();
-                return Err(format!("`{name}` has no known layout"));
-            };
-            for (part, t) in fields {
-                match clonability(world, facts, &substitute(&t, &subst), seen) {
-                    Ok(a) => alloc |= a,
-                    Err(why) => {
-                        seen.pop();
-                        return Err(format!("`{name}.{part}`: {why}"));
-                    }
+                // HDL-7: a handle is a value (copied, no allocation); an arena is
+                // clonable when its elements are (a new arena identifier).
+                if *def == b::PRELUDE_HANDLE_DEF || *def == b::PRELUDE_UI_NODE_ID_DEF {
+                    return Ok(false);
                 }
+                if *def == b::PRELUDE_ARENA_DEF || *def == b::PRELUDE_MAP_DEF {
+                    self.all(args)?;
+                    return Ok(true);
+                }
+                if *def == b::PRELUDE_CHANDLE_DEF {
+                    return Ok(false);
+                }
+                if let Some(alloc) = self.done.get(ty) {
+                    return Ok(*alloc);
+                }
+                if self.active.contains(ty) {
+                    // A recursive type: its own clonability is being decided.
+                    return Ok(true);
+                }
+                if ty.exceeds_size(MAX_TYPE_SIZE) || self.active.len() >= MAX_TYPE_DEPTH {
+                    return Err(format!("`{name}` expands into too large a type"));
+                }
+                let subst = nominal_subst(self.world, def, args);
+                let fields: Vec<(String, Type)> = if let Some(info) = self.facts.structs.get(def) {
+                    info.fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.ty.clone()))
+                        .collect()
+                } else if let Some(info) = self.facts.enums.get(def) {
+                    info.variants
+                        .iter()
+                        .flat_map(|v| {
+                            v.tuple_types
+                                .iter()
+                                .map(move |t| (v.name.clone(), t.clone()))
+                                .chain(v.fields.iter().map(|f| (f.name.clone(), f.ty.clone())))
+                        })
+                        .collect()
+                } else {
+                    return Err(format!("`{name}` has no known layout"));
+                };
+                self.active.push(ty.clone());
+                let mut alloc = false;
+                for (part, t) in fields {
+                    alloc |= self
+                        .of(&substitute(&t, &subst))
+                        .map_err(|why| format!("`{name}.{part}`: {why}"))?;
+                }
+                self.active.pop();
+                self.done.insert(ty.clone(), alloc);
+                Ok(alloc)
             }
-            seen.pop();
-            Ok(alloc)
+            Type::Error | Type::Never => Ok(false),
+            _ => Ok(false),
         }
-        Type::Error | Type::Never => Ok(false),
-        _ => Ok(false),
     }
 }

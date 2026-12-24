@@ -428,6 +428,11 @@ pub(super) struct OwnChecker<'a> {
     /// analysis (a call whose earlier argument borrows, for instance). A nested
     /// block, branch or loop ends its own temporaries, never these.
     pub(super) loan_floor: usize,
+    /// Loans behind the value of the branch, arm or block tail just analysed,
+    /// kept by the enclosing construct when its value may borrow (OWN-3.7).
+    pub(super) carried: Vec<Loan>,
+    /// The place being formed is written or borrowed exclusively.
+    pub(super) exclusive_place: bool,
     pub(super) next_slot: SlotId,
     /// Diagnostics are emitted only when this is true (false during the silent
     /// fixpoint passes of loops).

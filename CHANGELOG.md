@@ -32,6 +32,24 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- `lint --deny` with an unknown warning code is a usage error instead of a
+  silent success.
+- `check` refuses `-(-2147483648)` and its other widths (TYP-13.10) and arrays of
+  more than 2 147 483 647 bytes (TYP-5.9); both used to fail only at run time.
+  The `somme` example of the types specification is corrected (TYP-13.4).
+- Profile `rt` accepted builtins that can panic or allocate: integer `abs`,
+  `math::sum_i64` and `Arena::remove` are now `E-EFF-PROFILE` (EFF-4.12).
+  Unbounded recursion under `rt` is unchanged.
+- The checker no longer takes exponential time or memory on doubling tuple
+  types, wide struct chains under `clone()`, or crafted `match` arms. Types of
+  more than 1000 components are refused (`E-TYP-SIZE`, TYP-1.8); a `match`
+  whose coverage cannot be decided within a work bound needs a `_` arm.
+- `clone()` was accepted on `W<W<TcpStream>>` (a resource behind a repeated
+  generic struct).
+- Views (`as_str`, `as_slice`, `Map`/`Arena` access) keep their loan while their
+  value is used, and an index expression can no longer modify the base it
+  indexes (OWN-3.18, OWN-3.19). `check` accepted these; the generated Rust did
+  not compile. `v[v.len() - 1] = e` on a `Vec` is now refused by `check`.
 - IR interpreter and JIT: an operation whose result would pass the heap limit
   (`replace`, `join`, `split`, `chars`, clones, case conversions) faults
   `heap limit` before building it instead of aborting the process.

@@ -671,7 +671,26 @@ pub(crate) fn check_written_type_depth(
         );
         return Type::Error;
     }
+    if resolved.exceeds_size(MAX_TYPE_SIZE) {
+        diags.error(
+            "E-TYP-SIZE",
+            ty.span,
+            format!(
+                "this type has more than {MAX_TYPE_SIZE} components; \
+                 split it with a named struct"
+            ),
+        );
+        return Type::Error;
+    }
+    if matches!(resolved, Type::Array { .. }) && resolved.min_bytes() > MAX_ARRAY_BYTES {
+        diags.error("E-TYP-ARRAY-REPEAT", ty.span, array_too_large());
+        return Type::Error;
+    }
     resolved
+}
+
+pub(crate) fn array_too_large() -> String {
+    format!("array of more than {MAX_ARRAY_BYTES} bytes")
 }
 
 /// Résout une syntaxe de type en [`Type`], en enregistrant **chaque** nœud de

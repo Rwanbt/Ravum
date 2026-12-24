@@ -9,7 +9,25 @@ use std::path::Path;
 use crate::pipeline::{self, Frontend};
 use crate::util;
 
+/// What `--deny` accepts: the warning codes of `spec/language/diagnostics.md`,
+/// or every warning.
+const DENIABLE: [&str; 5] = [
+    "all",
+    "warnings",
+    "W-DEPRECATED",
+    "W-OWN-UNUSED-VARIABLE",
+    "W-RES-UNUSED-IMPORT",
+];
+
 pub fn run(path: &Path, deny: &[String]) -> i32 {
+    // A misspelt code would otherwise deny nothing and report success.
+    if let Some(unknown) = deny.iter().find(|code| !DENIABLE.contains(&code.as_str())) {
+        eprintln!(
+            "error: unknown warning code `{unknown}` for `--deny`; expected one of {}",
+            DENIABLE.join(", ")
+        );
+        return util::EXIT_USAGE;
+    }
     let frontend = pipeline::analyze(path, Profile::Core, false);
     let denied = count_denied(&frontend, deny);
 

@@ -1,0 +1,4 @@
+[package]
+name = "own-view-of-block-local-fail"
+version = "0.1.0"
+edition = "core-1.0"
