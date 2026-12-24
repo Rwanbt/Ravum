@@ -209,10 +209,10 @@ fn host_call_requires_the_exact_signature_state_and_alignment() {
     ));
 
     let mut misaligned = ir;
-    misaligned.state.as_mut().unwrap().align = 16;
+    misaligned.state.as_mut().unwrap().align = 32;
     assert!(matches!(
         HotEngine::start(&misaligned, "host_call"),
-        Err(Refusal::Invalid(message)) if message.contains("8-byte alignment")
+        Err(Refusal::Invalid(message)) if message.contains("16-byte alignment")
     ));
 }
 

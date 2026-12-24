@@ -15,6 +15,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Added
+- The IR interpreter and the JIT lower `i128`/`u128` in heap containers:
+  `Vec` (and borrowed slices of it), `Map` keys and values, `Arena`, and
+  aggregates holding them (IR `ravum-ir-1.29`: new operation `WideKey`, map
+  kinds 3 and 4). A 128-bit element is stored like an aggregate, one word vector
+  per element, so it uses more of the run heap limit than a 64-bit one.
+- A DSP or hot-swapped `State` may hold `i128`/`u128`: the host buffers are
+  16-byte aligned, including across `migrate`.
 - The IR interpreter and the JIT lower methods and associated functions of
   generic `impl<T>` blocks, as the published build does.
 - The IR interpreter and the JIT lower host handles held by structs, enums,

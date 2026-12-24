@@ -228,9 +228,6 @@ fn unsupported_constructs_are_refused_not_approximated() {
         // `libm_fixture_is_admitted_while_the_machine_still_refuses_it`);
         // Borrowed slices are covered by `borrowed_vec_slice_lowers_without_copying_and_checks_bounds`.
         "fn check() -> f64 effects() {\n    let x: f64 = 2.5;\n    return x.round();\n}\n",
-        // Wide scalars and fixed aggregates are supported since IR v1.10;
-        // heap containers still store 64-bit words and must refuse them.
-        "fn check() -> i32 effects(alloc) {\n    let mut v: Vec<i128> = Vec::new();\n    v.push(1i128);\n    return 0;\n}\n",
     ] {
         match compile_source(src) {
             Err(CompileError::Lower(LowerError::Unsupported(_))) => {}

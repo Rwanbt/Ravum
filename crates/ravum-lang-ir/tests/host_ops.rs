@@ -396,7 +396,7 @@ fn the_host_table_survives_the_wire_and_is_versioned() {
     m.validate().unwrap();
     let back = Module::from_json(&m.to_json()).unwrap();
     assert_eq!(back, m);
-    assert_eq!(IR_VERSION, "ravum-ir-1.28");
+    assert_eq!(IR_VERSION, "ravum-ir-1.29");
     // A module from before the table exists still parses (no table).
     let mut old = m.clone();
     old.host = None;

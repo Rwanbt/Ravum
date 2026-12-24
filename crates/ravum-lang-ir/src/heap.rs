@@ -83,6 +83,10 @@ pub enum MapKind {
     Unsigned,
     /// `String`: the word is a string handle; the key is its contents.
     Text,
+    /// IR v1.29, `i128`: the word is a [`Heap::wide_key`] handle.
+    Signed128,
+    /// IR v1.29, `u128`: likewise.
+    Unsigned128,
 }
 
 impl MapKind {
@@ -92,6 +96,8 @@ impl MapKind {
             MapKind::Signed => 0,
             MapKind::Unsigned => 1,
             MapKind::Text => 2,
+            MapKind::Signed128 => 3,
+            MapKind::Unsigned128 => 4,
         }
     }
 
@@ -100,6 +106,8 @@ impl MapKind {
             0 => MapKind::Signed,
             1 => MapKind::Unsigned,
             2 => MapKind::Text,
+            3 => MapKind::Signed128,
+            4 => MapKind::Unsigned128,
             _ => return None,
         })
     }
@@ -112,6 +120,8 @@ pub enum MapKey {
     Signed(i64),
     Unsigned(u64),
     Text(String),
+    Signed128(i128),
+    Unsigned128(u128),
 }
 
 /// Why a heap operation stopped the run.
@@ -135,6 +145,9 @@ pub struct Heap {
     bytes: usize,
     /// STD-21.5: arenas created in this run (`ArenaNew` and clones).
     arenas: u64,
+    /// IR v1.29: the word vector `[low, high]` of each 128-bit map key, one
+    /// per distinct value, never written after its creation.
+    wide_keys: std::collections::BTreeMap<(u64, u64), u64>,
 }
 
 impl HeapStop {
@@ -359,6 +372,8 @@ impl Heap {
                         (_, MapKey::Signed(x)) => x as u64,
                         (_, MapKey::Unsigned(x)) => x,
                         (_, MapKey::Text(t)) => self.text(&t)?,
+                        (_, MapKey::Signed128(x)) => self.wide_key(x as u128)?,
+                        (_, MapKey::Unsigned128(x)) => self.wide_key(x)?,
                     });
                 }
                 self.alloc(Object::Vec(words))?
@@ -441,6 +456,7 @@ impl Heap {
                 let trimmed = self.str(a)?.trim().to_string();
                 self.text(&trimmed)?
             }
+            WideKey => self.wide_key((u128::from(b) << 64) | u128::from(a))?,
             VecClear => {
                 self.vec_mut(a)?.clear();
                 0
@@ -564,6 +580,8 @@ impl Heap {
             MapKind::Signed => MapKey::Signed(w as i64),
             MapKind::Unsigned => MapKey::Unsigned(w),
             MapKind::Text => MapKey::Text(self.str(w)?.to_string()),
+            MapKind::Signed128 => MapKey::Signed128(self.wide(w)? as i128),
+            MapKind::Unsigned128 => MapKey::Unsigned128(self.wide(w)?),
         })
     }
 
@@ -601,6 +619,7 @@ impl Heap {
         if !self.map(h)?.1.contains_key(&key) {
             let extra = match &key {
                 MapKey::Text(t) => t.len(),
+                MapKey::Signed128(_) | MapKey::Unsigned128(_) => 16,
                 _ => 0,
             };
             self.charge(24 + extra)?;
@@ -632,6 +651,25 @@ impl Heap {
             Some(old) => (true, old),
             None => (false, 0),
         })
+    }
+
+    /// The handle standing for the 128-bit key `x`: equal keys share it, so
+    /// looking a key up again allocates nothing.
+    pub fn wide_key(&mut self, x: u128) -> Result<u64, HeapStop> {
+        let words = (x as u64, (x >> 64) as u64);
+        if let Some(h) = self.wide_keys.get(&words) {
+            return Ok(*h);
+        }
+        let h = self.alloc(Object::Vec(vec![words.0, words.1]))?;
+        self.wide_keys.insert(words, h);
+        Ok(h)
+    }
+
+    fn wide(&self, h: u64) -> Result<u128, HeapStop> {
+        match self.vec(h)?[..] {
+            [lo, hi] => Ok((u128::from(hi) << 64) | u128::from(lo)),
+            _ => Err(HeapStop::Fault("not a 128-bit key")),
+        }
     }
 
     /// A new string holding `text`.

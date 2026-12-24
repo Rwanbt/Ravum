@@ -114,14 +114,6 @@ fn is_wide_scalar(t: &Type) -> bool {
     matches!(t, Type::I128 | Type::U128)
 }
 
-fn is_wide_vec(t: &Type) -> bool {
-    match t {
-        Type::Vec(elem) => is_wide_scalar(elem),
-        Type::Ref { inner, .. } => is_wide_vec(inner),
-        _ => false,
-    }
-}
-
 /// `Arena<T>` (or a reference to one).
 fn is_arena(t: &Type) -> bool {
     match t {
@@ -246,19 +238,6 @@ pub fn map_ty(t: &Type) -> R<Ty> {
     };
     if let Some(k) = opaque_kind(direct) {
         return k.map(Ty::Handle);
-    } // IR v1.10 heap containers still carry one 64-bit word per scalar.
-      // Refuse wide elements/keys/values explicitly, before a handle could
-      // hide their type; fixed arrays/structs use the 16-byte memory layout.
-    let wide_container = if is_wide_vec(t) {
-        Some("`Vec<i128/u128>` needs a 128-bit heap word".to_string())
-    } else {
-        map_kv(t).and_then(|(k, v)| {
-            (is_wide_scalar(&k) || is_wide_scalar(&v))
-                .then(|| format!("heap container with wide key/value `{k}`/`{v}`"))
-        })
-    };
-    if let Some(what) = wide_container {
-        return unsupported(format!("{what} needs a 128-bit heap word"));
     }
     // ABI-3.6: `CHandle` is an opaque machine word (`usize` in publication).
     if is_chandle(t) {
@@ -367,6 +346,13 @@ impl<'a> Layouts<'a> {
                 | Type::Option(_)
                 | Type::Result(..)
         )
+    }
+
+    /// Whether a value of type `t` takes several heap words: an aggregate, or
+    /// a 128-bit integer (IR v1.29: two words, low then high). A heap
+    /// container holds such a value behind the handle of its word vector.
+    fn boxed(t: &Type) -> bool {
+        Self::is_agg(t) || is_wide_scalar(t)
     }
 
     /// Payload types of each variant when `t` is an enum (`Option<T>`: `None`
@@ -2645,7 +2631,7 @@ impl<'a> FnLower<'a> {
             }
             j += self.vec_leaves(&t)?.len() as u64;
         }
-        if Layouts::is_agg(&fty) {
+        if Layouts::boxed(&fty) {
             let base = match b {
                 LeafBase::Static(i) => LeafBase::Static(i + j),
                 LeafBase::Dynamic(_) => LeafBase::Dynamic(self.leaf_index(b, j)),
@@ -2677,7 +2663,7 @@ impl<'a> FnLower<'a> {
         Ok(match map_ty(t)? {
             Ty::Unit => Vec::new(),
             Ty::Ptr => return unsupported("`Vec` of aggregates holding a reference"),
-            l if l.is_wide() => return unsupported("`Vec` element needs a 128-bit heap word"),
+            l if l.is_wide() => vec![(0, Ty::U64), (8, Ty::U64)],
             l => vec![(0, l)],
         })
     }
@@ -2688,11 +2674,13 @@ impl<'a> FnLower<'a> {
             Type::Vec(t) => *t,
             Type::Ref { inner, .. } => match *inner {
                 Type::Vec(t) => *t,
+                // A borrowed slice of a `Vec` is its handle.
+                Type::Slice(t) if is_wide_scalar(&t) => *t,
                 _ => return Ok(None),
             },
             _ => return Ok(None),
         };
-        if !Layouts::is_agg(&t) {
+        if !Layouts::boxed(&t) {
             return Ok(None);
         }
         self.vec_leaves(&t)?;
@@ -2714,6 +2702,27 @@ impl<'a> FnLower<'a> {
             });
         }
         Ok(dst)
+    }
+
+    /// A fresh slot holding the value `v` of type `t`.
+    fn spill(&mut self, v: Local, t: &Type) -> R<Local> {
+        let dst = self.alloc(t)?;
+        self.store_value(dst, 0, v, t)?;
+        Ok(dst)
+    }
+
+    /// The value of the element part at `base` of `o`: the address of a
+    /// copy of an aggregate, the number itself for a 128-bit integer.
+    fn vec_value(&mut self, o: Local, base: LeafBase, ty: &Type) -> R<Local> {
+        let addr = self.vec_materialize(o, base, ty)?;
+        if !is_wide_scalar(ty) {
+            return Ok(addr);
+        }
+        self.read(Place::Mem {
+            addr,
+            off: 0,
+            ty: ty.clone(),
+        })
     }
 
     /// Store the aggregate at `src` into the element part at `base` of `o`.
@@ -2844,7 +2853,7 @@ impl<'a> FnLower<'a> {
                 let Type::Array { elem, len } = bt else {
                     return unsupported("indexing something other than a fixed array");
                 };
-                let scalar = if Layouts::is_agg(&elem) {
+                let scalar = if Layouts::boxed(&elem) {
                     None
                 } else {
                     let ty = map_ty(&elem)?;
@@ -3017,7 +3026,7 @@ impl<'a> FnLower<'a> {
     fn read(&mut self, p: Place) -> R<Local> {
         match p {
             Place::Reg(l) => Ok(l),
-            Place::VecAgg { o, base, ty } => self.vec_materialize(o, base, &ty),
+            Place::VecAgg { o, base, ty } => self.vec_value(o, base, &ty),
             Place::VecElem { h, i, ty } => {
                 let dst = self.new_local(ty);
                 self.emit(Inst::Heap {
@@ -3060,7 +3069,14 @@ impl<'a> FnLower<'a> {
                 self.emit(Inst::VecSet { h, i, x: v });
                 Ok(())
             }
-            Place::VecAgg { o, base, ty } => self.vec_store(o, base, &ty, v),
+            Place::VecAgg { o, base, ty } => {
+                let src = if is_wide_scalar(&ty) {
+                    self.spill(v, &ty)?
+                } else {
+                    v
+                };
+                self.vec_store(o, base, &ty, src)
+            }
         }
     }
 
@@ -3292,7 +3308,9 @@ impl<'a> FnLower<'a> {
                     } => self.read(p),
                     // `&v[i]` of an aggregate element: a private copy is a
                     // sound shared borrow; `&mut` would need its address.
-                    p @ Place::VecAgg { .. } if *op == ast::UnOp::Ref => self.read(p),
+                    Place::VecAgg { o, base, ty } if *op == ast::UnOp::Ref => {
+                        self.vec_materialize(o, base, &ty)
+                    }
                     Place::VecAgg { o, base, ty } => self.lend_mut(o, base, ty),
                     // `&3` or `&f(x)`: a temporary (no other path names it),
                     // and `&x` of a scalar for reading: the address of a copy
@@ -3411,6 +3429,10 @@ impl<'a> FnLower<'a> {
                     Place::VecElem { h, i, ty: t } => {
                         let v = self.read(Place::VecElem { h, i, ty: t })?;
                         (v, Place::VecElem { h, i, ty: t })
+                    }
+                    Place::VecAgg { o, base, ty: t } if is_wide_scalar(&t) => {
+                        let v = self.vec_value(o, base, &t)?;
+                        (v, Place::VecAgg { o, base, ty: t })
                     }
                     Place::VecAgg { .. } => {
                         return Err(LowerError::MissingFact(
@@ -4159,7 +4181,7 @@ impl<'a> FnLower<'a> {
     fn read_place(&mut self, p: &Place) -> R<Local> {
         match p {
             Place::Reg(l) => Ok(*l),
-            Place::VecAgg { o, base, ty } => self.vec_materialize(*o, *base, ty),
+            Place::VecAgg { o, base, ty } => self.vec_value(*o, *base, ty),
             Place::VecElem { h, i, ty } => self.read(Place::VecElem {
                 h: *h,
                 i: *i,
@@ -4602,7 +4624,7 @@ impl<'a> FnLower<'a> {
         let raw = self.new_local(elem);
         self.heap(Some(raw), HeapOp::VecGet, Some(h), Some(i));
         let var = if agg {
-            self.vec_materialize(raw, LeafBase::Static(0), &et)?
+            self.vec_value(raw, LeafBase::Static(0), &et)?
         } else {
             raw
         };
@@ -4680,7 +4702,7 @@ impl<'a> FnLower<'a> {
                 let (p, o) = (
                     self.new_local(Ty::Bool),
                     self.new_local(map_ty(&ty).map(|t| {
-                        if Layouts::is_agg(&ty) {
+                        if Layouts::boxed(&ty) {
                             Ty::Obj
                         } else {
                             t
@@ -4719,10 +4741,7 @@ impl<'a> FnLower<'a> {
     /// P3: the raw word that stores a `V` held at `addr` in a map: the
     /// scalar itself, or a fresh word vector of an aggregate's leaves.
     fn value_word(&mut self, addr: Local, t: &Type) -> R<Local> {
-        if is_wide_scalar(t) {
-            return unsupported("map/arena value needs a 128-bit heap word");
-        }
-        if Layouts::is_agg(t) {
+        if Layouts::boxed(t) {
             return self.agg_words(addr, t);
         }
         let lt = map_ty(t)?;
@@ -4765,7 +4784,7 @@ impl<'a> FnLower<'a> {
         let (k, v) = map_kv(&self.type_of(recv)?)
             .ok_or_else(|| LowerError::MissingFact("receiver of a `Map` method".into()))?;
         let h = self.borrowed_receiver(recv)?;
-        let vword = if Layouts::is_agg(&v) {
+        let vword = if Layouts::boxed(&v) {
             Ty::Obj
         } else {
             map_ty(&v)?
@@ -4791,7 +4810,11 @@ impl<'a> FnLower<'a> {
                 b
             }
             ("Map::insert", [ka, va]) => {
-                let key = self.expr(ka)?;
+                let mut key = self.expr(ka)?;
+                if is_wide_scalar(&k) {
+                    let addr = self.spill(key, &k)?;
+                    key = self.wide_key(addr)?;
+                }
                 let val = self.map_val_of(va, &v)?;
                 let (present, old) = (self.new_local(Ty::Bool), self.new_local(vword));
                 self.emit(Inst::MapInsert {
@@ -4836,7 +4859,7 @@ impl<'a> FnLower<'a> {
                     value,
                 });
                 let opt = self.map_option(present, value, &v, Some(mutable))?;
-                let heap_v = vword == Ty::Obj && !Layouts::is_agg(&v);
+                let heap_v = vword == Ty::Obj && !Layouts::boxed(&v);
                 if mutable && !heap_v {
                     // The view is a copy: store it back when it ends (the
                     // enclosing `match`, else the statement), on every exit.
@@ -4876,7 +4899,7 @@ impl<'a> FnLower<'a> {
         let (_, v) = map_kv(&self.type_of(recv)?)
             .ok_or_else(|| LowerError::MissingFact("receiver of an `Arena` method".into()))?;
         let h = self.borrowed_receiver(recv)?;
-        let vword = if Layouts::is_agg(&v) {
+        let vword = if Layouts::boxed(&v) {
             Ty::Obj
         } else {
             map_ty(&v)?
@@ -4940,7 +4963,7 @@ impl<'a> FnLower<'a> {
                     value,
                 });
                 let opt = self.map_option(present, value, &v, Some(mutable))?;
-                let heap_v = vword == Ty::Obj && !Layouts::is_agg(&v);
+                let heap_v = vword == Ty::Obj && !Layouts::boxed(&v);
                 if mutable && !heap_v {
                     // The view is a copy, written back into the live slot
                     // when it ends, on every exit (`MapInsert` on an arena).
@@ -4991,7 +5014,8 @@ impl<'a> FnLower<'a> {
     fn map_kind(k: &Type) -> R<u64> {
         Ok(match k {
             Type::String => ravum_lang_ir_heap_kind(2),
-            t if is_wide_scalar(t) => return unsupported("`Map` key needs a 128-bit heap word"),
+            Type::I128 => ravum_lang_ir_heap_kind(3),
+            Type::U128 => ravum_lang_ir_heap_kind(4),
             t if t.is_signed_int() => ravum_lang_ir_heap_kind(0),
             t if t.is_int() || matches!(t, Type::Bool | Type::Char) => ravum_lang_ir_heap_kind(1),
             // STD-21.11: a packed handle orders as (arena, slot, generation).
@@ -5003,10 +5027,10 @@ impl<'a> FnLower<'a> {
     /// P3: the raw key word of an argument `&K` (a string handle, or the
     /// scalar read through the reference).
     fn map_key_of_ref(&mut self, arg: &Expr, k: &Type) -> R<Local> {
-        if is_wide_scalar(k) {
-            return unsupported("`Map` key needs a 128-bit heap word");
-        }
         let v = self.expr(arg)?;
+        if is_wide_scalar(k) {
+            return self.wide_key(v);
+        }
         if matches!(k, Type::String) {
             return Ok(v);
         }
@@ -5021,13 +5045,30 @@ impl<'a> FnLower<'a> {
         Ok(x)
     }
 
+    /// IR v1.29: the handle that stands for the 128-bit key at `addr`. Equal
+    /// keys share one handle, so a repeated lookup allocates nothing.
+    fn wide_key(&mut self, addr: Local) -> R<Local> {
+        let (lo, hi) = (self.new_local(Ty::U64), self.new_local(Ty::U64));
+        for (dst, offset) in [(lo, 0), (hi, 8)] {
+            self.emit(Inst::Load {
+                dst,
+                ty: Ty::U64,
+                addr,
+                offset,
+            });
+        }
+        let key = self.new_local(Ty::Obj);
+        self.heap(Some(key), HeapOp::WideKey, Some(lo), Some(hi));
+        Ok(key)
+    }
+
     /// P3: the raw word of a value `V` passed by value.
     fn map_val_of(&mut self, arg: &Expr, v: &Type) -> R<Local> {
+        let mut x = self.expr(arg)?;
         if is_wide_scalar(v) {
-            return unsupported("`Map`/`Arena` value needs a 128-bit heap word");
+            x = self.spill(x, v)?;
         }
-        let x = self.expr(arg)?;
-        if Layouts::is_agg(v) {
+        if Layouts::boxed(v) {
             return self.agg_words(x, v);
         }
         Ok(x)
@@ -5074,9 +5115,11 @@ impl<'a> FnLower<'a> {
         let fields = self.layouts.variant_fields(&opt, 1)?;
         let (off, _) = fields[0];
         let heap_v = matches!(map_ty(v)?, Ty::Obj) && !Layouts::is_agg(v);
-        let payload = if Layouts::is_agg(v) {
+        let payload = if Layouts::is_agg(v) || (is_wide_scalar(v) && view.is_some()) {
             // `word` is the entry's word vector: a copy of the value.
             self.vec_materialize(word, LeafBase::Static(0), v)?
+        } else if is_wide_scalar(v) {
+            self.vec_value(word, LeafBase::Static(0), v)?
         } else if view.is_some() && !heap_v {
             // A view of a scalar: the address of a copy.
             let slot = self.alloc(v)?;
@@ -5128,7 +5171,7 @@ impl<'a> FnLower<'a> {
         self.heap(Some(keys), HeapOp::MapKeys, Some(h), None);
         let vals = self.new_local(Ty::Obj);
         self.heap(Some(vals), HeapOp::MapVals, Some(h), None);
-        let v_agg = Layouts::is_agg(&v);
+        let v_agg = Layouts::boxed(&v);
         let v_heap = !v_agg && map_ty(&v)? == Ty::Obj;
         let commit_at = self.loop_wb.len();
         let commits = mutable && !v_agg && !v_heap;
@@ -5174,10 +5217,16 @@ impl<'a> FnLower<'a> {
         // The key: a string handle, or the address of a copy; for an arena,
         // the handle itself, a copied value (STD-21.6).
         let arena = is_arena(&self.type_of(iter)?);
-        let kword = self.new_local(map_ty(&k)?);
+        let kword = self.new_local(if is_wide_scalar(&k) {
+            Ty::Obj
+        } else {
+            map_ty(&k)?
+        });
         self.heap(Some(kword), HeapOp::VecGet, Some(keys), Some(i));
         let kvar = if matches!(k, Type::String) || arena {
             kword
+        } else if is_wide_scalar(&k) {
+            self.vec_materialize(kword, LeafBase::Static(0), &k)?
         } else {
             let slot = self.alloc(&k)?;
             self.emit(Inst::Store {
@@ -5547,7 +5596,7 @@ impl<'a> FnLower<'a> {
             // (or an aggregate's word vector) replaced by a deep copy.
             let out = self.new_local(Ty::Obj);
             self.heap(Some(out), HeapOp::MapClone, Some(h), None);
-            if !self.has_heap(&v)? && !Layouts::is_agg(&v) {
+            if !self.has_heap(&v)? && !Layouts::boxed(&v) {
                 return Ok(out);
             }
             let vals = self.new_local(Ty::Obj);
@@ -5561,6 +5610,8 @@ impl<'a> FnLower<'a> {
                 let addr = self.vec_materialize(w, LeafBase::Static(0), &v)?;
                 self.deep_fix(addr, 0, &v)?;
                 self.agg_words(addr, &v)?
+            } else if is_wide_scalar(&v) {
+                self.clone_words(w)
             } else {
                 self.clone_heap(w, &v)?
             };
@@ -5575,7 +5626,7 @@ impl<'a> FnLower<'a> {
             return Ok(d);
         };
         let e = (**e).clone();
-        if !self.has_heap(&e)? && !Layouts::is_agg(&e) {
+        if !self.has_heap(&e)? && !Layouts::boxed(&e) {
             let d = self.new_local(Ty::Obj);
             self.heap(Some(d), HeapOp::VecClone, Some(h), None);
             return Ok(d);
@@ -5602,12 +5653,21 @@ impl<'a> FnLower<'a> {
                 self.heap(None, HeapOp::VecPush, Some(o), Some(tmp));
             }
             o
+        } else if is_wide_scalar(&e) {
+            self.clone_words(elem)
         } else {
             self.clone_heap(elem, &e)?
         };
         self.heap(None, HeapOp::VecPush, Some(out), Some(copy));
         self.loop_close(i, head, exit);
         Ok(out)
+    }
+
+    /// A copy of the word vector `h`.
+    fn clone_words(&mut self, h: Local) -> Local {
+        let copy = self.new_local(Ty::Obj);
+        self.heap(Some(copy), HeapOp::VecClone, Some(h), None);
+        copy
     }
 
     /// OWN-6.14: after a shallow copy of a `t` at `addr + off`, replace every
@@ -6712,19 +6772,11 @@ impl<'a> FnLower<'a> {
             ("String::as_str" | "str::as_str", []) => h,
             ("Vec::push", [a]) if self.vec_agg_elem(recv)?.is_some() => {
                 let ty = self.vec_agg_elem(recv)?.expect("checked by the guard");
-                let src = self.expr(a)?;
-                let o = self.new_local(Ty::Obj);
-                self.heap(Some(o), HeapOp::VecNew, None, None);
-                for (off, lt) in self.vec_leaves(&ty)? {
-                    let tmp = self.new_local(lt);
-                    self.emit(Inst::Load {
-                        dst: tmp,
-                        ty: lt,
-                        addr: src,
-                        offset: off,
-                    });
-                    self.heap(None, HeapOp::VecPush, Some(o), Some(tmp));
+                let mut src = self.expr(a)?;
+                if is_wide_scalar(&ty) {
+                    src = self.spill(src, &ty)?;
                 }
+                let o = self.agg_words(src, &ty)?;
                 self.heap(None, HeapOp::VecPush, Some(h), Some(o));
                 self.unit()
             }
@@ -6752,7 +6804,7 @@ impl<'a> FnLower<'a> {
                     else_to: nb,
                 });
                 self.switch_to(sb);
-                let value = self.vec_materialize(o, LeafBase::Static(0), &ty)?;
+                let value = self.vec_value(o, LeafBase::Static(0), &ty)?;
                 let some = self.construct(&t, 1, vec![value])?;
                 self.copy(result, 0, some, 0, &t)?;
                 self.set_term(Term::Jump(join));

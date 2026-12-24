@@ -1,0 +1,6 @@
+{
+  "id": "run/wide-heap-out-of-bounds",
+  "mode": "run-fail",
+  "stderr_contains": "panic: index out of bounds: the len is 2 but the index is 2",
+  "notes": "T14 / IR v1.29: the bounds message of a Vec of 128-bit elements counts elements, not heap words."
+}

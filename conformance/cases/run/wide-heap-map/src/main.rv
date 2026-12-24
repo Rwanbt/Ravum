@@ -1,0 +1,117 @@
+use std::io;
+
+fn show(x: i128) -> () effects(io, alloc) { io::println(&x.to_string()); }
+
+fn main() -> () effects(io, alloc) {
+    let top = 170141183460469231731687303715884105727i128;
+    let low = -top - 1i128;
+    let wide = 18446744073709551616i128;
+    let mut m: Map<i128, u128> = Map::new();
+    let _a = m.insert(wide, 340282366920938463463374607431768211455u128);
+    let _b = m.insert(low, 1u128);
+    let _c = m.insert(-1i128, 2u128);
+    let _d = m.insert(0i128, 3u128);
+    let _e = m.insert(top, 4u128);
+    match m.insert(0i128, 36893488147419103232u128) {
+        Some(old) => io::println(&old.to_string()),
+        None => io::println("none"),
+    }
+    for (k, x) in &m {
+        show(*k);
+        io::println(&x.to_string());
+    }
+    for (_, x) in &mut m {
+        *x = (*x).wrapping_add(1u128);
+    }
+    let mut copy = m.clone();
+    match copy.get_mut(&wide) {
+        Some(x) => *x = 7u128,
+        None => io::println("lost"),
+    }
+    match m.get(&wide) {
+        Some(x) => io::println(&x.to_string()),
+        None => io::println("lost"),
+    }
+    match copy.get(&wide) {
+        Some(x) => io::println(&x.to_string()),
+        None => io::println("lost"),
+    }
+    io::println(&m.contains_key(&low).to_string());
+    io::println(&m.contains_key(&1i128).to_string());
+    match m.remove(&low) {
+        Some(x) => io::println(&x.to_string()),
+        None => io::println("none"),
+    }
+    io::println(&m.len().to_string());
+    io::println(&copy.len().to_string());
+
+    let mut u: Map<u128, i64> = Map::new();
+    let _f = u.insert(340282366920938463463374607431768211455u128, 1i64);
+    let _g = u.insert(170141183460469231731687303715884105728u128, 2i64);
+    let _h = u.insert(5u128, 3i64);
+    for (k, x) in &u {
+        io::println(&k.to_string());
+        io::println(&x.to_string());
+    }
+
+    let mut a: Arena<i128> = Arena::new();
+    let h = a.insert(low);
+    let g = a.insert(wide);
+    match a.get_mut(h) {
+        Some(x) => *x = (*x).wrapping_add(1i128),
+        None => io::println("stale"),
+    }
+    let twin = a.clone();
+    match a.remove(h) {
+        Some(x) => show(x),
+        None => io::println("stale"),
+    }
+    io::println(&a.contains(h).to_string());
+    io::println(&a.contains(g).to_string());
+    io::println(&twin.len().to_string());
+    for (_, x) in &twin {
+        show(*x);
+    }
+
+    let mut deep: Map<i128, Vec<i128>> = Map::new();
+    let mut inner: Vec<i128> = Vec::new();
+    inner.push(top);
+    let _i = deep.insert(low, inner);
+    let other = deep.clone();
+    match deep.get_mut(&low) {
+        Some(v) => v.push(low),
+        None => io::println("lost"),
+    }
+    match deep.get(&low) {
+        Some(v) => io::println(&v.len().to_string()),
+        None => io::println("lost"),
+    }
+    match other.get(&low) {
+        Some(v) => io::println(&v.len().to_string()),
+        None => io::println("lost"),
+    }
+    named();
+}
+
+fn named() -> () effects(io, alloc) {
+    let mut n: Map<String, i128> = Map::new();
+    let _a = n.insert(String::from("b"), -18446744073709551617i128);
+    let _b = n.insert(String::from("a"), 18446744073709551617i128);
+    for (k, x) in &n {
+        io::println(k);
+        show(*x);
+    }
+    let mut p: Map<i64, (u128, bool)> = Map::new();
+    let _c = p.insert(1i64, (340282366920938463463374607431768211454u128, true));
+    match p.get(&1i64) {
+        Some(x) => io::println(&x.0.to_string()),
+        None => io::println("lost"),
+    }
+    let mut s: Map<u128, String> = Map::new();
+    let mut i = 0u128;
+    while i < 1000u128 {
+        let _d = s.insert(i % 3u128, String::from("z"));
+        i = i + 1u128;
+    }
+    io::println(&s.len().to_string());
+}

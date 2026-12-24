@@ -353,9 +353,9 @@ fn run_dsp_here(
     module
         .validate()
         .map_err(|e| RunOutcome::Fault(format!("invalid IR: {e}")))?;
-    if module.state.as_ref().is_some_and(|s| s.align > 8) {
+    if module.state.as_ref().is_some_and(|s| s.align > 16) {
         return Err(RunOutcome::Fault(
-            "state alignment exceeds the host buffer's 8-byte alignment".into(),
+            "state alignment exceeds the host buffer's 16-byte alignment".into(),
         ));
     }
     let size = module.state.as_ref().map(|s| s.size as usize).unwrap_or(0);

@@ -145,11 +145,41 @@ impl From<JitError> for Refusal {
     }
 }
 
+/// State words at a 16-byte aligned address (`i128`/`u128` fields). The box
+/// holds one spare word and never moves, so the start stays aligned.
+#[derive(Debug)]
+struct Words {
+    raw: Box<[u64]>,
+    start: usize,
+}
+
+impl Words {
+    fn zeroed(len: usize) -> Self {
+        let raw = vec![0u64; len + 1].into_boxed_slice();
+        let start = usize::from(!(raw.as_ptr() as usize).is_multiple_of(16));
+        Words { raw, start }
+    }
+}
+
+impl std::ops::Deref for Words {
+    type Target = [u64];
+    fn deref(&self) -> &[u64] {
+        &self.raw[self.start..self.start + self.raw.len() - 1]
+    }
+}
+
+impl std::ops::DerefMut for Words {
+    fn deref_mut(&mut self) -> &mut [u64] {
+        let end = self.start + self.raw.len() - 1;
+        &mut self.raw[self.start..end]
+    }
+}
+
 /// The state buffers (state, pre-call backup) of one state schema.
 #[derive(Debug)]
 pub struct StateBufs {
-    state: Box<[u64]>,
-    backup: Box<[u64]>,
+    state: Words,
+    backup: Words,
 }
 
 /// One immutable version of the call table.
@@ -315,10 +345,10 @@ pub struct RtRunner {
     /// V2-G10: fuel of the last **call**, all attempts included (the trapping
     /// one and its re-run after rollback), not only the last attempt.
     call_fuel: u64,
-    /// Host-owned state (DSP or HostCall), 8-byte aligned, and the copy taken
+    /// Host-owned state (DSP or HostCall), 16-byte aligned, and the copy taken
     /// before each call so a failed version cannot leave it half-written.
-    state: Box<[u64]>,
-    backup: Box<[u64]>,
+    state: Words,
+    backup: Words,
 }
 
 fn signature(f: &Function) -> (Vec<Ty>, Ty) {
@@ -383,8 +413,8 @@ impl HotEngine {
         };
         let version = engine.build(ir, fresh)?.0;
         // Allocated here, on the editor side, never on the real-time thread.
-        let mut state = vec![0u64; words].into_boxed_slice();
-        let backup = vec![0u64; words].into_boxed_slice();
+        let mut state = Words::zeroed(words);
+        let backup = Words::zeroed(words);
         if kind.has_host_state() {
             engine.run_init(ir, &version, &mut state)?;
         }
@@ -632,10 +662,10 @@ impl HotEngine {
             let st = require_state(ir, &self.entry)?;
             // Structural validation already bounds the alignment; this keeps
             // the historical diagnostic text for a state wider than the host
-            // buffer's 8-byte alignment.
-            if st.align > 8 || ir.migrate_from.as_ref().is_some_and(|s| s.align > 8) {
+            // buffer's 16-byte alignment.
+            if st.align > 16 || ir.migrate_from.as_ref().is_some_and(|s| s.align > 16) {
                 return Err(Refusal::Invalid(
-                    "state alignment exceeds the host buffer's 8-byte alignment".into(),
+                    "state alignment exceeds the host buffer's 16-byte alignment".into(),
                 ));
             }
         }
@@ -885,12 +915,13 @@ impl HotEngine {
             ));
         }
         let n = self.mailbox.snapshot_len.load(SeqCst) as usize;
-        let mut old: Box<[u64]> = (0..n)
-            .map(|i| self.mailbox.snapshot[i].load(SeqCst))
-            .collect();
+        let mut old = Words::zeroed(n);
+        for (i, word) in old.iter_mut().enumerate() {
+            *word = self.mailbox.snapshot[i].load(SeqCst);
+        }
         let st = ir.state.as_ref().expect("checked in begin_migration");
         let words = (st.size as usize).div_ceil(8).max(1);
-        let mut state = vec![0u64; words].into_boxed_slice();
+        let mut state = Words::zeroed(words);
         let id = ir.func_id("migrate").expect("checked in begin_migration");
         let slot = self.slots["migrate"] as usize;
         let f = &ir.functions[id as usize];
@@ -944,7 +975,7 @@ impl HotEngine {
         }
         drop(sink);
         version.bufs = Some(StateBufs {
-            backup: vec![0u64; words].into_boxed_slice(),
+            backup: Words::zeroed(words),
             state,
         });
         if !fresh() {
