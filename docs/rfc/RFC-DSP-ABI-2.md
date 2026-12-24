@@ -10,7 +10,8 @@
 | Reprend | [`RFC-E11-DSP-BLOCK`](RFC-E11-DSP-BLOCK.md) §1 point 3 et §6 point 1, [`RFC-RV-DSP-BLOCK`](RFC-RV-DSP-BLOCK.md) |
 | Portée | `ravum-protocol` (`dsp.rs`), `ravum-patch-host`, `ravum-lang-codegen` (`--emit dsp-block`), `ravum-lang-sema` (`E-DSP-STATE-TYPE`), `ravum-dsp-harness`, `spec/language/reload.md` |
 
-> **Statut de preuve.** Rien n'est implémenté. Les chiffres cités sont ceux
+> **Statut de preuve.** Implémentée après ratification (`TESTED`, voir la
+> [matrice des gates](../roadmap/CORE-1.0-GATE-MATRIX.md), T8). Les chiffres cités sont ceux
 > des rapports existants, pour la configuration qu'ils déclarent.
 
 ## 1. Problème

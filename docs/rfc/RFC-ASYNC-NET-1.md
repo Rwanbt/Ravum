@@ -10,7 +10,8 @@
 | Reprend | [`RFC-E11-NET-HTTP`](RFC-E11-NET-HTTP.md), `spec/language/concurrency.md` §6 (CONC-6.6, CONC-6.7), `spec/language/stdlib.md` §17, §19 |
 | Portée | runtime de `std::net`/`std::http` et de l'exécuteur `std::task` (voie `rustc` et ses tests), `spec/language/{concurrency,stdlib}.md` |
 
-> **Statut de preuve.** Rien n'est implémenté. Compatible COMPAT-2.4 :
+> **Statut de preuve.** Implémentée après ratification (`TESTED`, voir la
+> [matrice des gates](../roadmap/CORE-1.0-GATE-MATRIX.md), T6). Compatible COMPAT-2.4 :
 > toutes les fonctions existantes gardent leur sémantique.
 
 ## 1. Problème

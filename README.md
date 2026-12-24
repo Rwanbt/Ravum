@@ -12,9 +12,10 @@ development environment. It is designed to shorten the path from a source edit �
 human or AI-generated — to a verified, running program through incremental
 analysis, targeted compilation and fail-closed preview.
 
-> **Project status — Core 1.0 DRAFT.** A compiler and language server exist and
-> support a documented subset. There is no stable release, no external audit and
-> no production-readiness claim. The ADRs remain proposals.
+> **Project status — Core 1.0 DRAFT.** A compiler, CLI and language server exist
+> and support a documented subset. There is no stable release, no external audit
+> and no production-readiness claim. ADR-001, 003, 010 and 017 are accepted by
+> the maintainer; the other ADRs remain proposals.
 
 ## Overview
 
@@ -35,18 +36,17 @@ continuous-development ideas to existing Rust code.
 |---|---|
 | Language | Core 1.0 **DRAFT** subset; compiler and CLI implemented under `crates/ravum-lang-*` |
 | Toolchain | `check`, `build`, `run`, `watch`, `test`, `fmt`, `lint`, `doc`, `cache`, `lsp`, `doctor` |
-| Targets | Native Windows/Linux; `wasm32-wasip1` through Node.js WASI |
-| Conformance | **503 cases: 502 PASS / 0 FAIL / 1 SKIP** on the reference machine; `build_verified: true` |
-| Workspace tests | **1,740 passed / 0 failed / 8 ignored** |
-| Coverage | **91.65 % lines / 91.32 % regions** (sema + codegen); **90.37 % product code** (1,305 uncovered / 13,548); the 100 % target is **not met** |
-| Performance | `own` phase exponent **1.9803 → 0.8372**; `check` at 50,110 lines **602.6 ms** (debug); LSP p95 **19.551 ms** at 1,025 lines and **80.283 ms** at 5,110 lines (release, clean machine) |
+| Targets | Native binaries; `wasm32-wasip1` through Node.js WASI |
+| Conformance (`c08800e`) | 901 PASS / 0 FAIL / 2 SKIP (903 cases); `build_verified: true` |
+| Workspace tests (`c08800e`) | 2,785 passed / 0 failed / 24 ignored |
+| Three-engine parity (`c08800e`) | 205/205 lowered programs agree; 3 explicit IR refusals |
+| Coverage | The 100 % product-code target is **not met** (see the [gate matrix](docs/roadmap/CORE-1.0-GATE-MATRIX.md)) |
+| Edit latency (`1959cf1`) | LSP `didChange` p95 3.9 / 23.5 / 79.7 ms at 1k / 5k / 36k lines ([report](docs/reports/T10-2026-12-23.md)) |
 | Release | No tag, no release, no signed artifact and no external audit |
 
-> Reference environment: Windows 11 x64, `rustc 1.95.0`, code state of
-> 2026-11-15 (production-readiness step E1). These figures are tied to the cited
-> commands and revision; they are not portable guarantees. Reproduce them with
-> the commands in [Development](#development); the detailed protocol is in
-> [`T2-FINDINGS.md` §29](docs/qualification/T2-FINDINGS.md#295-vérification-e1-2026-11-15).
+> The figures were measured on one Linux x86_64 reference machine with
+> `rustc 1.95.0`, at the cited commit; they are not portable guarantees.
+> Reproduce them with the commands in [Development](#development).
 
 ## Quick start
 
@@ -80,22 +80,25 @@ unavailable.
 
 ```text
 ravum-lang init <dir> [--lib] [--force]
-ravum-lang check [PATH] [--json] [--profile core|pure|rt] [--rt-entry FN]
-ravum-lang build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE]
-ravum-lang run   [PATH] [--target TRIPLE] [-- ARGS...]
-ravum-lang watch [PATH] [--run] [--release]
-ravum-lang test  [PATH] [--filter TEXT] [--json]
+ravum-lang check [PATH] [--json|--sarif] [--profile core|pure|rt|det] [--rt-entry FN] [--locked] [--timings]
+ravum-lang build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings]
+ravum-lang run   [PATH] [--json] [--target TRIPLE] [--profile det [--seed N] [--record|--replay FILE]] [-- ARGS...]
+ravum-lang watch [PATH] [--run|--reload] [--release]
+ravum-lang watch [PATH] --backend jit [--entry NAME]
+ravum-lang test  [PATH] [--filter TEXT] [--json] [--profile det [--seeds N]]
 ravum-lang fmt   [PATH] [--check]
 ravum-lang lint  [PATH] [--deny CODE]...
 ravum-lang doc   [PATH] [--out DIR]
 ravum-lang cache status|clean [PATH]
 ravum-lang lsp
 ravum-lang doctor [--json]
+ravum-lang help [COMMAND]
 ```
 
 Paths default to the current directory. A directory must contain `ravum.toml`;
-a single `.rv` file is checked as a standalone program. JSON output is available
-for `check`, `test` and `doctor` with a versioned schema.
+a single `.rv` file is checked as a standalone program. `check`, `test`, `run`
+and `doctor` accept `--json`; `check` also emits SARIF. `ravum-lang help` is
+the reference for all options.
 
 ### Language server
 
@@ -114,14 +117,8 @@ the contract and remain the caller's responsibility.
 
 ## Conformance status
 
-`conformance/cases/run/power-array-move-write-region-nested` was a real
-`check → build` divergence: `check` accepted the program, but the backend emitted
-plain `a[0]`/`a[1]` accesses and `rustc` rejected them with
-`error[E0508]: cannot move out of type [String; 2]`. It is now fixed in the
-compiler: array-element moves are lowered at the access instead of being hoisted
-through a planner, and the case remains in the regression corpus. The reference
-run reports **503 cases: 502 PASS / 0 FAIL / 1 SKIP** and
-`build_verified: true`.
+The `check → build` contract is measured by the conformance run: at `c08800e`,
+901 PASS / 0 FAIL / 2 SKIP and `build_verified: true`.
 
 `build_verified` covers the build dimension only. The corpus is bounded and does
 not prove that no unknown form exists; it is not a formal proof. The
@@ -130,19 +127,22 @@ not prove that no unknown form exists; it is not a formal proof. The
 
 ## Current limitations
 
-- **Coverage.** Product code is at 90.37 % against a 100 % objective; 1,305 lines
-  remain uncovered.
+- **Coverage.** The 100 % product-code objective is not met.
 - **No release-grade guarantees.** There is no stable CLI, JSON or LSP contract,
   no signed artifact, no external audit and no Go/No-Go decision.
-- **Verification is bounded.** The bounded proof ledger covers explicitly
-  enumerated finite domains; there is no general Ravum proof engine and no
-  general `PROVED`.
-- **Runtime capabilities are partial.** There is no state-preserving hot reload
-  and no stable patch ABI. MVP-0d (incrementality and collaboration) is partial.
-- **Test-power coverage is partial.** The T2 campaign exercised 9 of 13
-  historical forms; 4 inverse forms were not run.
-- **Performance is machine-specific.** The published timings come from one
-  Windows reference machine. No hard real-time guarantee is claimed.
+- **Verification is bounded.** Contracts and invariants are checked at run time;
+  the proof ledger covers explicitly enumerated finite domains. There is no
+  general Ravum proof engine and no general `PROVED`.
+- **The `rt` profile is experimental.** It does not certify real time, and
+  unbounded recursion is still accepted and can crash (stack overflow), so the
+  accepted ADR-003 is not fully met. A native DSP block can also crash its host.
+  Both await a maintainer decision.
+- **Network code is basic.** Missing timeouts and an unbounded line length are
+  open points awaiting a maintainer decision; there is no TLS.
+- **Hot reload is limited.** `watch --reload` and `watch --backend jit` preserve
+  state for a documented subset ([`reload.md`](spec/language/reload.md)); there
+  is no stable patch ABI.
+- **Performance is machine-specific.** No hard real-time guarantee is claimed.
 
 ## Repository layout
 
@@ -150,7 +150,7 @@ not prove that no unknown form exists; it is not a formal proof. The
 |---|---|
 | `crates/ravum-lang-*` | Core 1.0 compiler: syntax, semantic analysis, effects, ownership, codegen, LSP and CLI |
 | `crates/ravum-*` | Rust platform: daemon, coordinator, patch host, snapshots, DSP harness, proof ledger, full-stack core |
-| `conformance/` | Positive and negative `.rv` cases, including the known failing case |
+| `conformance/` | Positive and negative `.rv` cases |
 | `spec/language/` | Normative Core 1.0 DRAFT: grammar, ABI, features, core machine |
 | `tools/` | Coverage, mutation, registry, MUST, timing and evidence gates |
 | `docs/` | Architecture, gate matrix, production readiness, RFCs, qualification reports |
@@ -229,12 +229,15 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full process and
 | Status | Gates |
 |---|---|
 | `PASS` | T0, T3, T5, T7 |
-| `PARTIAL` | T1, T2, T6, T8, T9, T10, T11 |
-| `BLOCKED` | T4 (external audit), T12 (Go/No-Go) |
+| `PASS (V1)` | T13, T16, T18, T19 |
+| `PASS (V2)` | T1, T2, T6, T8, T9, T17 |
+| `PASS (V3)` | T14, T15 |
+| `PARTIAL` | T4 (no external audit), T10, T11 |
+| `BLOCKED` | T12 (Go/No-Go) |
 
-Readiness criteria R1–R14 are tracked separately. R4 and R13 are blocked by the
-external audit, R12 is deferred, and the other criteria are `PARTIAL` or
-`TESTED`. No gate is promoted without a command, a SHA and a recorded context.
+`PASS (Vn)` gates were passed by maintainer decision on `TESTED` evidence,
+without external audit.
+
 The canonical register is the
 [gate matrix](docs/roadmap/CORE-1.0-GATE-MATRIX.md); the gap plan is
 [production readiness](docs/roadmap/PRODUCTION-READINESS.md).
@@ -243,10 +246,10 @@ The canonical register is the
 
 | Track | Next milestone |
 |---|---|
-| Core 1.0 language | Fix the array-move divergence; close T4 (external audit) and T12 (Go/No-Go) |
+| Core 1.0 language | Decide the open `rt` and network points; T12 (Go/No-Go) |
 | Rust platform | Complete the MVP-0d external corpus; add state migration and a stable patch ABI for DSP |
-| Quality | Raise product coverage toward 100 %; complete the `emit.rs` mutation campaign |
-| Distribution | Produce signed artifacts and verify provenance (R12) |
+| Quality | Close T10 and the remaining product-coverage gap |
+| Distribution | Produce signed artifacts and verify provenance (T11) |
 
 No delivery date is promised. The target is a documented, fail-closed Core 1.0
 subset, not a claim that arbitrary programs are safe or verified.
@@ -258,9 +261,9 @@ subset, not a claim that arbitrary programs are safe or verified.
 - [Core 1.0 gate matrix](docs/roadmap/CORE-1.0-GATE-MATRIX.md)
 - [Threat model: trusted base and known holes](docs/security/THREAT_MODEL.md)
 - [Production readiness and gap plan](docs/roadmap/PRODUCTION-READINESS.md)
-- [Latest qualification report](docs/reports/GOAL-WAVE-3-REPORT.md)
+- [Latest qualification report](docs/reports/T10-2026-12-23.md)
 - [RFC index](docs/rfc/README.md)
-- [Original ADR register](docs/adr/README.md) — all proposed
+- [Original ADR register](docs/adr/README.md) — 001, 003, 010, 017 accepted; the rest proposed
 - [MVP-0a/0b/0c integration](docs/mvp/INTEGRATION-0abc.md)
 - [MVP-0d report](docs/mvp/MVP-0d-REPORT.md)
 - [Contributing](CONTRIBUTING.md)

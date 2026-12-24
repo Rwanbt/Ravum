@@ -39,6 +39,8 @@
 
 ```rv
 // POSITIF — seul contrat : la sémantique observable
+use std::io;
+
 fn main() { io::println("hello"); }        // affiche "hello\n", code 0
 ```
 
@@ -95,6 +97,8 @@ codegen::generate(&CheckedProgram, GenOptions) -> Result<String, CodegenError>
 
 ```rv
 // POSITIF — source, et code généré attendu (extrait, non contractuel)
+use std::io;
+
 fn main() { io::println("ok"); }
 
 // // rv: src/main.rv:2

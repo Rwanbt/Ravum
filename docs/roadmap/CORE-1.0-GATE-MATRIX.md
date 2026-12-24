@@ -1,4 +1,4 @@
-# Ravum Core 1.0 — registre unique des gates T0–T12
+# Ravum Core 1.0 — registre unique des gates T0–T19
 
 > **Registre de suivi, pas un certificat.** Un seul tableau fait foi pour l'état
 > des gates. Aucun `PASS` n'y est écrit sans preuve exécutée, liée à un SHA et
@@ -9,6 +9,27 @@
 > n'est jamais converti automatiquement en `PASS`.
 
 ## État courant
+
+**24 décembre 2026 — revue interne par agents (ce n'est pas un audit externe).**
+Elle a trouvé des défauts que les contrôles verts ne détectaient pas ; les
+corrections sont dans les PR #367, #368 et #369 (`dev` `c08800e`). Aucun état de
+gate n'est changé par cette note.
+
+Encore ouvert :
+
+- récursion non bornée acceptée en profil `rt` (ADR-003 accepté non entièrement
+  tenu) et plantage possible d'un bloc DSP natif : décision du responsable
+  attendue ;
+- délais réseau et longueur de ligne non bornés : décision du responsable
+  attendue ;
+- `must_audit.py` à `c08800e` : 8 énoncés MUST testables sans FeatureId
+  (STD-6.9, STD-22.1 à 22.7), ce qui ne correspond plus au texte de la ligne T2.
+
+Mesures à `c08800e` (Linux x86_64, rustc 1.95.0) : conformance 901 PASS / 0 FAIL
+/ 2 SKIP (périmètre build 346/346) ; 2 785 tests réussis, 0 échec, 24 ignorés ;
+parité 205/205, 3 refus. Pour ADR-010, dont le texte garde les chiffres de sa
+ratification, les valeurs courantes sont : IR `ravum-ir-1.29`, recensement
+172/174 (refus : deux appels `extern`).
 
 **23 décembre 2026 — [qualification Linux de la PR #342](../reports/T10-2026-12-23.md)** :
 sur `691fa74`, 2 694 tests workspace réussis, 0 échec, 20 ignorés ;
@@ -92,101 +113,9 @@ commandes.
 
 ## 3. Détail par gate
 
-### T0 — Fondations et sécurité du socle — `PASS`
-
-Inchangé. Suites `overlay`, `git_publication`, `git_publication_crash`,
-`journal_durability`, `cycle_integration`, `merge_strategies`,
-`transient_verification` vertes, plus le scénario
-`publication → snapshot → même fichier → publication`.
-
-### T1 — Architecture du compilateur et bootstrap — `PARTIAL`
-
-Voie B réellement utilisée par `build`/`run`/`test` ; voie A opérationnelle ;
-parité A/B antérieure `MATCH` sur 4 programmes. **La voie C (backend natif
-direct) est hors périmètre 1.0** (décision A3) : le gate est évalué sur « voies A
-et B comparées, B retenue pour 1.0 ». Le verdict reste `PARTIAL` : ce changement
-de formulation ne prouve rien de nouveau. Décision humaine D2.
-
-### T2 — Spécification formelle — `PARTIAL` (dénominateur MUST ouvert)
-
-Le tableau de la §2 fait foi : `PARTIAL`, parce que le critère `188/188`
-FeatureIds ne mesure pas les **811 énoncés MUST** (467 atteignables, 344 non
-mappés) — c'est la décision humaine **D10**, pas un défaut de tests. Passe de
-traçabilité complète dans
-[`docs/qualification/T2-FINDINGS.md`](../qualification/T2-FINDINGS.md).
-
-- **188/188** règles tracées vers un cas ou une exemption déclarée et
-  structurellement vérifiée ; **1 règle non testable** (`F-META-006`), exemptée
-  dans [`tools/coverage_exemptions.json`](../../tools/coverage_exemptions.json)
-  avec raison, référence normative, approbateur, date et condition de réexamen.
-- **Aucun cas n'échoue** : les codes émis hors registre ont été alignés sur
-  `diagnostics.md` §3 ; les codes légitimes ont été enregistrés, pas remplacés.
-- **Aucun cas assoupli** : `expect_codes` vient de la spec, jamais de la sortie
-  du compilateur.
-
-### T3 — Frontend — `PASS`
-
-Lexer/parser/AST réels, récupération, garde-fous, formateur idempotent, corpus
-négatif, interfaces LSP effectives. Fuzz complet rejoué (249 054 entrées lexer /
-parser, 100 000 itérations sema, 0 échec). Miri rejoué en CI Linux. Aucun code
-hors registre ne subsiste.
-
-### T4 — Sécurité mémoire, ownership, effets — `BLOCKED`
-
-Le contrat exige un **auditeur humain indépendant**. Un audit mené par un autre
-agent reste un audit interne. Dossier prêt pour l'auditeur :
-[`docs/audit/AUDIT-BRIEF.md`](../audit/AUDIT-BRIEF.md).
-
-### T5 — Codegen, ABI, exécution native — `PASS`
-
-Binaires natifs réels Windows (smoke 43 PASS) et Linux (CI). Portée : Windows
-x86-64 + Linux x86-64 sur le corpus et les exemples. Non revendiqué : ABI stable,
-macOS, ARM, sanitizers.
-
-### T6 — Runtime, stdlib, FFI — `PARTIAL`
-
-`core/io/fs/string/vec/math`, FFI minimale scalaire (`extern "C"`, `unsafe`,
-primitifs, effets `ffi`/`unsafe`, refus hors `unsafe`) ; frontière C-FFI-1 à
-C-FFI-10 approuvée (D7, S4). Threads, réseau, async, temps réel dur explicitement
-`UNSUPPORTED`.
-
-### T7 — Environnement de développement — `PASS`
-
-Extension réelle `tools/vscode-ravum`, LSP en stdio, 10 tests d'intégration dans
-un VS Code réel, harnais stabilisé (budgets 300 s/180 s, barrière de
-disponibilité LSP), 10/10 au repos et sous charge, job CI `vscode-e2e` vert.
-Risque résiduel : flakiness E2E ordinaire, pas de couverture Windows/macOS du job.
-
-### T8 — Compilation continue et hot reload — `PARTIAL`
-
-`watch` recompile et redémarre ; pas de préservation d'état ; contrat
-d'invalidation mesuré (36 éditions incrémentales). Le bloc DSP est reporté à la
-1.1 (A2). T8 reste `PARTIAL`.
-
-### T9 — Applications réelles `.rv` — `PARTIAL`
-
-10 verticales exécutées, plus le service HTTP + SQLite `packages/http-notes`
-(2026-11-19, D-19-8 ; `crates/ravum-lang-cli/tests/http_notes.rs`, Linux,
-macOS et Windows). Bloc DSP `.rv` dans l'hôte réel : `tests/dsp_block.rs` ;
-le vertical `examples/dsp-gain-iir` n'y est pas encore branché.
-
-### T10 — Qualification intensive et audits — `PARTIAL`
-
-Voir la [qualification du 23 décembre](../reports/T10-2026-12-23.md) pour les commandes, les SHA et les exclusions. La qualification du candidat final et l’audit externe restent ouverts.
-
-### T11 — Performance, distribution, supply chain — `PARTIAL`
-
-SBOM SPDX-2.3 reproductible, checksums, manifeste de provenance, licence
-réconciliée, build bit-à-bit mesuré, reproductibilité sur deux runners
-`ubuntu-latest` (même image, même toolchain), contrat d'installateur Linux,
-mécanisme de signature OpenSSH qualifié. **Aucune clé de projet ni ancre de
-confiance** : la custody reste D9. T11 reste `PARTIAL`.
-
-### T12 — Dogfood, audit final, RC — `BLOCKED`
-
-Dossier de RC interne complet. Absents : dogfooding par des agents n'ayant pas
-développé le compilateur, et Go/No-Go humain. Verdict plafonné à
-`CORE_RC_CANDIDATE`, jamais `RELEASED`.
+L'état, les preuves et les manques de chaque gate sont dans le tableau du §2. Le
+détail rédigé avant les décisions V1/V2, devenu contradictoire avec ce tableau,
+est [archivé](archive/CORE-1.0-GATE-DETAIL-PRE-V1.md).
 
 ## 4. Décisions humaines restantes
 
@@ -197,7 +126,7 @@ développé le compilateur, et Go/No-Go humain. Verdict plafonné à
 | D3 | Fusion dans `main` et publication | **RÉSOLUE (2026-11-12)** : fusion sans release (PR #101 → `dev` `a2b8db5`, PR #104 → `main` `94f3ac4`) ; **aucun tag, aucune release, aucune signature** |
 | D4 | Audit externe (T4/T10/T12) | **TRANCHÉE (2026-12-23)** : souhaitable, non bloquant (DEC-1223-10) ; aucun audit réalisé |
 | D5 | Périmètre Tier 1 | **PARTIELLE** : Windows local + Linux CI ; macOS CI Tier 2 ajouté et vert |
-| D6 | Périmètre des fonctionnalités universelles | **RÉSOLUE (2026-11-11)** : toute extension est une version 1.x ; A2/A3 (2026-11-14) précisent le périmètre 1.0 |
+| D6 | Périmètre des fonctionnalités universelles | **RÉSOLUE (2026-11-11)** : toute extension est une version 1.x ; A2/A3 (2026-11-14) ont été annulés le 2026-11-19 (V1-Q1) |
 | D7 | Ratification de la frontière `unsafe`/FFI | **APPROUVÉE pour la frontière scalaire (2026-11-14, S4)** : `SAFETY.md` C-FFI-1 à 10 ; l'audit externe (D4) reste requis |
 | D8 | Arbitrage des codes de diagnostic | **RÉSOLUE** : « tout code absent est interdit » |
 | D9 | Custody de la clé de signature | **REPORTÉE** : procédure proposée [`KEY-CUSTODY.md`](../release/KEY-CUSTODY.md) |
