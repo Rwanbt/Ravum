@@ -804,7 +804,7 @@ pub fn response_body(response: &HttpResponse) -> String effects(alloc)
 | ID | Sémantique | Niveau |
 |---|---|---|
 | STD-19.1 | `read_request`, `respond`, `get` et `post` portent l'effet `net` ; il est interdit au point d'entrée de `pure` et de `rt`. | MUST |
-| STD-19.2 | `read_request` et `read_request_async` lisent une ligne `MÉTHODE /chemin HTTP/1.1` (ou `HTTP/1.0`), les en-têtes jusqu'à la ligne vide, puis un corps de `Content-Length` octets (0 sans en-tête). Une ligne ou un chemin malformé, une autre version, ou `Transfer-Encoding` (dont `chunked`) rendent `Err`. | MUST |
+| STD-19.2 | `read_request` et `read_request_async` lisent une ligne `MÉTHODE /chemin HTTP/1.1` (ou `HTTP/1.0`), les en-têtes jusqu'à la ligne vide, puis un corps de `Content-Length` octets (0 sans en-tête). Une ligne ou un chemin malformé, une autre version, ou `Transfer-Encoding` (dont `chunked`), ou plusieurs en-têtes `Content-Length`, rendent `Err`. | MUST |
 | STD-19.3 | Limites fixes : une ligne ≤ 8 KiB, au plus 100 en-têtes, un corps ≤ 16 MiB ; au-delà, `Err`. Les octets de la ligne, des en-têtes et du corps doivent être de l'UTF-8 strict, sinon `Err`. | MUST |
 | STD-19.4 | `header(request, nom)` compare les noms sans tenir compte de la casse ASCII et rend la valeur sans blancs en tête ni en queue, ou `None`. | MUST |
 | STD-19.5 | `respond` et `respond_async` écrivent une seule réponse complète : ligne de statut, `Content-Type`, `Content-Length`, `Connection: close`, puis le corps. Un statut hors de `100..=999` ou un `content_type` contenant `\r` ou `\n` rend `Err` (pas d'injection d'en-tête). | MUST |

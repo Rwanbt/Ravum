@@ -798,6 +798,10 @@ mod tests {
                 "body too large",
             ),
             (
+                "POST / HTTP/1.1\nContent-Length: 1\ncontent-length: 1\n\nx".into(),
+                "duplicate Content-Length",
+            ),
+            (
                 "POST / HTTP/1.1\nTransfer-Encoding: chunked\n\n".into(),
                 "Transfer-Encoding is not supported",
             ),
