@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -117,3 +117,49 @@ fn the_compiler_never_runs_inside_the_project() {
         );
     }
 }
+
+/// Runs `ravum-lang` under a process id that is known beforehand, after planting
+/// `plant` (a shell command that may use `$$`).
+fn with_known_pid(directory: &Path, plant: &str, args: &str) -> Output {
+    Command::new("/bin/sh")
+        .current_dir(directory)
+        .arg("-c")
+        .arg(format!("{plant}\nexec \"$BIN\" {args}"))
+        .env("BIN", env!("CARGO_BIN_EXE_ravum-lang"))
+        .output()
+        .expect("run ravum-lang")
+}
+
+#[test]
+fn temporary_files_do_not_follow_planted_links() {
+    let scratch = Scratch::new("temp");
+    let victim = scratch.root.join("victim");
+    fs::write(&victim, "untouched").expect("write victim");
+
+    let plant = format!("ln -s '{}' .ravum.lock.tmp-$$", victim.display());
+    let output = with_known_pid(&scratch.app(), &plant, "check .");
+    assert_eq!(
+        fs::read_to_string(&victim).expect("victim"),
+        "untouched",
+        "lockfile: {}",
+        text(&output)
+    );
+
+    let source = scratch.app().join("src/main.rv");
+    fs::write(&source, "fn   main() {}\n").expect("unformatted source");
+    let plant = format!("ln -s '{}' src/.main.rv.tmp-$$", victim.display());
+    let output = with_known_pid(&scratch.app(), &plant, "fmt src/main.rv");
+    assert_eq!(
+        fs::read_to_string(&victim).expect("victim"),
+        "untouched",
+        "fmt: {}",
+        text(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(&source).expect("formatted source"),
+        "fn main() {}\n",
+        "{}",
+        text(&output)
+    );
+}
+

@@ -7,7 +7,10 @@
 use crate::identity::sha256_hex;
 use crate::UnitStatus;
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::RandomState;
 use std::collections::BTreeMap;
+use std::hash::BuildHasher;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 /// One direct extern passed to `rustc --extern name=<artifact>`.
@@ -86,11 +89,28 @@ impl VerdictArchive {
         }
         let bytes = serde_json::to_vec_pretty(&self.entries)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, bytes)?;
-        std::fs::rename(&temporary, &self.path)?;
-        Ok(())
+        replace_with(&self.path, &bytes)
     }
+}
+
+/// Writes a new temporary sibling, then renames it over `path`. The sibling is
+/// created exclusively under a random name: no existing link is ever followed.
+fn replace_with(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // `RandomState` is keyed from the system's random source.
+    let suffix = RandomState::new().hash_one(std::process::id());
+    let temporary = path.with_extension(format!("tmp-{suffix:016x}"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let result = file.write_all(bytes).and_then(|()| {
+        drop(file);
+        std::fs::rename(&temporary, path)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Content-addressed artifact store (`artifacts/<sha>.rmeta`).
@@ -121,9 +141,7 @@ impl ArtifactStore {
             return Ok(sha);
         }
         std::fs::create_dir_all(&self.root)?;
-        let temporary = self.root.join(format!("{sha}.tmp"));
-        std::fs::write(&temporary, bytes)?;
-        std::fs::rename(&temporary, &path)?;
+        replace_with(&path, bytes)?;
         Ok(sha)
     }
 
@@ -136,5 +154,25 @@ impl ArtifactStore {
         } else {
             None
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn storing_does_not_follow_a_planted_temporary_link() {
+        let dir = std::env::temp_dir().join(format!("ravum-unit-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ArtifactStore::new(dir.clone()).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"untouched").unwrap();
+        let name = format!("{}.tmp", sha256_hex(b"payload"));
+        std::os::unix::fs::symlink(&victim, dir.join(name)).unwrap();
+        let sha = store.store(b"payload").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        assert_eq!(store.load_verified(&sha).unwrap(), b"payload");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

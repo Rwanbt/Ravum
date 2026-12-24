@@ -5,7 +5,6 @@
 //! asked for an explicit output path.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 pub const EXIT_OK: i32 = 0;
@@ -56,25 +55,8 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 pub fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "ravum.tmp".to_string());
-    let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(contents)?;
-        let _ = file.sync_all();
-        drop(file);
-        fs::rename(&tmp, path)
-    })();
-    if let Err(e) = result {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("cannot write `{}`: {e}", path.display()));
-    }
-    Ok(())
+    ravum_lang_sema::loader::atomic_write(path, contents)
+        .map_err(|e| format!("cannot write `{}`: {e}", path.display()))
 }
 
 /// Publish `source` at `target` with a single atomic rename.
