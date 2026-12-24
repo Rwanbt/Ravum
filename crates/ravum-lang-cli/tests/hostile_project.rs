@@ -188,3 +188,23 @@ fn linked_output_directories_are_refused() {
         );
     }
 }
+
+#[test]
+fn a_file_name_cannot_add_lines_to_the_generated_rust() {
+    let scratch = Scratch::new("name");
+    let file = scratch.root.join("a\nconst INJECTED: () = ();\n.rv");
+    fs::write(&file, "fn main() {\n    let v: i32 = 1;\n}\n").expect("write source");
+    let generated = scratch.root.join("generated.rs");
+    let output = ravum(&scratch.root, &["build"])
+        .arg(&file)
+        .arg("--emit-rust")
+        .arg(&generated)
+        .output()
+        .expect("run ravum-lang");
+    assert!(output.status.success(), "{}", text(&output));
+    let rust = fs::read_to_string(&generated).expect("generated Rust");
+    assert!(
+        !rust.lines().any(|line| line.starts_with("const INJECTED")),
+        "the file name reached the code"
+    );
+}
