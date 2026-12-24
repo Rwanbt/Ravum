@@ -35,6 +35,8 @@ fn main() { let m = Mutex::new(0); }
 fn f() { let x = async { 1 }; }
 // NÉGATIF — E-EFF-PROFILE (async sous le profil pure)
 async fn g() -> i64 effects(async) { 1 }
+use std::task;
+fn main() -> () effects(async, alloc) { let y = task::block_on(g()); }
 ```
 
 ## 2. Ce que le langage ne promet pas
@@ -92,6 +94,11 @@ Une extension concurrence ne peut être envisagée que si **toutes** les conditi
 ## 6. `async fn`, `.await` et `std::task` (phase 2, D-19-9)
 
 ```rv
+use std::io;
+use std::task;
+
+async fn worker() -> () effects(async) {}
+
 async fn double(x: i64) -> i64 effects(async) { x * 2 }
 
 async fn run() -> i64 effects(async) {
@@ -100,7 +107,7 @@ async fn run() -> i64 effects(async) {
     double(21).await
 }
 
-fn main() -> () effects(io, async) {
+fn main() -> () effects(io, async, alloc) {
     let r: i64 = task::block_on(run());
     io::println(&r.to_string());
 }
