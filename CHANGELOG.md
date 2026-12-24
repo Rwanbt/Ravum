@@ -32,6 +32,18 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- `ravum-daemon` starts `rustc` outside its current directory, so a project's
+  `rust-toolchain(.toml)` no longer chooses the compiler.
+- LSP rename refuses a new name already used in an edited file (duplicate,
+  shadowing, capture).
+- A generic function can no longer send a reference or a `Future` through a
+  channel (STD-18.1).
+- The array byte limit counts the fields of named types, and comparing through
+  a reference (`*r == "a"`) is no longer refused as a move.
+- Diagnostics of a file in the current directory show `u.rv`, not `.u.rv`.
+- The HTTP parser rejects a message with several `Content-Length` headers.
+- The JIT scheduler accessors borrow the call context instead of returning
+  unbounded references.
 - `lint --deny` with an unknown warning code is a usage error instead of a
   silent success.
 - `check` refuses `-(-2147483648)` and its other widths (TYP-13.10) and arrays of
