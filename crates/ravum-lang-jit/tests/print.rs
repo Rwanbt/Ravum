@@ -185,3 +185,20 @@ fn a_string_building_entry_is_hot_swapped() {
     let (_, out) = rt.run_nullary_with_output(engine.messages());
     assert_eq!(out.stdout, "v2-ok\n");
 }
+
+#[test]
+fn a_huge_replace_faults_and_the_engine_runs_the_next_edit() {
+    let bomb = "fn main() -> () effects(alloc) {\n    let mut s = String::from(\"a\");\n    let mut k: i64 = 0;\n    while k < 20 {\n        let c = s.clone();\n        s.push_str(c.as_str());\n        k = k + 1;\n    }\n    let t = s.replace(\"a\", s.as_str());\n}\n";
+    let ir = compile_source(bomb).unwrap();
+    let (interp, _) = run_with_output(&ir, "main", DEFAULT_STEPS * 10);
+    assert_eq!(interp.render(), "fault: heap limit");
+    let (mut engine, mut rt) = HotEngine::start(&ir, "main").unwrap();
+    assert_eq!(
+        rt.run_nullary(engine.messages()).render(),
+        "fault: heap limit"
+    );
+    let fixed = compile_source("fn main() -> () effects() {}\n").unwrap();
+    engine.update(&fixed).unwrap();
+    assert!(rt.poll());
+    assert_eq!(rt.run_nullary(engine.messages()).render(), "value () ()");
+}
