@@ -109,6 +109,14 @@ const STMTS: &[&str] = &[
     "let mut k2: i64 = 0; while k2 < 2 { for x in &mut v { x.a += k2; } k2 += 1; }",
     "for x in &v { s.push_str(x.s.as_str()); }",
     "for x in &v { s = x.s; } // bad: move out of a borrow",
+    "let q = s.as_str() == \"a\"; s.push_str(\"{t}\"); io::println(&q.to_string());",
+    "io::println(string::join(&s.split(s.as_str()), \"{t}\").as_str());",
+    "let q = (if {k} > 3 { s.as_str() } else { \"{t}\" }) == { s.push_str(\"{t}\"); \"a\" }; // bad: write under a view",
+    "s.push_str(s.as_str()); // bad: view of the receiver",
+    "v[{i}].a = v.len() as i64;",
+    "v[v.len() - 1] = Item { a: {k}, s: String::new() }; // bad: index reads the written Vec",
+    "v[{ v.clear(); 0 }].a = {k}; // bad: index mutates the indexed Vec",
+    "let q = v[{i}].a + v[v.len() - 1].a; io::println(&q.to_string());",
 ];
 
 fn instantiate(t: &str, rng: &mut Rng) -> String {
@@ -412,5 +420,231 @@ fn ownership_fuzz_long() {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(200),
+    );
+}
+
+// ------------------------------------------------------ views and indexing
+
+/// One cell of the generated matrix: a whole program around one statement.
+fn matrix_program(stmt: &str) -> String {
+    format!(
+        "use std::io;
+use std::string;
+fn text_and_mut(a: &str, m: &mut String) -> () effects(io, alloc) {{ m.push_str(\"zzzz\"); io::println(a); }}
+fn text_and_owned(a: &str, m: String) -> () effects(io) {{ io::println(a); io::println(m.as_str()); }}
+fn slice_and_mut(a: &[i64], m: &mut Vec<i64>) -> () effects(io, alloc) {{ m.push(1); io::println(a.len().to_string().as_str()); }}
+fn mutate(v: &mut Vec<i64>) -> usize effects(alloc) {{ v.push(1); return 0; }}
+fn mutate_s(s: &mut String) -> &str effects(alloc) {{ s.push_str(\"x\"); return \"a\"; }}
+fn last(v: &Vec<i64>) -> usize effects() {{ return v.len() - 1; }}
+fn maybe(m: &Map<String, String>) -> Option<usize> effects(alloc) {{ let n = m.get(&String::from(\"k\"))?.len(); return Some(n); }}
+fn main() -> () effects(io, alloc) {{
+    let mut s = String::from(\"abc\");
+    let mut t = String::from(\"d\");
+    let mut v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    let mut m: Map<String, String> = Map::new();
+    let _o = m.insert(String::from(\"k\"), String::from(\"abc\"));
+    let c = true;
+    {stmt}
+    io::println(t.as_str());
+}}
+"
+    )
+}
+
+fn view_statements() -> Vec<String> {
+    // Views of `s`; every consumer below places a use of `s` after the view.
+    let views = [
+        "s.as_str()",
+        "&s",
+        "{ s.as_str() }",
+        "if c { s.as_str() } else { \"q\" }",
+        "match c { true => s.as_str(), false => \"q\" }",
+        "match &s { x => x.as_str() }",
+        "unsafe { s.as_str() }",
+        "s.as_str().as_str()",
+        "{ let u = String::from(\"u\"); u.as_str() }",
+        "String::from(\"tmp\").as_str()",
+    ];
+    let mutators = [
+        "{ s.push_str(\"yyyyyyyy\"); \"a\" }",
+        "mutate_s(&mut s)",
+        "{ t = s; \"a\" }",
+        "{ s = String::from(\"n\"); \"a\" }",
+        "{ t.push_str(\"a\"); \"a\" }",
+    ];
+    let mut out = Vec::new();
+    for view in views {
+        out.push(format!("text_and_mut({view}, &mut s);"));
+        out.push(format!("text_and_owned({view}, s);"));
+        out.push(format!("text_and_mut({view}, &mut t);"));
+        out.push(format!("io::println({view});"));
+        for mutator in mutators {
+            out.push(format!(
+                "let b = ({view}) == {mutator}; io::println(b.to_string().as_str());"
+            ));
+            out.push(format!(
+                "let b = {mutator} == ({view}); io::println(b.to_string().as_str());"
+            ));
+            out.push(format!("assert_eq({view}, {mutator});"));
+            out.push(format!(
+                "let b = ({view}).contains({mutator}); io::println(b.to_string().as_str());"
+            ));
+        }
+        out.push(format!(
+            "let n = ({view}).len(); s.push_str(\"a\"); io::println(n.to_string().as_str());"
+        ));
+        out.push(format!("if ({view}) == \"abc\" {{ s.push_str(\"a\"); }}"));
+        out.push(format!(
+            "match ({view}).len() {{ 3 => s.push_str(\"a\"), _ => {{}} }}"
+        ));
+        out.push(format!(
+            "match {view} {{ \"abc\" => s.push_str(\"a\"), _ => {{}} }}"
+        ));
+    }
+    for mutator in mutators {
+        out.push(format!(
+            "let b = s == {mutator}; io::println(b.to_string().as_str());"
+        ));
+        out.push(format!(
+            "let b = {mutator} == s; io::println(b.to_string().as_str());"
+        ));
+        out.push(format!("assert_eq(s, {mutator});"));
+    }
+    out.push("slice_and_mut(v.as_slice(), &mut v);".into());
+    out.push("slice_and_mut(&v, &mut v);".into());
+    out.push("let n = v.as_slice().len(); v.push(2); io::println(n.to_string().as_str());".into());
+    out.push(
+        "let b = v.as_slice()[mutate(&mut v)] == 1; io::println(b.to_string().as_str());".into(),
+    );
+    out.push("let n = v.as_slice()[0]; v.push(n);".into());
+    for key in [
+        "m.get(&String::from(\"k\"))",
+        "m.get_mut(&String::from(\"k\"))",
+    ] {
+        out.push(format!("match {key} {{ Some(x) => {{ let _o = m.insert(String::from(\"z\"), String::new()); io::println(x.as_str()); }} None => {{}} }}"));
+        out.push(format!("text_and_owned({key}.unwrap().as_str(), {{ let _o = m.remove(&String::from(\"k\")); String::new() }});"));
+        out.push(format!("let b = {key}.unwrap().as_str() == {{ m = Map::new(); \"a\" }}; io::println(b.to_string().as_str());"));
+        out.push(format!("let n = {key}.unwrap().len(); let _o = m.remove(&String::from(\"k\")); io::println(n.to_string().as_str());"));
+    }
+    for body in [
+        "match s.as_str() { x => { s.push_str(\"yyyyyyyy\"); io::println(x); } }",
+        "match s.as_str() { x => { t = s; io::println(x); } }",
+        "match v.as_slice() { x => { v.push(3); io::println(x.len().to_string().as_str()); } }",
+        "text_and_mut(match s.as_str() { x => x }, &mut s);",
+        "match s.as_str() { \"abc\" => io::println(\"ok\"), _ => {} } s.push_str(\"a\");",
+        "let n = *m.get(&String::from(\"k\")).unwrap().len().to_string().as_str() == *\"3\"; io::println(n.to_string().as_str()); s.push_str(\"a\");",
+        "text_and_mut(s.as_str(), &mut t); s.push_str(\"a\");",
+        "let b = s.as_str() == \"abc\"; s.push_str(\"a\"); io::println(b.to_string().as_str());",
+        "let b = s == t; t.push_str(\"a\"); io::println(b.to_string().as_str());",
+    ] {
+        out.push(body.to_string());
+    }
+    out.push("let n = maybe(&m).unwrap_or(0); let _o = m.remove(&String::from(\"k\")); io::println(n.to_string().as_str());".into());
+    out
+}
+
+fn index_statements() -> Vec<String> {
+    let indexes = [
+        "0",
+        "v.len() - 1",
+        "last(&v)",
+        "{ v.clear(); 0 }",
+        "{ v.push(7); 0 }",
+        "mutate(&mut v)",
+        "{ let w = v; 0 }",
+        "{ v = Vec::new(); 0 }",
+        "v.pop().unwrap_or(0) as usize",
+        "v[0] as usize",
+    ];
+    let mut out = Vec::new();
+    for index in indexes {
+        out.push(format!("v[{index}] = 5;"));
+        out.push(format!("v[{index}] += 5;"));
+        out.push(format!(
+            "let x = v[{index}]; io::println(x.to_string().as_str());"
+        ));
+        out.push(format!(
+            "let b = v[{index}] == 1; io::println(b.to_string().as_str());"
+        ));
+        out.push(format!(
+            "let r = v[{index}].wrapping_add(1); io::println(r.to_string().as_str());"
+        ));
+        out.push(format!("v.push(v[{index}]);"));
+    }
+    for index in [
+        "0",
+        "g.len() - 1",
+        "{ g.clear(); 0 }",
+        "{ g.push(Vec::new()); 0 }",
+    ] {
+        let setup = "let mut g: Vec<Vec<i64>> = Vec::new(); g.push(Vec::new()); g[0].push(1);";
+        out.push(format!("{setup} g[{index}].push(2);"));
+        out.push(format!("{setup} g[{index}][0] = 2;"));
+        out.push(format!("{setup} g[0][{index}] = 2;"));
+        out.push(format!("{setup} slice_and_mut(&v, &mut g[{index}]);"));
+        out.push(format!(
+            "{setup} let n = g[{index}].len(); io::println(n.to_string().as_str());"
+        ));
+    }
+    for index in ["0", "a.len() - 1", "{ a = [0, 0]; 0 }", "{ a[0] = 9; 0 }"] {
+        let index = index.replace("a.len() - 1", "1");
+        out.push(format!("let mut a = [1, 2]; a[{index}] = 5;"));
+        out.push(format!("let mut a = [1, 2]; a[{index}] += 5;"));
+        out.push(format!(
+            "let mut a = [1, 2]; let x = a[{index}]; io::println(x.to_string().as_str());"
+        ));
+    }
+    out
+}
+
+/// `check` accepts => the generated Rust compiles, over every view form and
+/// index expression against every conflicting use (OWN-3.7, OWN-3.11).
+#[test]
+fn views_and_index_expressions_accepted_programs_compile() {
+    let statements: Vec<String> = view_statements()
+        .into_iter()
+        .chain(index_statements())
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let accepted = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(statement) = statements.get(i) else {
+                    break;
+                };
+                let label = format!("m{i}");
+                let Ok(rust) = ravum_check(&matrix_program(statement), &label) else {
+                    continue;
+                };
+                accepted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let Err(error) = rustc_run(&rust, &label) {
+                    let head: String = error.lines().take(1).collect();
+                    failures
+                        .lock()
+                        .unwrap()
+                        .push(format!("{statement}  -> {head}"));
+                }
+            });
+        }
+    });
+    let accepted = accepted.into_inner();
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
+    eprintln!(
+        "view/index matrix: {} programs, {accepted} accepted, {} failure(s)",
+        statements.len(),
+        failures.len()
+    );
+    assert!(accepted > 0 && accepted < statements.len());
+    assert!(
+        failures.is_empty(),
+        "accepted by Ravum, rejected by rustc ({}):\n{}",
+        failures.len(),
+        failures.join("\n")
     );
 }

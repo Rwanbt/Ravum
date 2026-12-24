@@ -90,6 +90,8 @@ fn h(p: &Point) -> &f64 { return &p.x; }
 | OWN-3.10 | Les prêts qui ne se recouvrent pas (chemins disjoints du même agrégat) ne sont **pas** en conflit : `f(&mut p.x, &mut p.y)` est accepté. | MUST |
 | OWN-3.11 | Déplacer un chemin pendant qu'il est prêté (ou prêter un chemin pendant qu'il est déplacé) est un conflit (`E-OWN-BORROW-CONFLICT`) : `f(&x, x)` est refusé. | MUST |
 | OWN-3.12 | Le conflit est évalué **par instruction**, pas par région : `{ let a = &mut x; }` puis `{ let b = &mut x; }` est accepté (deux instructions distinctes). | MUST |
+| OWN-3.18 | Une **vue** (`as_str`, `as_slice`, coercition de référence, `get`/`get_mut` de `Map` et `Arena`, et ce qui en dérive) garde le prêt de ce qu'elle regarde tant que sa valeur est utilisée dans l'instruction : argument d'appel, opérande de comparaison, chaîne de méthodes, valeur d'un bloc, d'un `if` ou d'un `match`, motif qui la lie. OWN-3.7, OWN-3.8 et OWN-3.11 s'appliquent. Un bloc ou un bras ne peut pas produire une vue d'une valeur qu'il détruit : `E-OWN-REF-ESCAPE`. | MUST |
+| OWN-3.19 | Pendant l'évaluation d'un index, la base indexée est **prêtée** : en partage pour une lecture (`v[v.len() - 1]` est accepté) ; exclusivement quand l'élément d'un `Vec` est écrit ou emprunté `&mut` (`v[v.len() - 1] = e` est refusé : calculer l'index d'abord). Modifier ou déplacer la base dans son propre index est `E-OWN-BORROW-CONFLICT`. | MUST |
 
 Code : `E-OWN-BORROW-CONFLICT` (span : le second emprunt, avec une note sur le premier).
 
@@ -466,7 +468,7 @@ L'ordre suivant est **normatif** pour que deux implémentations produisent les m
 |---|---|---|
 | 1. Initialisation | OWN-4.* | `E-OWN-UNINIT` |
 | 2. Move / use-after-move / double move / partiel | OWN-5.* | `E-OWN-USE-AFTER-MOVE`, `E-OWN-DOUBLE-MOVE`, `E-OWN-PARTIAL-MOVE`, `E-OWN-PARTIAL-MOVE` |
-| 3. Borrows et conflits | OWN-3.1–3.12 | `E-OWN-BORROW-CONFLICT` |
+| 3. Borrows et conflits | OWN-3.1–3.12, OWN-3.18, OWN-3.19 | `E-OWN-BORROW-CONFLICT` |
 | 4. Non-échappement, params | OWN-3.13–3.17, OWN-6.* | `E-OWN-REF-ESCAPE`, `E-OWN-MOVE-OUT-OF-BORROW` |
 | 5. Drop, ordre, `drop()` | OWN-8.*, OWN-9.* | `E-UNSUPPORTED-DROP-IMPL` |
 | 6. unsafe / pointeurs bruts | OWN-10.* | `E-UNSUPPORTED-UNSAFE`, `E-UNSUPPORTED-UNSAFE`, `E-UNSUPPORTED-EXTERN` |

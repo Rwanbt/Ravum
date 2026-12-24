@@ -14,6 +14,8 @@ impl<'a> OwnChecker<'a> {
             state: State::default(),
             loans: Vec::new(),
             loan_floor: 0,
+            carried: Vec::new(),
+            exclusive_place: false,
             next_slot: 0,
             emit: true,
             depth: 0,
@@ -46,6 +48,8 @@ impl<'a> OwnChecker<'a> {
         self.budget_hit = false;
         self.too_deep = false;
         self.call_depth = 0;
+        self.carried.clear();
+        self.exclusive_place = false;
 
         self.push_scope();
         let mut params: Vec<(String, Type)> = Vec::new();
@@ -230,6 +234,14 @@ impl<'a> OwnChecker<'a> {
                 if fn_body && self.is_nonstatic_ref(tail) {
                     self.report_ref_escape(tail.span, "retournée");
                 }
+                if !fn_body && self.may_borrow(tail) {
+                    let locals: Vec<SlotId> = self
+                        .scopes
+                        .last()
+                        .map(|scope| scope.iter().map(|(_, slot)| *slot).collect())
+                        .unwrap_or_default();
+                    self.keep_tail_loans(self.loan_floor, &locals, tail.span);
+                }
                 self.loans.truncate(self.loan_floor);
             }
         } else {
@@ -379,6 +391,44 @@ impl<'a> OwnChecker<'a> {
         self.loan_floor = outer;
     }
 
+    /// Whether the value of `expr` may borrow from a place (a view, or an
+    /// aggregate holding one): a `&'static str` borrows nothing.
+    pub(super) fn may_borrow(&self, expr: &Expr) -> bool {
+        super::checker_b::holds_reference(&self.expr_type(expr)) && !self.is_static_ref(expr)
+    }
+
+    /// The loans taken since `start` back the value leaving a scope: they stay
+    /// in force for the enclosing instruction, and none may borrow a value
+    /// that dies with the scope.
+    fn keep_tail_loans(&mut self, start: usize, locals: &[SlotId], span: Span) {
+        let loans = self.loans.get(start..).unwrap_or_default().to_vec();
+        if loans.iter().any(|loan| {
+            locals.contains(&loan.place.slot) && !loan.place.steps.contains(&Step::Deref)
+        }) {
+            self.report_ref_escape(span, "retournée");
+        }
+        self.carried.extend(loans);
+    }
+
+    /// A construct with a value (block, `if`, `match`): the loans behind that
+    /// value outlive the construct.
+    fn value_construct(&mut self, expr: &Expr, analyse: impl FnOnce(&mut Self)) {
+        let outer = std::mem::take(&mut self.carried);
+        self.nested(analyse);
+        let carried = std::mem::replace(&mut self.carried, outer);
+        if self.may_borrow(expr) {
+            self.loans.extend(carried);
+        }
+    }
+
+    /// Release the loans taken since `start` when the value of `expr` borrows
+    /// nothing.
+    fn end_loans_unless_borrowed(&mut self, expr: &Expr, start: usize) {
+        if !self.may_borrow(expr) {
+            self.loans.truncate(start.max(self.loan_floor));
+        }
+    }
+
     pub(super) fn eval_value(&mut self, expr: &Expr) {
         if !self.enter(expr.span) {
             return;
@@ -400,6 +450,7 @@ impl<'a> OwnChecker<'a> {
                     self.consume_place(&place, expr.span, expr.id);
                 } else {
                     let base_ty = self.expr_type(base);
+                    let start = self.loans.len();
                     self.eval_value(base);
                     self.consume_temporary(expr);
                     if base_ty.is_reference() && !self.expr_type(expr).is_error_or_copy(self.facts)
@@ -407,6 +458,7 @@ impl<'a> OwnChecker<'a> {
                         // Moving a field/index out of a borrowed temporary.
                         self.report_move_borrowed(expr.span);
                     }
+                    self.end_loans_unless_borrowed(expr, start);
                 }
             }
             ExprKind::Index { base, index } => {
@@ -414,6 +466,7 @@ impl<'a> OwnChecker<'a> {
                     self.consume_place(&place, expr.span, expr.id);
                 } else {
                     let base_ty = self.expr_type(base);
+                    let start = self.loans.len();
                     self.eval_value(base);
                     self.eval_value(index);
                     self.consume_temporary(expr);
@@ -426,6 +479,7 @@ impl<'a> OwnChecker<'a> {
                     {
                         self.report_move_indexed(expr.span);
                     }
+                    self.end_loans_unless_borrowed(expr, start);
                 }
             }
             ExprKind::Unary { op, expr: inner } => match op {
@@ -445,6 +499,7 @@ impl<'a> OwnChecker<'a> {
                         self.consume_place(&place, expr.span, expr.id);
                     } else {
                         let inner_ty = self.expr_type(inner);
+                        let start = self.loans.len();
                         self.eval_value(inner);
                         self.consume_temporary(expr);
                         if inner_ty.is_reference()
@@ -452,6 +507,7 @@ impl<'a> OwnChecker<'a> {
                         {
                             self.report_move_borrowed(expr.span);
                         }
+                        self.end_loans_unless_borrowed(expr, start);
                     }
                 }
                 UnOp::Neg | UnOp::Not => self.eval_value(inner),
@@ -462,9 +518,12 @@ impl<'a> OwnChecker<'a> {
                 rhs,
             } => {
                 // A comparison reads its operands (TYP-7.3: text is compared
-                // through a `&str` view); it never moves a `String`.
+                // through a `&str` view); it never moves a `String`. Both
+                // operands stay borrowed until the comparison is done.
+                let start = self.loans.len();
                 self.eval_compared(lhs);
                 self.eval_compared(rhs);
+                self.loans.truncate(start);
             }
             ExprKind::Binary { op, lhs, rhs } => {
                 self.eval_value(lhs);
@@ -492,12 +551,12 @@ impl<'a> OwnChecker<'a> {
                 {
                     self.report_ref_escape(value.span, "stockée");
                 }
-                if let Some(place) = self.eval_place_expr(target) {
+                if let Some(place) = self.eval_place_for(target, true) {
                     self.write_place(&place, target.span, target.id);
                 }
             }
             ExprKind::AssignOp { target, value, .. } => {
-                let place = self.eval_place_expr(target);
+                let place = self.eval_place_for(target, true);
                 if let Some(p) = &place {
                     self.read_place(p, target.span, target.id);
                 }
@@ -511,13 +570,19 @@ impl<'a> OwnChecker<'a> {
                 cond,
                 then_block,
                 else_branch,
-            } => self.nested(|c| c.eval_if(cond, then_block, else_branch.as_deref())),
-            ExprKind::Match { scrutinee, arms } => self.nested(|c| c.eval_match(scrutinee, arms)),
+            } => self.value_construct(expr, |c| {
+                c.eval_if(cond, then_block, else_branch.as_deref())
+            }),
+            ExprKind::Match { scrutinee, arms } => {
+                let result_borrows = self.may_borrow(expr);
+                self.value_construct(expr, |c| c.eval_match(scrutinee, arms, result_borrows))
+            }
             ExprKind::While { cond, body } => self.nested(|c| c.eval_while(cond, body)),
             ExprKind::Loop { body } => self.nested(|c| c.eval_loop(body)),
             ExprKind::For { pat, iter, body } => self.nested(|c| c.eval_for(pat, iter, body)),
-            ExprKind::Block(block) => self.nested(|c| c.analyze_block(block, false)),
-            ExprKind::Unsafe(block) => self.nested(|c| c.analyze_block(block, false)),
+            ExprKind::Block(block) | ExprKind::Unsafe(block) => {
+                self.value_construct(expr, |c| c.analyze_block(block, false))
+            }
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
                 for item in items {
                     self.eval_value(item);
@@ -613,7 +678,7 @@ impl<'a> OwnChecker<'a> {
         self.leave();
     }
 
-    /// An operand of a comparison: a place is read, not consumed.
+    /// An operand of a comparison.
     fn eval_compared(&mut self, operand: &Expr) {
         let place_like = matches!(
             operand.kind,
@@ -625,20 +690,62 @@ impl<'a> OwnChecker<'a> {
         );
         if place_like {
             if let Some(place) = self.eval_place_expr(operand) {
-                self.read_place(&place, operand.span, operand.id);
+                self.eval_compared_place(place, operand.span, operand.id);
                 return;
             }
         }
         self.eval_value(operand);
     }
 
+    /// An operand of a comparison: a place is read, not consumed, and stays
+    /// borrowed while the other operand is evaluated.
+    fn eval_compared_place(&mut self, place: Place, span: Span, node: NodeId) {
+        self.read_place(&place, span, node);
+        let mut place = place;
+        self.auto_deref(&mut place);
+        if !self.place_type(&place).is_error_or_copy(self.facts) {
+            self.loans.push(Loan {
+                place,
+                mutable: false,
+                span,
+            });
+        }
+    }
+
     pub(super) fn eval_borrow(&mut self, operand: &Expr, mutable: bool, span: Span) {
-        if let Some(place) = self.eval_place_expr(operand) {
+        if let Some(place) = self.eval_place_for(operand, mutable) {
             self.borrow_place(&place, span, mutable, operand.id);
         } else {
             // Borrow of a temporary rvalue: allowed, dies with the instruction.
             self.eval_value(operand);
         }
+    }
+
+    /// The place `expr`, for an exclusive use (write, `&mut`) or a shared one.
+    pub(super) fn eval_place_for(&mut self, expr: &Expr, exclusive: bool) -> Option<Place> {
+        let outer = std::mem::replace(&mut self.exclusive_place, exclusive);
+        let place = self.eval_place_expr(expr);
+        self.exclusive_place = outer;
+        place
+    }
+
+    /// Evaluate an index while the indexed base is borrowed (OWN-3.11). A
+    /// `Vec` element that is written or borrowed exclusively borrows the whole
+    /// `Vec` exclusively before the index runs.
+    fn eval_index(&mut self, base: Place, index: &Expr) {
+        let exclusive = self.exclusive_place && matches!(self.place_type(&base), Type::Vec(_));
+        let start = self.loans.len();
+        if self.place_type(&base) != Type::Error {
+            self.loans.push(Loan {
+                place: base,
+                mutable: exclusive,
+                span: index.span,
+            });
+        }
+        let outer = std::mem::replace(&mut self.exclusive_place, false);
+        self.eval_value(index);
+        self.exclusive_place = outer;
+        self.loans.truncate(start);
     }
 
     /// Evaluate an expression as a place without consuming it.
@@ -683,8 +790,8 @@ impl<'a> OwnChecker<'a> {
             }
             ExprKind::Index { base, index } => {
                 if let Some(mut place) = self.eval_place_expr(base) {
-                    self.eval_value(index);
                     self.auto_deref(&mut place);
+                    self.eval_index(place.clone(), index);
                     let key = match &index.kind {
                         ExprKind::Int { value, .. } => IndexKey::Lit(*value),
                         _ => IndexKey::Opaque,
@@ -744,7 +851,11 @@ impl<'a> OwnChecker<'a> {
         self.diverged = cond_diverged;
         if let Some(branch) = else_branch {
             if !self.diverged {
+                let start = self.loans.len();
                 self.eval_value(branch);
+                if self.may_borrow(branch) {
+                    self.keep_tail_loans(start, &[], branch.span);
+                }
             } else {
                 self.analyze_dead(|checker| checker.eval_value(branch));
             }
@@ -765,10 +876,11 @@ impl<'a> OwnChecker<'a> {
         }
     }
 
-    pub(super) fn eval_match(&mut self, scrutinee: &Expr, arms: &[MatchArm]) {
+    pub(super) fn eval_match(&mut self, scrutinee: &Expr, arms: &[MatchArm], result_borrows: bool) {
         // OWN-6.8 / P1: a match on a reference keeps the borrowed place on
         // loan for the whole match, so the arms cannot write or move it (nor
         // use it at all, for `&mut`) except through their bindings.
+        let start = self.loans.len();
         let held = if self.facts.ref_matches.contains(&scrutinee.id) {
             self.ref_match_loan(scrutinee)
         } else {
@@ -777,12 +889,26 @@ impl<'a> OwnChecker<'a> {
         };
         // The scrutinee is consumed; loans it created expire before the arms so
         // that a subsequent `match v.pop() { ... v.push(..) }` stays accepted.
-        // Any reference that could escape from the scrutinee would already be
-        // rejected as a ref escape.
+        // A view bound by a pattern keeps them for the whole `match`.
+        let viewed = if held.is_none() && self.may_borrow(scrutinee) && arms_bind(arms) {
+            self.loans.get(start..).unwrap_or_default().to_vec()
+        } else {
+            Vec::new()
+        };
         self.loans.truncate(self.loan_floor);
         let saved_floor = self.loan_floor;
         if let Some(loan) = held {
+            if result_borrows {
+                self.carried.push(loan.clone());
+            }
             self.loans.push(loan);
+            self.loan_floor = self.loans.len();
+        }
+        if !viewed.is_empty() {
+            if result_borrows {
+                self.carried.extend(viewed.iter().cloned());
+            }
+            self.loans.extend(viewed);
             self.loan_floor = self.loans.len();
         }
         self.eval_match_arms(scrutinee, arms);
@@ -801,7 +927,7 @@ impl<'a> OwnChecker<'a> {
                 expr: inner,
             } => {
                 let mutable = matches!(op, UnOp::RefMut);
-                match self.eval_place_expr(inner) {
+                match self.eval_place_for(inner, mutable) {
                     Some(place) => {
                         self.borrow_place(&place, scrutinee.span, mutable, inner.id);
                         Some(Loan {
@@ -880,7 +1006,11 @@ impl<'a> OwnChecker<'a> {
             }
             self.push_scope();
             let arm_slots = self.declare_arm_bindings(arm, scrutinee);
+            let start = self.loans.len();
             self.eval_value(&arm.body);
+            if self.may_borrow(&arm.body) {
+                self.keep_tail_loans(start, &arm_slots, arm.body.span);
+            }
             if !self.diverged {
                 let mut st = self.state.clone();
                 for slot in &arm_slots {
@@ -1068,4 +1198,22 @@ impl<'a> OwnChecker<'a> {
             }
         }
     }
+}
+
+/// Whether any arm pattern names a part of the scrutinee.
+fn arms_bind(arms: &[MatchArm]) -> bool {
+    fn binds(pat: &Pat) -> bool {
+        match &pat.kind {
+            PatKind::Binding { .. } => true,
+            PatKind::Tuple(items) => items.iter().any(binds),
+            PatKind::Variant { fields, .. } => match fields {
+                ravum_lang_syntax::ast::VariantPatFields::Tuple(items) => items.iter().any(binds),
+                ravum_lang_syntax::ast::VariantPatFields::Struct(fields) => {
+                    fields.iter().any(|field| binds(&field.pat))
+                }
+            },
+            PatKind::Wild | PatKind::Lit(_) | PatKind::Path(_) => false,
+        }
+    }
+    arms.iter().any(|arm| binds(&arm.pat))
 }

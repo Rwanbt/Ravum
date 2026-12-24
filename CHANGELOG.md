@@ -15,6 +15,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- Views (`as_str`, `as_slice`, `Map`/`Arena` access) keep their loan while their
+  value is used, and an index expression can no longer modify the base it
+  indexes (OWN-3.18, OWN-3.19). `check` accepted these; the generated Rust did
+  not compile. `v[v.len() - 1] = e` on a `Vec` is now refused by `check`.
 - The IR interpreter and the JIT free heap values during a run (DEC-1224-2): a
   loop allocating one `String` or `Vec` per iteration now stays at a few MiB
   instead of growing until `fault: heap limit`

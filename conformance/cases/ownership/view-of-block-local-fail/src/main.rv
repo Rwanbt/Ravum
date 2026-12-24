@@ -1,0 +1,5 @@
+use std::io;
+
+fn main() -> () effects(io, alloc) {
+    io::println({ let u = String::from("u"); u.as_str() });
+}
