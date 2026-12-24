@@ -286,6 +286,7 @@ fn a_host_without_a_scheduler_is_refused_before_running() {
     use ravum_lang_ir::ir::{std_host_table, HostTable};
     struct NoScheduler(HostTable);
     impl Host for NoScheduler {
+        fn retained_words(&self, _root: &mut dyn FnMut(u64)) {}
         fn table(&self) -> &HostTable {
             &self.0
         }

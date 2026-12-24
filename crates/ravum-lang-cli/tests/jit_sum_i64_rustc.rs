@@ -146,6 +146,7 @@ fn sum_i64_requires_a_host_and_is_refused_by_hot_swap() {
     // sum itself: a failure from the selected operation must stop execution.
     struct RejectSum(HostTable);
     impl Host for RejectSum {
+        fn retained_words(&self, _root: &mut dyn FnMut(u64)) {}
         fn table(&self) -> &HostTable {
             &self.0
         }

@@ -85,6 +85,9 @@ impl Pausing {
 }
 
 impl Host for Pausing {
+    fn retained_words(&self, root: &mut dyn FnMut(u64)) {
+        self.inner.retained_words(root);
+    }
     fn poll_call(
         &mut self,
         op: u32,

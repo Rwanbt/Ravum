@@ -438,6 +438,8 @@ impl HotEngine {
                 stack_floor: 0,
                 stack_budget: 0,
                 fiber: 0,
+                roots_top: 0,
+                roots_end: 0,
             },
             kind,
             // A real-time entry gets a bounded budget per call; editor-side
@@ -478,13 +480,16 @@ impl HotEngine {
             depth: 0,
             fuel: DEFAULT_FUEL,
             table: v.table.as_ptr() as usize,
-            out: &mut sink as *mut crate::exec::OutputSink as usize,
+            out: 0,
             scratch: 0,
             scratch2: 0,
             stack_floor: 0,
             stack_budget: 0,
             fiber: 0,
+            roots_top: 0,
+            roots_end: 0,
         };
+        sink.attach(&mut ctx);
         exec::call1::<usize, u8>(
             v.table[slot] as *const u8,
             state.as_mut_ptr() as usize,
@@ -751,6 +756,7 @@ impl HotEngine {
                 &slot_of,
                 &mut self.messages,
                 &mut self.msg_ids,
+                !self.kind.is_real_time(),
             )?;
             for (i, fid) in ids {
                 let slot = slot_of[i] as usize;
@@ -942,13 +948,16 @@ impl HotEngine {
             depth: 0,
             fuel: DEFAULT_FUEL,
             table: version.table.as_ptr() as usize,
-            out: &mut sink as *mut crate::exec::OutputSink as usize,
+            out: 0,
             scratch: 0,
             scratch2: 0,
             stack_floor: 0,
             stack_budget: 0,
             fiber: 0,
+            roots_top: 0,
+            roots_end: 0,
         };
+        sink.attach(&mut ctx);
         exec::call2::<usize, usize, u8>(
             version.table[slot] as *const u8,
             state.as_mut_ptr() as usize,
@@ -1335,7 +1344,7 @@ impl RtRunner {
         let state = &mut self.state;
         let backup = &mut self.backup;
         let current = &self.current;
-        ctx.out = &mut sink as *mut crate::exec::OutputSink as usize;
+        sink.attach(ctx);
         let attempted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             backup.copy_from_slice(state);
             ctx.code = 0;

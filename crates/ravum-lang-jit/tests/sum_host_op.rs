@@ -92,6 +92,7 @@ struct Liar {
 }
 
 impl Host for Liar {
+    fn retained_words(&self, _root: &mut dyn FnMut(u64)) {}
     fn table(&self) -> &HostTable {
         &self.table
     }
