@@ -1,0 +1,11 @@
+use std::io;
+use std::math;
+
+fn main() {
+    let mut values: Vec<i64> = Vec::new();
+    values.push(9223372036854775807);
+    values.push(9223372036854775807);
+    io::println(math::sum_i64(&values).to_string().as_str());
+    let empty: Vec<i64> = Vec::new();
+    io::println(math::sum_i64(&empty).to_string().as_str());
+}
