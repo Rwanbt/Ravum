@@ -41,3 +41,5 @@ rester publiées. Cette décision ne change à elle seule le statut d'aucun gate
 | DEC-1223-12 | Corriger les cas non couverts signalés par ce rapport | Code et tests |
 | DEC-1223-13 | L'optimisation de la latence d'édition (ambition de 50 ms à 36 000 lignes) est reportée en 1.1 | Cibles S8 inchangées |
 | DEC-1223-14 | La limite de 40 minutes des contrôles Windows n'est pas relevée | Tests répartis (PR #357) |
+| DEC-1224-1 (24 décembre) | T14 passe à `PASS (V3)` sur preuves `TESTED`, sans audit externe : IR versionnée (1.29), sérialisable, consommée par l'interpréteur et le JIT | Matrice mise à jour |
+| DEC-1224-2 (24 décembre) | La mémoire du JIT, libérée seulement en fin d'exécution, est à corriger avant la 1.0 | Code |
