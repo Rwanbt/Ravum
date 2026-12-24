@@ -124,12 +124,13 @@ fn g(t: (String, i32)) -> i32 { let s = t.0; let n = t.1; return n + s.len() as 
 | TYP-5.6 | Une `&[T]` ne peut être ni stockée dans une variable, ni retournée, ni placée dans un champ ou un `Vec` (OWN-6) : elle est utilisable dans l'instruction (argument, récepteur, indexation) et expire avec elle. | MUST |
 | TYP-5.7 | Un tableau littéral `[e1, ..., en]` a la longueur du nombre d'éléments ; `[e; n]` exige `e: Copy` (`E-TYP-ARRAY-REPEAT` sinon) et `n` littéral > 0. | MUST |
 | TYP-5.8 | Parcourir une `&[T]` ou un `Vec<T>` se fait par index (`for i in 0..s.len()`). `for x in v` (forme collection) consomme un `Vec<T>` **possédé**, jamais une `&[T]`. | MUST |
+| TYP-5.9 | La taille d'un tableau (produit des longueurs par la taille des scalaires, tableaux imbriqués et tuples compris, un type nommé comptant pour un octet au moins) est bornée à `isize::MAX` d'une cible 32 bits (2 147 483 647 octets) : au-delà, `E-TYP-ARRAY-REPEAT`. | MUST |
 
 ```rv
 // POSITIF
 fn somme(a: [i32; 4]) -> i32 {
     let mut s = 0;
-    for i in 0..4 { s += a[i]; }
+    for i in 0..4usize { s += a[i]; }   // TYP-13.4 : pas d'inférence rétroactive
     return s;
 }
 
@@ -409,6 +410,7 @@ fn j(c: bool) { let x = if c { 1 } else { "a" }; }
 | TYP-13.7 | `as` se chaîne à gauche : `x as u8 as i64` = `(x as u8) as i64` (donc troncature puis extension). | MUST |
 | TYP-13.8 | `as` ne s'applique **jamais** à un type composé ni à une référence ; il n'existe aucun `as` de conversion de texte. Les conversions texte passent par [`stdlib.md`](stdlib.md) (`parse_*`, `*_to_string`). | MUST |
 | TYP-13.9 | Un `as` vers le même type est accepté et sans effet (`x as i32` où `x: i32`). | MUST |
+| TYP-13.10 | La négation d'un littéral égal au minimum de son type signé (`-(-2147483648)`) ne tient pas dans ce type : `E-TYP-LITERAL-RANGE`. | MUST |
 
 ```rv
 // POSITIF

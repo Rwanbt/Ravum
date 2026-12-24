@@ -22,6 +22,10 @@ pub const MAX_TYPE_DEPTH: usize = 100;
 /// The depth bound does not bound the size: `(a, a)` doubles it at each level.
 pub const MAX_TYPE_SIZE: usize = 1000;
 
+/// Maximum size of an array (TYP-5.9): `isize::MAX` of a 32-bit target, the
+/// smallest one Core 1.0 builds for.
+pub const MAX_ARRAY_BYTES: u64 = i32::MAX as u64;
+
 /// True when the recovered error type appears anywhere in `ty`.
 pub fn contains_error(ty: &Type) -> bool {
     match ty {
@@ -164,6 +168,22 @@ impl Type {
             }
         }
         false
+    }
+
+    /// A lower bound, in bytes, of a value of the type, saturating: a user
+    /// type counts for one byte.
+    pub fn min_bytes(&self) -> u64 {
+        match self {
+            Type::Array { elem, len } => elem.min_bytes().saturating_mul(*len as u64),
+            Type::Tuple(items) => items
+                .iter()
+                .fold(0, |sum: u64, item| sum.saturating_add(item.min_bytes())),
+            Type::I16 | Type::U16 => 2,
+            Type::I32 | Type::U32 | Type::F32 | Type::Char => 4,
+            Type::I64 | Type::U64 | Type::F64 | Type::Isize | Type::Usize => 8,
+            Type::I128 | Type::U128 => 16,
+            _ => 1,
+        }
     }
 
     pub fn i32() -> Type {

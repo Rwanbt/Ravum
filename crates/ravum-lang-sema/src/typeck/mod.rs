@@ -22,7 +22,9 @@ use crate::facts::{
 use crate::resolve::{
     self, ModuleId, NominalKind, PathError, PayloadCtor, ValuePath, World, OPTION_NONE,
 };
-use crate::types::{contains_error, contains_never, Type, MAX_TYPE_DEPTH, MAX_TYPE_SIZE};
+use crate::types::{
+    contains_error, contains_never, Type, MAX_ARRAY_BYTES, MAX_TYPE_DEPTH, MAX_TYPE_SIZE,
+};
 use ravum_lang_syntax::ast::{
     self, Block, ConstItem, Expr, ExprKind, FieldInit, FloatTy, FnItem, IntTy, Item, ItemKind,
     LitPat, MatchArm, Module, NodeId, Pat, PatKind, Path, PathRoot, Receiver, Stmt, StmtKind,
