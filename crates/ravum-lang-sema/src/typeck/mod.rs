@@ -22,7 +22,7 @@ use crate::facts::{
 use crate::resolve::{
     self, ModuleId, NominalKind, PathError, PayloadCtor, ValuePath, World, OPTION_NONE,
 };
-use crate::types::{contains_error, contains_never, Type, MAX_TYPE_DEPTH};
+use crate::types::{contains_error, contains_never, Type, MAX_TYPE_DEPTH, MAX_TYPE_SIZE};
 use ravum_lang_syntax::ast::{
     self, Block, ConstItem, Expr, ExprKind, FieldInit, FloatTy, FnItem, IntTy, Item, ItemKind,
     LitPat, MatchArm, Module, NodeId, Pat, PatKind, Path, PathRoot, Receiver, Stmt, StmtKind,
@@ -88,6 +88,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             fn_var_base: 0,
             var_spans: Vec::new(),
             expr_spans: BTreeMap::new(),
+            coverage_budget: std::cell::Cell::new(coverage::MAX_COVERAGE_WORK),
         }
     }
 }
@@ -220,6 +221,8 @@ struct TypeChecker<'p, 'w, 'f> {
     /// Span of every checked expression, to place `E-TYP-DEPTH` once the
     /// final types are known (`finalize_inference`).
     expr_spans: BTreeMap<NodeId, Span>,
+    /// Pattern rows the exhaustiveness check of one `match` may still visit.
+    coverage_budget: std::cell::Cell<usize>,
 }
 
 impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {

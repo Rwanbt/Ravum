@@ -671,6 +671,17 @@ pub(crate) fn check_written_type_depth(
         );
         return Type::Error;
     }
+    if resolved.exceeds_size(MAX_TYPE_SIZE) {
+        diags.error(
+            "E-TYP-SIZE",
+            ty.span,
+            format!(
+                "this type has more than {MAX_TYPE_SIZE} components; \
+                 split it with a named struct"
+            ),
+        );
+        return Type::Error;
+    }
     resolved
 }
 

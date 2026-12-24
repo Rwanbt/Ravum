@@ -15,6 +15,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- The checker no longer takes exponential time or memory on doubling tuple
+  types, wide struct chains under `clone()`, or crafted `match` arms. Types of
+  more than 1000 components are refused (`E-TYP-SIZE`, TYP-1.8); a `match`
+  whose coverage cannot be decided within a work bound needs a `_` arm.
+- `clone()` was accepted on `W<W<TcpStream>>` (a resource behind a repeated
+  generic struct).
 - Views (`as_str`, `as_slice`, `Map`/`Arena` access) keep their loan while their
   value is used, and an index expression can no longer modify the base it
   indexes (OWN-3.18, OWN-3.19). `check` accepted these; the generated Rust did

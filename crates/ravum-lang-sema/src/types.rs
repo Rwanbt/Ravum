@@ -17,6 +17,11 @@ use std::fmt;
 /// `Option`s); 100 leaves room for the wrappers the backend adds.
 pub const MAX_TYPE_DEPTH: usize = 100;
 
+/// Maximum number of nodes of a type (TYP-1.8, `E-TYP-SIZE`).
+///
+/// The depth bound does not bound the size: `(a, a)` doubles it at each level.
+pub const MAX_TYPE_SIZE: usize = 1000;
+
 /// True when the recovered error type appears anywhere in `ty`.
 pub fn contains_error(ty: &Type) -> bool {
     match ty {
@@ -52,7 +57,7 @@ pub fn contains_never(ty: &Type) -> bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Type {
     I8,
     I16,
@@ -132,6 +137,33 @@ impl Type {
             }
         }
         max
+    }
+
+    /// True when the type has more than `limit` nodes. Stops at the limit, so
+    /// the cost is bounded whatever the size of the type.
+    pub fn exceeds_size(&self, limit: usize) -> bool {
+        let mut count = 0;
+        let mut stack: Vec<&Type> = vec![self];
+        while let Some(ty) = stack.pop() {
+            count += 1;
+            if count + stack.len() > limit {
+                return true;
+            }
+            match ty {
+                Type::Ref { inner, .. }
+                | Type::Array { elem: inner, .. }
+                | Type::Slice(inner)
+                | Type::Vec(inner)
+                | Type::Option(inner) => stack.push(inner),
+                Type::Result(ok, err) => {
+                    stack.push(ok);
+                    stack.push(err);
+                }
+                Type::Tuple(items) | Type::Nominal { args: items, .. } => stack.extend(items),
+                _ => {}
+            }
+        }
+        false
     }
 
     pub fn i32() -> Type {

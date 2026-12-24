@@ -24,8 +24,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 _ => false,
             };
             if structural {
-                let mut seen = Vec::new();
-                match clonability(self.world, self.facts, &base, &mut seen) {
+                match clonability(self.world, self.facts, &base) {
                     Ok(alloc) => {
                         if !matches!(base, Type::Vec(_)) {
                             let path = if alloc { "Clone::clone" } else { "Clone::copy" };
