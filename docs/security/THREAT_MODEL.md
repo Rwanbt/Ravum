@@ -77,3 +77,54 @@ de projet ([DEC-1220-3](../decision/DECISIONS-2026-12-20.md)).
 Campagne adverse sur `merge_reused` (H1), test d'édition concurrente au JIT
 (H2), lint de contrats vides (H3), modèle `loom` de la boîte aux lettres (H5),
 verdict de build listant la base de confiance. Chacune demande un ticket.
+
+## 6. Entrées non fiables : daemon, projet hostile, éditeur
+
+Ajouté le 2026-12-24 après une revue interne (pas un audit). Portée `TESTED`
+sur Linux ; les tests à liens symboliques sont Unix seulement.
+
+### 6.1 `ravum-daemon`
+
+| Sujet | Règle | Source |
+|---|---|---|
+| Transport TCP (`--listen`) | adresse de boucle locale seulement ; chaque connexion commence par le jeton aléatoire du démarrage (ligne `listening`) | `transport_auth.rs`, `tests/tcp_multi_client.rs` |
+| Drapeaux `rustc` | liste d'autorisation stricte (lints, `cfg`, quelques `-C`, triplet `--target`), sur TCP, stdio et l'API | `flags.rs` |
+| Mode stdio | pas de jeton : le processus parent est le seul client | binaire |
+
+**Non couvert : le code analysé.** `include!`, `include_str!`, `include_bytes!`,
+`env!` et `#[path]` de `rustc` lisent tout ce que le processus du daemon peut
+lire, et les diagnostics peuvent le restituer. Qui possède le jeton (ou l'entrée
+standard) doit être considéré comme pouvant lire ces fichiers et variables. Le
+daemon n'est pas un bac à sable. Le jeton circule en clair sur la boucle locale
+et sur la sortie standard : ne pas la journaliser dans un fichier partagé.
+
+### 6.2 Projet hostile ouvert avec `ravum-lang`
+
+| Sujet | Règle |
+|---|---|
+| Choix du compilateur | `rustc` est lancé depuis un répertoire système : les `rust-toolchain(.toml)` du projet sont ignorés ; le choix vient de `RAVUM_RUSTC`, `RUSTUP_TOOLCHAIN` ou `rustup default`. `ravum-lang` ne lance pas `cargo`. |
+| Écritures | fichiers temporaires à nom aléatoire, créés en exclusivité ; aucun lien symbolique suivi sous `.ravum/` |
+| Noms de fichiers | les caractères de contrôle sont neutralisés dans le Rust généré |
+
+**Non couvert** : exécuter le programme (`run`, `test`, `watch`, bloc DSP) et lier
+une bibliothèque `[native]` exécute du code du projet ; les gestionnaires de
+versions de `node` (voie wasm) qui lisent des fichiers de projet ; un autre
+processus qui remplace un répertoire **pendant** la commande ; les outils de la
+plateforme Rust (`ravum`, `ravum-daemon`, `cargo`) appliquent les conventions
+de Rust, où un projet choisit sa toolchain et ses scripts de build.
+
+### 6.3 Extension VS Code
+
+Le serveur lancé vient de `ravum.server.path` (réglage de portée `machine`, qu'un
+dossier ouvert ne peut pas définir), de `RAVUM_LSP_BIN`, ou d'une entrée absolue
+de `PATH`. Aucun binaire du dossier ouvert n'est choisi automatiquement
+(`test/unit/resolve.test.js`). Le serveur analyse les sources ouvertes sans les
+exécuter ; sa robustesse face à des sources adverses relève du §3.
+
+### 6.4 Réseau des programmes compilés
+
+`http::get` et `http::post` refusent les caractères de contrôle dans l'URL sur les
+trois moteurs. **Non couvert** : aucun délai réseau (connexion, lecture,
+écriture) et aucune borne de `net::read_line` ; un pair silencieux ou bavard peut
+bloquer ou faire croître un programme. Les fixer est une décision normative.
+

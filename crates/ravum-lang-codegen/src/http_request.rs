@@ -203,6 +203,10 @@ fn rv_http_send(
     body: &str,
     connect: impl FnOnce(&str) -> Result<TcpStream, Error>,
 ) -> Result<HttpResponse, Error> {
+    // A control character would end the request line or a header early.
+    if url.chars().any(char::is_control) {
+        return Err(Error::new("http: invalid URL or content type"));
+    }
     if url.starts_with("https://") {
         return Err(Error::new("http: https is not supported (no TLS in Core 1.0)"));
     }

@@ -26,6 +26,12 @@
 //!
 //! Exit codes: `0` GC/report success, `1` invalid policy or error, `2` usage.
 //!
+//! Over `--listen` (loopback only) each connection starts with
+//! `{"cmd":"auth","token":"<token of the listening line>"}`.
+//!
+//! Analysis compiles the submitted source: `include!`, `include_str!` and
+//! `env!` read whatever the daemon process can read. Nothing is sandboxed.
+//!
 //! The same lib API (`ravum_daemon::Daemon`) can be used in-process; this
 //! binary is a thin transport, not a second implementation.
 
@@ -690,6 +696,24 @@ fn run_tcp_server(config: DaemonConfig, address: &str) -> ! {
             std::process::exit(1);
         }
     };
+    if !parsed.ip().is_loopback() {
+        let message = format!("--listen only accepts a loopback address, not {parsed}");
+        let line = json!({
+            "event": "error",
+            "phase": "listen",
+            "error": {"kind": "invalid_address", "message": message},
+        });
+        eprintln!("ravum-daemon: {message}");
+        println!("{line}");
+        std::process::exit(1);
+    }
+    let token = match ravum_daemon::transport_auth::new_token() {
+        Ok(token) => Arc::new(token),
+        Err(error) => {
+            eprintln!("ravum-daemon: {error}");
+            std::process::exit(1);
+        }
+    };
     let listener = match TcpListener::bind(parsed) {
         Ok(listener) => listener,
         Err(error) => {
@@ -727,6 +751,7 @@ fn run_tcp_server(config: DaemonConfig, address: &str) -> ! {
         "{}",
         json!({
             "listening": local.to_string(),
+            "token": token.as_str(),
             "daemon_version": env!("CARGO_PKG_VERSION"),
             "work_dir": daemon.work_dir().display().to_string(),
             "toolchain": daemon.toolchain(),
@@ -750,8 +775,9 @@ fn run_tcp_server(config: DaemonConfig, address: &str) -> ! {
                 let _ = stream.set_nonblocking(false);
                 let daemon = daemon.clone();
                 let stop = Arc::clone(&stop);
+                let token = Arc::clone(&token);
                 connections.push(std::thread::spawn(move || {
-                    handle_connection(daemon, stream, stop);
+                    handle_connection(daemon, stream, stop, &token);
                 }));
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -784,15 +810,20 @@ fn handle_connection(
     daemon: Daemon,
     stream: std::net::TcpStream,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    token: &str,
 ) {
     use std::io::{BufRead, BufReader, Write};
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(120)));
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let reader_stream = match stream.try_clone() {
         Ok(stream) => stream,
         Err(_) => return,
     };
     let mut reader = BufReader::new(reader_stream);
     let mut writer = stream;
+    if !authenticate(&mut reader, &mut writer, token) {
+        return;
+    }
+    let _ = writer.set_read_timeout(Some(std::time::Duration::from_secs(120)));
     let mut line = String::new();
     loop {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
@@ -828,6 +859,23 @@ fn handle_connection(
     let _ = writer.flush();
 }
 
+/// The opening line of a connection must carry the per-run token. Nothing else
+/// is interpreted before that, and a failure closes the connection.
+fn authenticate<R: BufRead, W: Write>(reader: &mut R, writer: &mut W, token: &str) -> bool {
+    use ravum_daemon::transport_auth::{is_authentication, MAX_AUTH_LINE_BYTES};
+    let mut line = String::new();
+    let read = std::io::Read::take(reader, MAX_AUTH_LINE_BYTES).read_line(&mut line);
+    if read.is_ok() && is_authentication(&line, token) {
+        write_json(writer, &json!({"ok": true, "authenticated": true}));
+        return true;
+    }
+    write_json(
+        writer,
+        &json!({"ok": false, "error": {"kind": "unauthorized", "message": "the first line must be {\"cmd\":\"auth\",\"token\":...}"}}),
+    );
+    false
+}
+
 fn print_help_exit_ok() -> ! {
     println!(
         "usage: ravum-daemon [server options]\n\
@@ -839,7 +887,8 @@ fn print_help_exit_ok() -> ! {
          \x20 --analysis-timeout-ms N       hard cap for one compiler run (default 30000)\n\
          \x20 --poll-interval-ms N          cancellation polling interval (default 2)\n\
          \x20 --listen ADDR                 serve the JSON-lines protocol over loopback TCP\n\
-         \x20                              (e.g. 127.0.0.1:0; prints a \"listening\" JSON line)\n\
+         \x20                              (e.g. 127.0.0.1:0; prints a \"listening\" JSON line with\n\
+         \x20                              a per-run token that opens every connection)\n\
          \n\
          Automatic background GC (opt-in; one maintenance thread, never on the analysis path):\n\
          \x20 --auto-gc                     enable automatic retention GC\n\

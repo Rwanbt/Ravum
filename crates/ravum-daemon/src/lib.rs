@@ -49,6 +49,7 @@ pub mod config;
 pub mod daemon;
 pub mod diagnostics;
 pub mod error;
+mod flags;
 pub mod fsutil;
 pub mod gate;
 pub mod gc;
@@ -58,6 +59,7 @@ pub mod revision;
 pub mod rustc_driver;
 pub mod snapshot;
 pub mod sysinfo;
+pub mod transport_auth;
 
 pub use auto_gc::{AutoGcDecision, AutoGcJournalEntry, AutoGcPolicy, AutoGcStats};
 pub use cache::{CacheKind, CacheLookupKey, CacheReport, CachedVerdict};

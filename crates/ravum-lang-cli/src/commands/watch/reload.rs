@@ -160,6 +160,7 @@ fn build(path: &Path, release: bool, dir: &Path, counter: u64) -> Result<PathBuf
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let copy = dir.join(format!("{counter}-{name}"));
+    let _ = std::fs::remove_file(&copy);
     std::fs::copy(&artifacts.binary, &copy).map_err(|e| e.to_string())?;
     Ok(copy)
 }
@@ -170,6 +171,8 @@ impl Host {
             .join(util::CACHE_DIR)
             .join("watch")
             .join(format!("reload-{}", std::process::id()));
+        let relative = Path::new("watch").join(format!("reload-{}", std::process::id()));
+        util::ensure_in_cache(root, &relative)?;
         let binary = build(path, release, &dir, 0)?;
         let mut current = Module::spawn(root, &binary)?;
         current

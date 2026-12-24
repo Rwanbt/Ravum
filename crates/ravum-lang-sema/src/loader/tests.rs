@@ -1224,6 +1224,7 @@ fn lockfile_reports_create_and_update_failures_without_replacing_existing_data()
         .path()
         .join(format!(".{LOCKFILE_NAME}.tmp-{}", std::process::id()));
     fs::create_dir(&blocked).unwrap();
+    super::fsutil::TEST_TEMP_PATH.set(Some(blocked));
 
     let loaded = load_package(temp.path());
     assert_eq!(loaded.lockfile_state, LockfileState::Invalid);
@@ -1243,6 +1244,7 @@ fn lockfile_reports_create_and_update_failures_without_replacing_existing_data()
         .iter()
         .any(|d| d.code == "E-MOD-LOCK" && d.message.contains("cannot update")));
     assert_eq!(fs::read_to_string(lockfile).unwrap(), stale);
+    super::fsutil::TEST_TEMP_PATH.set(None);
 }
 
 #[cfg(unix)]
