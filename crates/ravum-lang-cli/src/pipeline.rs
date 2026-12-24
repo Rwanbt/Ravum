@@ -58,6 +58,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::toolchain::rustc_process;
 use crate::util;
 
 /// Result of loading + checking one package (both crate roots when present).
@@ -947,13 +948,10 @@ impl BuildError {
     }
 }
 
-pub fn rustc_command() -> String {
-    std::env::var("RAVUM_RUSTC").unwrap_or_else(|_| "rustc".to_string())
-}
+pub use crate::toolchain::rustc_command;
 
 pub fn rustc_version() -> Option<String> {
-    let rustc = rustc_command();
-    let output = Command::new(&rustc).arg("--version").output().ok()?;
+    let output = rustc_process().arg("--version").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1084,7 +1082,7 @@ pub fn compile_program_with_timings(
     let intermediate_artifact = out_dir.join(&file_name);
 
     let rustc = rustc_command();
-    let mut command = Command::new(&rustc);
+    let mut command = rustc_process();
     command
         .arg("--edition")
         .arg("2021")
