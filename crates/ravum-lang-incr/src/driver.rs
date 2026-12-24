@@ -199,11 +199,14 @@ pub fn check_incremental(
             })
         })
     };
-    if !reuse.is_empty() && (outside_error(&diags) || static_changed()) {
+    let generic_transfer = !df.generic_transfer_fns.is_empty();
+    if !reuse.is_empty() && (outside_error(&diags) || static_changed() || generic_transfer) {
         // A package-wide stop (what the reused bodies would report depends
         // on how far the phases went), or a changed cross-function fact:
         // check everything (fail-closed).
-        full = Some(if outside_error(&diags) {
+        full = Some(if generic_transfer {
+            "a generic function sends a type parameter".into()
+        } else if outside_error(&diags) {
             "error outside every function".into()
         } else {
             "a `&'static str` return status changed".into()
@@ -250,6 +253,10 @@ pub fn check_incremental(
             if let Some(c) = prev_fns.and_then(|m| m.get(key)) {
                 cache.fns.insert(key.clone(), c.clone());
             }
+            continue;
+        }
+        // Never reused: its requirement must be seen at every check.
+        if df.generic_transfer_fns.contains(id) {
             continue;
         }
         let Some(direct) = df.direct_effects.get(id) else {

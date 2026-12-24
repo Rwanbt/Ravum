@@ -526,6 +526,10 @@ pub struct Facts {
     /// Effects a function's own body produces (without callees), per
     /// function: what a driver stores to reuse the body later.
     pub direct_effects: BTreeMap<NodeId, EffectSet>,
+    /// Functions that send one of their type parameters through a channel
+    /// (STD-18.1). What their callers may pass depends on every body, so an
+    /// incremental driver checks everything when there is one.
+    pub generic_transfer_fns: BTreeSet<NodeId>,
     /// Imports each checked function body used (`module index:display`).
     pub fn_used_imports: BTreeMap<NodeId, Vec<String>>,
     /// Function item id → user functions it calls (the effects phase's
@@ -752,6 +756,7 @@ impl Facts {
             reuse_bodies: _,
             direct_effects: _,
             fn_used_imports: _,
+            generic_transfer_fns: _,
             call_graph: _,
             expr_types,
             type_nodes,
@@ -879,6 +884,7 @@ impl Facts {
             reuse_bodies: _,
             direct_effects: _,
             fn_used_imports: _,
+            generic_transfer_fns: _,
             call_graph: _,
             expr_types,
             type_nodes,

@@ -1050,6 +1050,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 );
             }
         }
+        self.facts
+            .generic_transfer_fns
+            .extend(generic.iter().map(|(function, _)| *function));
         self.check_generic_transfers(generic);
     }
 
