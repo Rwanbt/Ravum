@@ -4391,7 +4391,17 @@ impl<'a> FnLower<'a> {
         let lt = self.ty_of(lhs)?;
         let rt = self.ty_of(rhs)?;
         if lt == Ty::Obj && rt == Ty::Obj && matches!(op, ast::BinOp::Eq | ast::BinOp::Ne) {
-            let (a, b) = (self.expr(lhs)?, self.expr(rhs)?);
+            // A comparison only reads: `*r` is the handle that `r` borrows.
+            fn borrowed(e: &Expr) -> &Expr {
+                match &e.kind {
+                    ExprKind::Unary {
+                        op: ast::UnOp::Deref,
+                        expr,
+                    } => expr,
+                    _ => e,
+                }
+            }
+            let (a, b) = (self.expr(borrowed(lhs))?, self.expr(borrowed(rhs))?);
             if self.is_vec(lhs)? {
                 return unsupported("`==` on vectors");
             }
