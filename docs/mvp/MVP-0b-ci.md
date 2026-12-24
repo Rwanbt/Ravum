@@ -167,7 +167,11 @@ Depuis le découpage en jobs parallèles, la suite complète n'est plus un seul 
 les autres membres du workspace), toujours avec `--test-threads=1`, et le check `impact`
 exige le succès du plan et de tous les shards. `mvp.yml` suit le même découpage sous le
 check requis `mvp`. `tools/tests/test_ci_shards.py` vérifie que les shards partitionnent
-le workspace. Les preuves du §5 décrivent l'ancien step unique.
+le workspace.
+Une sélection contenant au moins deux des suites longues (`ravum-lang-cli`,
+`ravum-lang-codegen`, `ravum-lang-jit`) passe aussi par `impact-full` (champ `sharded_full`
+de la décision) : sur-ensemble de la sélection, pour tenir sous la limite d'un job.
+Les preuves du §5 décrivent l'ancien step unique.
 
 - **FULL conservateur (`full-conservative`) = issue légitime.** Le workflow exécute la
   suite complète `cargo test --workspace -- --test-threads=1` (rien n'est sauté), rapporte

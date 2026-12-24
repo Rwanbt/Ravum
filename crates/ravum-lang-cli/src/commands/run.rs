@@ -12,6 +12,7 @@
 //! code — never silently clamped to `0`.
 
 use ravum_lang_sema::Profile;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -168,7 +169,7 @@ impl Report<'_> {
 
 pub fn run(
     path: &Path,
-    child_args: &[String],
+    child_args: &[OsString],
     target: BuildTarget,
     json_output: bool,
     det_seed: Option<u64>,
@@ -239,7 +240,7 @@ fn run_native(
     report: &Report<'_>,
     frontend: &pipeline::Frontend,
     artifacts: &Artifacts,
-    child_args: &[String],
+    child_args: &[OsString],
     det_seed: Option<u64>,
     journal: Option<&crate::args::Journal>,
 ) -> i32 {
@@ -392,7 +393,7 @@ fn run_wasm(
     report: &Report<'_>,
     frontend: &pipeline::Frontend,
     artifacts: &Artifacts,
-    child_args: &[String],
+    child_args: &[OsString],
 ) -> i32 {
     let stem = artifacts
         .binary

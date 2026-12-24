@@ -1,6 +1,7 @@
 //! Command-line parsing (manual, dependency-free, deterministic).
 
 use ravum_lang_sema::Profile;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::pipeline::BuildTarget;
@@ -55,7 +56,7 @@ pub enum Command {
     },
     Run {
         path: PathBuf,
-        args: Vec<String>,
+        args: Vec<OsString>,
         target: BuildTarget,
         json: bool,
         /// `--profile det [--seed N]` (RFC-DETERMINISTIC-PROFILE-1 DET-3).
@@ -114,6 +115,32 @@ pub enum Invocation {
     Command(Command),
 }
 
+/// [`parse`] on the operating system's arguments. Those of the program, after
+/// `--`, are forwarded as they are (STD-4.2 is the program's to enforce); the
+/// others must be UTF-8.
+pub fn parse_os(raw: Vec<OsString>) -> Result<Invocation, String> {
+    let split = raw.iter().position(|a| a == "--").unwrap_or(raw.len());
+    let mut text = Vec::with_capacity(raw.len());
+    for arg in &raw[..split] {
+        let arg = arg
+            .to_str()
+            .ok_or_else(|| format!("argument is not valid UTF-8: {arg:?}"))?;
+        text.push(arg.to_string());
+    }
+    text.extend(
+        raw[split..]
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned()),
+    );
+    let mut invocation = parse(&text)?;
+    if let Invocation::Command(Command::Run { args, .. }) = &mut invocation {
+        if split < raw.len() {
+            *args = raw[split + 1..].to_vec();
+        }
+    }
+    Ok(invocation)
+}
+
 pub fn parse(raw: &[String]) -> Result<Invocation, String> {
     let Some(first) = raw.first() else {
         return Ok(Invocation::Help(None));
@@ -129,6 +156,9 @@ pub fn parse(raw: &[String]) -> Result<Invocation, String> {
             let topic = raw.get(1).cloned();
             if raw.len() > 2 {
                 return Err("`help` takes at most one command name".to_string());
+            }
+            if let Some(unknown) = topic.as_deref().filter(|t| help_for(t).is_none()) {
+                return Err(format!("unknown help topic `{unknown}`"));
             }
             Ok(Invocation::Help(topic))
         }
@@ -343,7 +373,7 @@ fn parse_build(rest: &[String]) -> Result<Command, String> {
 
 fn parse_run(rest: &[String]) -> Result<Command, String> {
     let mut path: Option<PathBuf> = None;
-    let mut child: Vec<String> = Vec::new();
+    let mut child: Vec<OsString> = Vec::new();
     let mut target = BuildTarget::Native;
     let mut json = false;
     let mut det = false;
@@ -354,7 +384,7 @@ fn parse_run(rest: &[String]) -> Result<Command, String> {
         let arg = rest[i].as_str();
         match arg {
             "--" => {
-                child.extend(rest[i + 1..].iter().cloned());
+                child.extend(rest[i + 1..].iter().map(OsString::from));
                 break;
             }
             "--record" | "--replay" => {
@@ -736,7 +766,7 @@ NOTE:
     )
 }
 
-pub fn help_for(topic: &str) -> String {
+pub fn help_for(topic: &str) -> Option<String> {
     let body = match topic {
         "init" => "USAGE: ravum-lang init <dir> [--lib] [--force]\n\n\
                    Creates `ravum.toml`, `src/main.rv` (or `src/lib.rv` with --lib) and a\n\
@@ -768,7 +798,7 @@ pub fn help_for(topic: &str) -> String {
                   `--target wasm32-wasip1` runs the `.wasm` artifact through Node.js WASI\n\
                   (Node.js 22+; `RAVUM_NODE` overrides the executable). --json writes one\n\
                   JSON object on stdout and forwards the program's stdout to stderr.\n",
-        "watch" => "USAGE: ravum-lang watch [PATH] [--run|--reload] [--release]   (alias: dev)\n\
+        "watch" | "dev" => "USAGE: ravum-lang watch [PATH] [--run|--reload] [--release]   (alias: dev)\n\
                     \x20      ravum-lang watch [PATH] --backend jit [--entry NAME]\n\n\
                     Default mode (rustc backend):\n\
                     Polls `.rv`, `ravum.toml` and `ravum.lock` (250 ms, no external dependency),\n\
@@ -826,14 +856,12 @@ pub fn help_for(topic: &str) -> String {
                   Not implemented (the server answers with a JSON-RPC error, never a fake\n\
                   success): code actions, semantic tokens, inlay hints, signature help,\n\
                   workspace file edits. See docs/qualification/LSP.md.\n",
-        other => {
-            return format!(
-                "ravum-lang: unknown help topic `{other}`\n\n{}",
-                help_text()
-            )
-        }
+        _ => return None,
     };
-    format!("ravum-lang {}\n\n{body}", env!("CARGO_PKG_VERSION"))
+    Some(format!(
+        "ravum-lang {}\n\n{body}",
+        env!("CARGO_PKG_VERSION")
+    ))
 }
 
 #[cfg(test)]
@@ -851,7 +879,7 @@ mod tests {
 
     #[test]
     fn help_watch_lists_every_mode() {
-        let text = help_for("watch");
+        let text = help_for("watch").unwrap();
         for mode in ["--run", "--reload", "--backend jit", "--entry NAME"] {
             assert!(text.contains(mode), "{mode}: {text}");
         }
@@ -937,7 +965,7 @@ mod tests {
             }) => {
                 assert_eq!(path, PathBuf::from("pkg"));
                 assert!(json);
-                assert_eq!(args, vec!["--json".to_string()]);
+                assert_eq!(args, vec![OsString::from("--json")]);
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -949,7 +977,7 @@ mod tests {
         match parsed {
             Invocation::Command(Command::Run { path, args, .. }) => {
                 assert_eq!(path, PathBuf::from("pkg"));
-                assert_eq!(args, vec!["--flag".to_string(), "x".to_string()]);
+                assert_eq!(args, vec![OsString::from("--flag"), OsString::from("x")]);
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -1075,7 +1103,7 @@ mod tests {
             }) => {
                 assert_eq!(target, BuildTarget::Wasm32WasiP1);
                 assert_eq!(path, PathBuf::from("pkg"));
-                assert_eq!(args, vec!["a".to_string()]);
+                assert_eq!(args, vec![OsString::from("a")]);
             }
             other => panic!("unexpected {other:?}"),
         }

@@ -42,6 +42,14 @@ class CiShardTests(unittest.TestCase):
             )
             self.assertIn("python tools/ci/test_shards.py run ${{ matrix.shard }}", text, name)
 
+    def test_the_impact_planner_shards_every_dedicated_package_as_heavy(self) -> None:
+        planner = (REPO / "tools" / "impact" / "impact.mjs").read_text(encoding="utf-8")
+        declared = re.search(r"HEAVY_TEST_PACKAGES = Object\.freeze\(\[(.*?)\]\)", planner)
+        self.assertIsNotNone(declared)
+        heavy = set(re.findall(r"'([^']+)'", declared.group(1)))
+        self.assertLessEqual(set(test_shards.DEDICATED.values()), heavy)
+        self.assertLessEqual(heavy, set(test_shards.workspace_packages()))
+
 
 if __name__ == "__main__":
     unittest.main()

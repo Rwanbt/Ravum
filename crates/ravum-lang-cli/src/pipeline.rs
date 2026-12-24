@@ -837,7 +837,7 @@ fn current_snapshot_digest(frontend: &Frontend) -> Result<String, String> {
 /// Compute the deterministic identity of a build (`options` + `frontend`).
 pub fn build_identity(frontend: &Frontend, options: &BuildOptions) -> BuildIdentity {
     let crate_name = util::rust_crate_name(frontend.pkg.package_name.as_deref());
-    let is_library = !options.test_mode && frontend.pkg.crate_kind == Some(CrateKind::Lib);
+    let is_library = builds_rlib(frontend, options);
     let crate_kind = if options.test_mode {
         "tests"
     } else if is_library {
@@ -972,6 +972,11 @@ pub fn node_version() -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// A DSP block is a `cdylib` whatever the package kind (DSP-1.1).
+fn builds_rlib(frontend: &Frontend, options: &BuildOptions) -> bool {
+    !options.test_mode && options.dsp.is_none() && frontend.pkg.crate_kind == Some(CrateKind::Lib)
+}
+
 /// File name of the published artifact (also used for the manifest).
 fn artifact_file_name(
     frontend: &Frontend,
@@ -1039,7 +1044,7 @@ pub fn compile_program_with_timings(
     let root = frontend.root();
     let cache = util::ensure_cache_dir(&root).map_err(BuildError::Cache)?;
     let crate_name = util::rust_crate_name(frontend.pkg.package_name.as_deref());
-    let is_library = !options.test_mode && frontend.pkg.crate_kind == Some(CrateKind::Lib);
+    let is_library = builds_rlib(frontend, options);
     if options.target.is_wasm() && is_library {
         return Err(BuildError::Unsupported(
             "`--target wasm32-wasip1` is only supported for binary crates; \

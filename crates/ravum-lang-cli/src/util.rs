@@ -345,3 +345,22 @@ pub fn executable_name(package: Option<&str>) -> String {
         base
     }
 }
+
+/// `print!` without its panic: nothing more can be reported, so a failed
+/// write ends the command (silently for a closed pipe).
+pub fn out(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    if let Err(error) = std::io::stdout().write_fmt(args) {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            diag(format_args!("error: cannot write to stdout: {error}\n"));
+        }
+        std::process::exit(EXIT_FAIL);
+    }
+}
+
+/// `eprint!` without its panic: a diagnostic that cannot be written is lost.
+pub fn diag(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    // WHY: stderr is the last channel; there is nowhere to report its failure.
+    let _ = std::io::stderr().write_fmt(args);
+}

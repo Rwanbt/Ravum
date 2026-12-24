@@ -32,6 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  HEAVY_TEST_PACKAGES,
   analyze,
   classifyPath,
   loadWorkspace,
@@ -691,6 +692,21 @@ function testImpactCorpus(workspace) {
     check(result.commands.length === 0, 'aucune commande attendue pour evidence/ seul');
   });
 
+  runCase('grosse sélection => jobs shardés; petite sélection => sélective en un job', () => {
+    for (const changed of ['ravum-lang-syntax', 'ravum-lang-sema', 'ravum-lang-ir', 'ravum-lang-jit', 'ravum-lang-codegen']) {
+      const result = analyze(workspace, [M(`crates/${changed}/src/lib.rs`)]);
+      check(result.full === false, `${changed}: la décision reste sélective`);
+      check(result.sharded_full === true, `${changed}: sélection trop longue non shardée`);
+      assertSetEqual(result.packages, referenceClosure(workspace, [changed]), `fermeture ${changed}`);
+    }
+    for (const changed of ['ravum-lang-cli', 'ravum-daemon']) {
+      const result = analyze(workspace, [M(`crates/${changed}/src/main.rs`)]);
+      check(result.sharded_full === false, `${changed}: petite sélection escaladée`);
+    }
+    check(analyze(workspace, [M('Cargo.toml')]).sharded_full === true, 'un FULL doit être shardé');
+    for (const name of HEAVY_TEST_PACKAGES) check(workspace.packages.has(name), `paquet lourd inconnu: ${name}`);
+  });
+
   runCase('diff vide => FULL + INCERTAIN', () => {
     const result = analyze(workspace, []);
     check(result.full === true, 'un diff vide doit déclencher FULL');
@@ -1034,6 +1050,11 @@ function testWorkflowIntegrity() {
     check(fullBlock.includes('tools/ci/test_shards.py run'), 'commande de suite complète absente du step FULL légitime');
     check(fullBlock.includes('$LASTEXITCODE'), 'le step FULL doit se fonder sur le code de sortie réel des tests');
     check(!/(^|\n)\s*exit 1\b/.test(fullBlock), 'le step FULL ne doit pas contenir d’exit 1 (faux échec sur FULL légitime)');
+
+    check(
+      text.includes('$decision.full -eq $false -and $decision.sharded_full -eq $false'),
+      'une grosse sélection (ou un champ absent) doit passer par les jobs shardés',
+    );
 
     // La suite est dans un job séparé : « impact » doit en exiger le succès.
     const aggregate = text.slice(aggregateStart);

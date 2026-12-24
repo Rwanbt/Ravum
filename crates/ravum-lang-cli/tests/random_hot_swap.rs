@@ -578,9 +578,11 @@ impl Model {
             return 0.0;
         };
         stats.rollbacks += 1;
-        let bad = std::mem::replace(&mut self.current, previous);
-        let left = saved.map(|s| std::mem::replace(&mut self.state, s));
-        self.previous = Some((bad, left));
+        // The rejected version is never returned to (HR-1.5).
+        self.current = previous;
+        if let Some(s) = saved {
+            self.state = s;
+        }
         let mut next = self.state.clone();
         match self.current.process(input, &mut next) {
             Some(y) => {
