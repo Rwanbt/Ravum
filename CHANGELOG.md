@@ -15,6 +15,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- `lint --deny` with an unknown warning code is a usage error instead of a
+  silent success.
 - `check` refuses `-(-2147483648)` and its other widths (TYP-13.10) and arrays of
   more than 2 147 483 647 bytes (TYP-5.9); both used to fail only at run time.
   The `somme` example of the types specification is corrected (TYP-13.4).

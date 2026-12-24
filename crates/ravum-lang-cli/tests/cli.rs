@@ -885,6 +885,10 @@ fn lint_deny_turns_warning_into_error() {
 
     let output = run(&["lint", package.to_str().unwrap(), "--deny", "all"]);
     assert_eq!(output.status.code(), Some(1));
+
+    let output = run(&["lint", package.to_str().unwrap(), "--deny", "W-RES-UNUSED"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("unknown warning code"));
 }
 
 // ---------------------------------------------------------------------------
