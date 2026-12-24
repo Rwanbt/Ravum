@@ -140,7 +140,7 @@ fn map_kv(t: &Type) -> Option<(Type, Type)> {
 
 /// Element types a channel can carry: one 64-bit word that owns nothing the
 /// sender could still use. A `String` is a handle of the run heap, which all
-/// fibers share and which is only freed when the run ends.
+/// fibers share; the heap collection keeps it while it is queued.
 fn channel_element(t: &Type) -> bool {
     matches!(
         t,

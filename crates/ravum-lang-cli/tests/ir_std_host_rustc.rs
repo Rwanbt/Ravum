@@ -179,6 +179,7 @@ fn an_infallible_host_call_that_fails_stops_the_run_never_invents_a_value() {
     use ravum_lang_ir::interp::{Host, HostVal};
     struct Broken(ravum_lang_ir::ir::HostTable);
     impl Host for Broken {
+        fn retained_words(&self, _root: &mut dyn FnMut(u64)) {}
         fn table(&self) -> &ravum_lang_ir::ir::HostTable {
             &self.0
         }

@@ -263,6 +263,13 @@ impl Handles {
 
     // ---- channels (CONC-4) ----------------------------------------------
 
+    /// Every value queued in a channel, as run-heap words.
+    pub fn retained_words(&self, root: &mut dyn FnMut(u64)) {
+        for channel in &self.channels {
+            channel.queue.iter().for_each(|&v| root(v as u64));
+        }
+    }
+
     pub fn channel(&mut self) -> Result<u64, Fault> {
         self.channels.push(ChannelState {
             queue: VecDeque::new(),

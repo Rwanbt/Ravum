@@ -2,9 +2,15 @@
 //!
 //! An object is named by a handle (`Ty::Obj`, 8 bytes). Ownership is the
 //! checker's (a moved value is never used again), so copying a handle is a
-//! move, and a borrow (`&String`, `&mut Vec<T>`) is the handle itself. There
-//! is **no drop during a run**: the whole heap is freed when the run ends.
-//! A run that allocates past [`HEAP_LIMIT`] bytes stops with a fault
+//! move, and a borrow (`&String`, `&mut Vec<T>`) is the handle itself. So a
+//! value cannot be freed where the source drops it without trusting every
+//! place a handle word was copied to. Objects are reclaimed instead by a
+//! mark-and-sweep collection that the engines run between two instructions
+//! (`Heap::wants_collect`, `Heap::collect`): an object is freed only when no
+//! root word, and no word of a reachable object, names it (see
+//! `docs/rfc/RFC-IR-HEAP-RECLAIM.md`). A handle carries the generation of its
+//! slot, so a handle of a freed object is a fault, never another object.
+//! A run that keeps more than [`HEAP_LIMIT`] bytes stops with a fault
 //! (fail-closed), never with an out-of-memory crash.
 //!
 //! The same code serves the interpreter and the native backend: the
@@ -13,6 +19,14 @@
 
 /// Largest number of bytes one run may allocate.
 pub const HEAP_LIMIT: usize = 256 << 20;
+
+/// Bytes allocated before the first collection, and the least added to the
+/// live size before the next one.
+const GC_MIN_BYTES: usize = 1 << 20;
+
+/// Set to `1` to collect at every allocating instruction (testing: a root
+/// an engine forgets then faults at once).
+pub const GC_STRESS_ENV: &str = "RAVUM_GC_STRESS";
 
 /// Handle 0 is never a valid object (a zeroed slot is not an object).
 #[derive(Debug, Clone, PartialEq)]
@@ -139,15 +153,79 @@ pub enum HeapStop {
     Ui(ravum_lang_sema::ui_runtime::UiError),
 }
 
-#[derive(Debug, Default)]
+/// One entry of the object table. The generation goes up each time its object
+/// is freed, so that an older handle no longer matches. It starts at 1.
+#[derive(Debug)]
+struct Slot {
+    generation: u32,
+    object: Option<Object>,
+}
+
+/// The slot index a handle word names (the generation is in the high half).
+fn slot_of(h: u64) -> Option<usize> {
+    (h as u32).checked_sub(1).map(|i| i as usize)
+}
+
+#[derive(Debug)]
 pub struct Heap {
-    objects: Vec<Object>,
+    objects: Vec<Slot>,
+    /// Indices of free slots.
+    free: Vec<u32>,
     bytes: usize,
+    /// Collect once `bytes` is above this.
+    next_collect: usize,
+    min_bytes: usize,
     /// STD-21.5: arenas created in this run (`ArenaNew` and clones).
     arenas: u64,
     /// IR v1.29: the word vector `[low, high]` of each 128-bit map key, one
     /// per distinct value, never written after its creation.
     wide_keys: std::collections::BTreeMap<(u64, u64), u64>,
+}
+
+impl Default for Heap {
+    fn default() -> Self {
+        let stress = std::env::var_os(GC_STRESS_ENV).is_some_and(|v| v == "1");
+        let min_bytes = if stress { 0 } else { GC_MIN_BYTES };
+        Heap {
+            objects: Vec::new(),
+            free: Vec::new(),
+            bytes: 0,
+            next_collect: min_bytes,
+            min_bytes,
+            arenas: 0,
+            wide_keys: Default::default(),
+        }
+    }
+}
+
+impl Object {
+    /// Bytes this object really holds, its table entry included.
+    fn footprint(&self) -> usize {
+        std::mem::size_of::<Slot>()
+            + match self {
+                Object::Str(s) => s.capacity(),
+                Object::Vec(v) => v.capacity() * 8,
+                Object::Map(_, m) => m
+                    .keys()
+                    .map(|k| match k {
+                        MapKey::Text(t) => 24 + t.len(),
+                        MapKey::Signed128(_) | MapKey::Unsigned128(_) => 40,
+                        MapKey::Signed(_) | MapKey::Unsigned(_) => 24,
+                    })
+                    .sum(),
+                Object::Arena(a) => a.slots.capacity() * 16 + a.free.len() * 8,
+            }
+    }
+
+    /// The words of this object that may be handles.
+    fn words(&self) -> Box<dyn Iterator<Item = u64> + '_> {
+        match self {
+            Object::Str(_) => Box::new(std::iter::empty()),
+            Object::Vec(v) => Box::new(v.iter().copied()),
+            Object::Map(_, m) => Box::new(m.values().copied()),
+            Object::Arena(a) => Box::new(a.slots.iter().filter_map(|s| s.1)),
+        }
+    }
 }
 
 impl HeapStop {
@@ -179,21 +257,111 @@ impl Heap {
             Object::Map(_, m) => m.len() * 24,
             Object::Arena(a) => a.slots.len() * 16 + a.free.len() * 8,
         };
-        self.charge(n + 32)?;
-        self.objects.push(o);
-        Ok(self.objects.len() as u64)
+        self.charge(n + std::mem::size_of::<Slot>())?;
+        let i = match self.free.pop() {
+            Some(i) => {
+                self.objects[i as usize].object = Some(o);
+                i
+            }
+            None => {
+                let i = u32::try_from(self.objects.len())
+                    .ok()
+                    .filter(|i| *i < u32::MAX)
+                    .ok_or(HeapStop::Fault("heap limit"))?;
+                self.objects.push(Slot {
+                    // From 1: a small integer is then never a handle.
+                    generation: 1,
+                    object: Some(o),
+                });
+                i
+            }
+        };
+        Ok((u64::from(self.objects[i as usize].generation) << 32) | (u64::from(i) + 1))
     }
 
     fn get(&self, h: u64) -> Result<&Object, HeapStop> {
-        h.checked_sub(1)
-            .and_then(|i| self.objects.get(i as usize))
+        slot_of(h)
+            .and_then(|i| self.objects.get(i))
+            .filter(|s| u64::from(s.generation) == h >> 32)
+            .and_then(|s| s.object.as_ref())
             .ok_or(HeapStop::Fault("invalid object handle"))
     }
 
     fn get_mut(&mut self, h: u64) -> Result<&mut Object, HeapStop> {
-        h.checked_sub(1)
-            .and_then(|i| self.objects.get_mut(i as usize))
+        slot_of(h)
+            .and_then(|i| self.objects.get_mut(i))
+            .filter(|s| u64::from(s.generation) == h >> 32)
+            .and_then(|s| s.object.as_mut())
             .ok_or(HeapStop::Fault("invalid object handle"))
+    }
+
+    /// Whether enough was allocated for a collection to be worth it.
+    pub fn wants_collect(&self) -> bool {
+        self.bytes > self.next_collect
+    }
+
+    /// Bytes charged to the run: the live objects at the last collection plus
+    /// what was allocated since.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Objects not yet freed.
+    pub fn live_objects(&self) -> usize {
+        self.objects.len() - self.objects.iter().filter(|s| s.object.is_none()).count()
+    }
+
+    /// Free every object that no word of `roots`, directly or through other
+    /// objects, names. Only call it between two heap operations: an object an
+    /// operation is still building has no root.
+    ///
+    /// The scan is conservative: a root or element that merely looks like a
+    /// live handle keeps that object. `roots` must yield every word of the
+    /// engine that may hold a handle.
+    pub fn collect(&mut self, roots: impl IntoIterator<Item = u64>) {
+        let mut marked = vec![false; self.objects.len()];
+        let mut pending = Vec::new();
+        for w in roots {
+            self.mark(w, &mut marked, &mut pending);
+        }
+        while let Some(i) = pending.pop() {
+            if let Some(o) = &self.objects[i].object {
+                for w in o.words() {
+                    self.mark(w, &mut marked, &mut pending);
+                }
+            }
+        }
+        let mut live = 0;
+        for (i, (slot, marked)) in self.objects.iter_mut().zip(marked).enumerate() {
+            let Some(o) = &slot.object else { continue };
+            if marked {
+                live += o.footprint();
+                continue;
+            }
+            slot.object = None;
+            // A slot at the last generation is retired, never reused.
+            if slot.generation < u32::MAX {
+                slot.generation += 1;
+                self.free.push(i as u32);
+            }
+        }
+        // The 128-bit key table does not keep its vectors alive.
+        let mut keys = std::mem::take(&mut self.wide_keys);
+        keys.retain(|_, h| self.get(*h).is_ok());
+        self.wide_keys = keys;
+        self.bytes = live;
+        let headroom = (HEAP_LIMIT.saturating_sub(live) / 2).max(self.min_bytes);
+        self.next_collect = live + live.max(self.min_bytes).min(headroom);
+    }
+
+    fn mark(&self, w: u64, marked: &mut [bool], pending: &mut Vec<usize>) {
+        if self.get(w).is_ok() {
+            if let Some(i) = slot_of(w) {
+                if !std::mem::replace(&mut marked[i], true) {
+                    pending.push(i);
+                }
+            }
+        }
     }
 
     pub fn str(&self, h: u64) -> Result<&str, HeapStop> {

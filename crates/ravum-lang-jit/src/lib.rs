@@ -70,6 +70,42 @@ pub struct Ctx {
     /// IR v1.25: which fiber of the run this context belongs to (0 = the
     /// entry). Never read by compiled code.
     pub fiber: u64,
+    /// Next free address of this fiber's root area (offset 72), and its end
+    /// (offset 80). A function that may hold heap handles keeps its stack
+    /// slots and a copy of its word locals there, where the heap collection
+    /// reads them (RFC-IR-HEAP-RECLAIM). Both 0 before `OutputSink::attach`:
+    /// such a function then stops like the depth limit.
+    pub roots_top: usize,
+    pub roots_end: usize,
+}
+
+const ROOTS_TOP: i32 = 72;
+const ROOTS_END: i32 = 80;
+/// Size of a fiber's root area, in 16-byte units (2 MiB, touched pages only).
+const ROOT_UNITS: usize = 1 << 17;
+
+/// The part of a function's frame the collector reads.
+struct Rooted {
+    /// Address of the frame in the root area.
+    frame: Value,
+    size: i64,
+    /// Offset of each IR stack slot.
+    slots: Vec<i64>,
+    /// (local, offset) of each local that may hold a handle.
+    spills: Vec<(u32, i32)>,
+}
+
+/// Whether a function of this shape can hold a heap handle. It must not
+/// depend on the rest of the module: a hot swap recompiles only some
+/// functions, and a later callee may hand a handle to an unchanged caller.
+fn may_hold_handles(f: &ravum_lang_ir::ir::Function) -> bool {
+    !f.stack.is_empty() || f.locals.contains(&Ty::Obj)
+}
+
+/// A local that may carry a handle word: aggregate and container leaves are
+/// also moved through 64-bit integer locals.
+fn is_word(t: Ty) -> bool {
+    matches!(t, Ty::Obj | Ty::I64 | Ty::U64 | Ty::Isize | Ty::Usize)
 }
 
 pub const MAX_DEPTH: u32 = 512;
@@ -285,8 +321,15 @@ pub fn compile(ir: &Module) -> Result<Compiled, JitError> {
     let slots: Vec<u32> = (0..ir.functions.len() as u32).collect();
     let mut messages = Vec::new();
     let mut msg_ids = BTreeMap::new();
-    let (ids, wide_host) =
-        compile_funcs(&mut module, ir, &all, &slots, &mut messages, &mut msg_ids)?;
+    let (ids, wide_host) = compile_funcs(
+        &mut module,
+        ir,
+        &all,
+        &slots,
+        &mut messages,
+        &mut msg_ids,
+        true,
+    )?;
     let table: Box<[usize]> = ids
         .iter()
         .map(|(_, id)| module.get_finalized_function(*id) as usize)
@@ -332,6 +375,8 @@ pub(crate) fn compile_funcs(
     slot_of: &[u32],
     messages: &mut Vec<String>,
     msg_ids: &mut BTreeMap<String, u32>,
+    // `false` for real-time code, which may not use the heap.
+    collects: bool,
 ) -> Result<(FuncIds, FuncIds), JitError> {
     let mut funcs = Vec::new();
     for &i in which {
@@ -579,9 +624,11 @@ pub(crate) fn compile_funcs(
                     v
                 })
                 .collect();
+            let rooted = collects && may_hold_handles(f);
             let stack_slots: Vec<_> = f
                 .stack
                 .iter()
+                .filter(|_| !rooted)
                 .map(|s| {
                     let shift = s.align.max(1).trailing_zeros() as u8;
                     b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
@@ -613,6 +660,7 @@ pub(crate) fn compile_funcs(
                 msg_ids: &mut *msg_ids,
                 stop: None,
                 stack_slots,
+                rooted: None,
                 local_tys: f.locals.clone(),
                 wide_mul: wide_mul_ref,
                 divrem: divrem_ref,
@@ -625,6 +673,10 @@ pub(crate) fn compile_funcs(
                 task_spawn: task_spawn_ref,
                 fiber_refs,
             };
+            // First, so that every exit releases what it reserved.
+            if rooted {
+                g.enter_frame(f);
+            }
             // Depth check on entry.
             let depth = g.b.ins().load(types::I32, MemFlags::trusted(), ctxp, 4);
             let over =
@@ -912,6 +964,8 @@ struct Gen<'a, 'f> {
     /// one block per function instead of one per checked operation.
     stop: Option<cranelift_codegen::ir::Block>,
     stack_slots: Vec<cranelift_codegen::ir::StackSlot>,
+    /// Set when the stack slots live in the root area instead.
+    rooted: Option<Rooted>,
     /// IR type of each local (heap words are converted by type).
     local_tys: Vec<Ty>,
     wide_mul: cranelift_codegen::ir::FuncRef,
@@ -938,6 +992,59 @@ impl Gen<'_, '_> {
 }
 
 impl Gen<'_, '_> {
+    /// Reserve this function's frame in the root area.
+    fn enter_frame(&mut self, f: &ravum_lang_ir::ir::Function) {
+        let mut size: i64 = 0;
+        let slots = f
+            .stack
+            .iter()
+            .map(|s| {
+                let align = i64::from(s.align.max(8));
+                size = (size + align - 1) / align * align;
+                let at = size;
+                size += i64::from(s.size);
+                at
+            })
+            .collect();
+        size = (size + 7) / 8 * 8;
+        let spills = f
+            .locals
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| is_word(**t))
+            .map(|(k, _)| {
+                let at = size;
+                size += 8;
+                (k as u32, at as i32)
+            })
+            .collect();
+        size = (size + 15) / 16 * 16;
+        let ctxp = self.ctxp;
+        let flags = MemFlags::trusted();
+        let frame = self.b.ins().load(types::I64, flags, ctxp, ROOTS_TOP);
+        let top = self.b.ins().iadd_imm(frame, size);
+        self.b.ins().store(flags, top, ctxp, ROOTS_TOP);
+        self.rooted = Some(Rooted {
+            frame,
+            size,
+            slots,
+            spills,
+        });
+        let end = self.b.ins().load(types::I64, flags, ctxp, ROOTS_END);
+        let over = self.b.ins().icmp(IntCC::UnsignedGreaterThan, top, end);
+        self.trap_if(over, CODE_DEPTH);
+    }
+
+    /// Make the word locals visible to the collector. Needed before every
+    /// instruction that may collect or let another fiber run.
+    fn spill(&mut self) {
+        let Some(r) = &self.rooted else { return };
+        for &(local, at) in &r.spills {
+            let v = self.b.use_var(self.vars[local as usize]);
+            self.b.ins().store(MemFlags::trusted(), v, r.frame, at);
+        }
+    }
+
     fn local_ty(&self, l: u32) -> Ty {
         self.local_tys[l as usize]
     }
@@ -1026,6 +1133,7 @@ impl Gen<'_, '_> {
     }
 
     fn task_op(&mut self, op: u32) {
+        self.spill();
         let op = self.b.ins().iconst(types::I32, op as i64);
         self.b.ins().call(self.task, &[self.ctxp, op]);
         self.stop_if_code();
@@ -1052,6 +1160,7 @@ impl Gen<'_, '_> {
         b: Value,
         c: Option<Value>,
     ) -> Value {
+        self.spill();
         let trap = self.msg("index out of bounds");
         let opv = self.b.ins().iconst(types::I32, op);
         let c = c.unwrap_or_else(|| self.b.ins().iconst(types::I64, 0));
@@ -1089,6 +1198,12 @@ impl Gen<'_, '_> {
 
     /// Decrement the depth counter (function exit).
     fn leave(&mut self) {
+        if let Some(size) = self.rooted.as_ref().map(|r| r.size) {
+            let flags = MemFlags::trusted();
+            let top = self.b.ins().load(types::I64, flags, self.ctxp, ROOTS_TOP);
+            let top = self.b.ins().iadd_imm(top, -size);
+            self.b.ins().store(flags, top, self.ctxp, ROOTS_TOP);
+        }
         let d = self
             .b
             .ins()
@@ -1183,6 +1298,7 @@ impl Gen<'_, '_> {
             // word holds the high result word; the C return is the low word.
             // `scratch` = ok, `scratch2` = message.
             Inst::Spawn { dst, func, args } => {
+                self.spill();
                 let (_, words, n) = self.word_slot(args);
                 let entry = self.fiber_refs[func];
                 let entry = self.b.ins().func_addr(types::I64, entry);
@@ -1211,6 +1327,7 @@ impl Gen<'_, '_> {
             Inst::TaskYield => self.task_op(exec::TASK_YIELD),
             Inst::TaskLeave => self.task_op(exec::TASK_LEAVE),
             Inst::TaskSpawn { func, args } => {
+                self.spill();
                 let (_, words, n) = self.word_slot(args);
                 let entry = self.fiber_refs[func];
                 let entry = self.b.ins().func_addr(types::I64, entry);
@@ -1221,6 +1338,7 @@ impl Gen<'_, '_> {
                 self.stop_if_code();
             }
             Inst::Join { dst, handle } => {
+                self.spill();
                 let h = self.get(*handle);
                 let (slot, high, _) = self.word_slot(&[]);
                 let call = self.b.ins().call(self.join, &[self.ctxp, h, high]);
@@ -1245,6 +1363,7 @@ impl Gen<'_, '_> {
                 message,
                 holds_thread,
             } => {
+                self.spill();
                 let (slot, addr, n) = self.word_slot(args);
                 let held = if *holds_thread { exec::HOLDS_THREAD } else { 0 };
                 let opv = self.b.ins().iconst(types::I32, (*op | held) as i64);
@@ -1508,6 +1627,9 @@ impl Gen<'_, '_> {
                 };
                 let k = self.b.ins().iconst(types::I32, kind);
                 self.b.ins().call(print, &[self.ctxp, k, st, bits]);
+                if matches!(arg, PrintArg::Obj(_)) {
+                    self.stop_if_code();
+                }
             }
             Inst::Const { dst, value } => {
                 let v = match *value {
@@ -1606,10 +1728,14 @@ impl Gen<'_, '_> {
                 self.set(*dst, v);
             }
             Inst::StackAddr { dst, slot } => {
-                let v = self
-                    .b
-                    .ins()
-                    .stack_addr(types::I64, self.stack_slots[*slot as usize], 0);
+                let v = match &self.rooted {
+                    Some(r) => self.b.ins().iadd_imm(r.frame, r.slots[*slot as usize]),
+                    None => {
+                        self.b
+                            .ins()
+                            .stack_addr(types::I64, self.stack_slots[*slot as usize], 0)
+                    }
+                };
                 self.set(*dst, v);
             }
             Inst::Load {
@@ -1647,6 +1773,7 @@ impl Gen<'_, '_> {
                 self.set(*dst, v);
             }
             Inst::Call { dst, func, args } => {
+                self.spill();
                 let mut vals: Vec<Value> = args.iter().map(|a| self.get(*a)).collect();
                 vals.push(self.ctxp);
                 // Indirect call through the table in `Ctx` (offset 16).
@@ -2189,6 +2316,12 @@ pub(crate) mod exec {
         waiting: bool,
         /// IR v1.25: the scheduler, when the module has threads.
         pub(crate) fibers: Option<Fibers>,
+        /// Per fiber: its root area (see `Ctx::roots_top`).
+        roots: BTreeMap<u64, Vec<u128>>,
+        /// Per fiber that may be without the turn: the top of its root area.
+        tops: BTreeMap<u64, usize>,
+        /// Argument words of the fibers that have not had a turn yet.
+        pending: BTreeMap<u64, Vec<u64>>,
     }
 
     /// Run-wide side of the scheduler (RFC-IR-DET-SCHEDULER). It lives in the
@@ -2247,7 +2380,62 @@ pub(crate) mod exec {
                 host_fault: None,
                 waiting: false,
                 fibers: None,
+                roots: BTreeMap::new(),
+                tops: BTreeMap::new(),
+                pending: BTreeMap::new(),
             }
+        }
+
+        /// Make `ctx` run against this environment: its output, its heap and
+        /// a root area for its fiber.
+        pub(crate) fn attach(&mut self, ctx: &mut Ctx) {
+            let area = self
+                .roots
+                .entry(ctx.fiber)
+                .or_insert_with(|| vec![0; super::ROOT_UNITS]);
+            ctx.roots_top = area.as_mut_ptr() as usize;
+            ctx.roots_end = ctx.roots_top + area.len() * 16;
+            ctx.out = self as *mut OutputSink as usize;
+        }
+
+        /// The running fiber is about to give the turn away: record how much
+        /// of its root area is in use.
+        fn publish_roots(&mut self, ctx: &Ctx) {
+            self.tops.insert(ctx.fiber, ctx.roots_top);
+        }
+
+        /// Free the heap objects nothing names, if enough was allocated. The
+        /// running fiber `ctx` has copied its locals to its root area;
+        /// `extra` are the operands of the current instruction.
+        fn collect_if_due(&mut self, ctx: &Ctx, extra: &[u64]) {
+            if !self.heap.wants_collect() {
+                return;
+            }
+            let mut roots = extra.to_vec();
+            for (fiber, area) in &self.roots {
+                let top = if *fiber == ctx.fiber {
+                    Some(&ctx.roots_top)
+                } else {
+                    self.tops.get(fiber)
+                };
+                let used = top.map_or(0, |t| t.saturating_sub(area.as_ptr() as usize) / 16);
+                for unit in &area[..used.min(area.len())] {
+                    roots.extend([*unit as u64, (*unit >> 64) as u64]);
+                }
+            }
+            roots.extend(self.pending.values().flatten());
+            if let Some(f) = &self.fibers {
+                roots.extend(f.results.values().flat_map(|&(lo, hi)| [lo, hi]));
+                let queued = f.tasks.values().flatten().flatten();
+                roots.extend(queued.flat_map(|t| t.words.iter().copied()));
+            }
+            if let Some((host, _)) = &self.host {
+                // SAFETY: as in `host_call`: the host is borrowed for the
+                // whole run and nothing else uses it during this call.
+                let host = unsafe { &**host };
+                host.retained_words(&mut |w| roots.push(w));
+            }
+            self.heap.collect(roots);
         }
 
         /// One host operation on argument words; `Ok((ok, low, high, message))`
@@ -2551,6 +2739,9 @@ pub(crate) mod exec {
         // IRS-2: the switches of `sync` in the publication, in its order.
         let (relay, name) = {
             let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
+            sink.publish_roots(ctx);
+            // SAFETY: the live caller slot contains these argument words.
+            sink.collect_if_due(ctx, unsafe { std::slice::from_raw_parts(args, n as usize) });
             let relay = sink.fibers.as_ref().map(|f| f.relay.clone());
             let sig = sink.host.as_ref().and_then(|(_, t)| t.get(op as usize));
             let name = sig.filter(|_| relay.is_some()).map(|s| s.name.clone());
@@ -2700,6 +2891,13 @@ pub(crate) mod exec {
         0
     }
 
+    fn publish_roots(ctx: &Ctx) {
+        if ctx.out != 0 {
+            // SAFETY: see `switch`.
+            unsafe { (*(ctx.out as *mut OutputSink)).publish_roots(ctx) };
+        }
+    }
+
     fn relay_of(ctx: &Ctx) -> Option<Arc<Relay>> {
         if ctx.out == 0 {
             return None;
@@ -2733,6 +2931,12 @@ pub(crate) mod exec {
                 return None;
             }
         };
+        // SAFETY: see `switch`.
+        unsafe {
+            (*(ctx.out as *mut OutputSink))
+                .pending
+                .insert(id, words.clone())
+        };
         let launch = Launch {
             id,
             entry,
@@ -2755,6 +2959,7 @@ pub(crate) mod exec {
     /// argument words at `args`, a live slot of the caller.
     pub extern "C" fn rv_spawn(ctx: *mut Ctx, entry: usize, args: *const u64, n: u32) -> u64 {
         let ctx = unsafe { &mut *ctx };
+        publish_roots(ctx);
         let Some(relay) = relay_of(ctx) else {
             ctx.code = super::CODE_HOST_FAULT;
             return 0;
@@ -2774,6 +2979,7 @@ pub(crate) mod exec {
     /// (the high word at `high`, a live slot of the caller).
     pub extern "C" fn rv_join(ctx: *mut Ctx, handle: u64, high: *mut u64) -> u64 {
         let ctx = unsafe { &mut *ctx };
+        publish_roots(ctx);
         let Some(relay) = relay_of(ctx) else {
             ctx.code = super::CODE_HOST_FAULT;
             return 0;
@@ -2899,6 +3105,7 @@ pub(crate) mod exec {
     /// IR v1.26: `block_on` begins or ends, or the running task yields.
     pub extern "C" fn rv_task(ctx: *mut Ctx, op: u32) {
         let ctx = unsafe { &mut *ctx };
+        publish_roots(ctx);
         let Some(relay) = relay_of(ctx) else {
             ctx.code = super::CODE_HOST_FAULT;
             return;
@@ -3034,22 +3241,32 @@ pub(crate) mod exec {
             let mut ctx = Ctx {
                 code: 0,
                 depth: 0,
-                // SAFETY: see `switch`.
-                fuel: unsafe { &(*out).fibers }.as_ref().map_or(0, |f| f.fuel),
+                fuel: 0,
                 table: launch.table,
-                out: launch.out,
+                out: 0,
                 scratch: 0,
                 scratch2: 0,
                 stack_floor: 0,
                 stack_budget: 0,
                 fiber: launch.id,
+                roots_top: 0,
+                roots_end: 0,
             };
+            {
+                // SAFETY: see `switch`.
+                let sink = unsafe { &mut *out };
+                ctx.fuel = sink.fibers.as_ref().map_or(0, |f| f.fuel);
+                sink.pending.remove(&launch.id);
+                sink.attach(&mut ctx);
+            }
             let words = launch.words.as_ptr() as usize;
             let lo = call1::<usize, u64>(launch.entry as *const u8, words, &mut ctx);
             if ctx.code != super::CODE_RELAY {
                 // SAFETY: see `switch`; this fiber still holds the turn.
                 let sink = unsafe { &mut *out };
                 let fault = sink.host_fault.take();
+                sink.roots.remove(&launch.id);
+                sink.tops.remove(&launch.id);
                 let mut executor = None;
                 if let Some(f) = &mut sink.fibers {
                     f.fuel = ctx.fuel;
@@ -3083,6 +3300,7 @@ pub(crate) mod exec {
             return 0;
         }
         let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
+        sink.collect_if_due(ctx, &[a, b, c]);
         let r = match op {
             OP_TEXT => match sink.text(a) {
                 Some(t) => sink.heap.text(&t),
@@ -3255,7 +3473,11 @@ pub(crate) mod exec {
             },
             6 => match sink.heap.str(bits) {
                 Ok(s) => s.to_string(),
-                Err(_) => return,
+                Err(_) => {
+                    // Fail closed: never print nothing for a freed string.
+                    ctx.code = super::CODE_BAD_HANDLE;
+                    return;
+                }
             },
             k => scalar_text(k as u64, bits, 0),
         };
@@ -3369,6 +3591,8 @@ impl Compiled {
             stack_floor: 0,
             stack_budget: 0,
             fiber: 0,
+            roots_top: 0,
+            roots_end: 0,
         };
         let threads = first_thread_use(&self.ir).is_some().then_some(seed);
         let r = run_entry(code, &mut ctx, &mut sink, threads, f.ret, &self.messages);
@@ -3406,7 +3630,7 @@ pub(crate) fn run_entry(
         });
         (relay, launch, launches)
     });
-    ctx.out = sink as *mut exec::OutputSink as usize;
+    sink.attach(ctx);
     let r = match scheduler {
         Some((relay, launch, launches)) => {
             let code = code as usize;

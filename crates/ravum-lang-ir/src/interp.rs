@@ -211,6 +211,11 @@ pub trait Host {
     fn take_wait(&mut self) -> bool {
         false
     }
+    /// Give `root` every run-heap word this host keeps between two calls
+    /// (the queued values of a channel carry `String` handles): the engine
+    /// frees the objects that nothing names. Required, so that no host forgets
+    /// it silently.
+    fn retained_words(&self, root: &mut dyn FnMut(u64));
 }
 
 /// [`run_with_output`] for a module that calls host operations. The host's
@@ -409,6 +414,34 @@ struct Shared<'m> {
     clock: crate::scheduler::Clock,
     /// Threads retrying a socket that was not ready (IRS-7).
     io_waiting: std::collections::BTreeSet<u64>,
+    /// Per fiber that does not hold the turn: the values it keeps, as roots
+    /// of the heap collection.
+    parked: std::collections::BTreeMap<u64, Parked>,
+}
+
+/// What a fiber without the turn keeps alive.
+#[derive(Default)]
+struct Parked {
+    frames: Vec<Vec<Val>>,
+    mem: Vec<u8>,
+    sp: usize,
+}
+
+/// The words of `vals` that may be heap handles.
+fn words(vals: &[Val]) -> impl Iterator<Item = u64> + '_ {
+    vals.iter().filter_map(|v| match v {
+        Val::Int(_, x) => Some(*x as u64),
+        _ => None,
+    })
+}
+
+/// Every aligned word of the frames below `sp`.
+fn stack_words(mem: &[u8], sp: usize) -> impl Iterator<Item = u64> + '_ {
+    let end = sp.div_ceil(8).saturating_mul(8).min(mem.len());
+    mem.get(STATE_BASE..end)
+        .unwrap_or_default()
+        .chunks_exact(8)
+        .map(|b| u64::from_le_bytes(std::array::from_fn(|i| b[i])))
 }
 
 struct Task {
@@ -457,6 +490,9 @@ struct Machine<'s, 'e, 'm> {
     /// `block_on` calls open in this machine.
     open: u32,
     deadlines: crate::scheduler::Deadlines,
+    /// The locals of the functions below the running one (and, around an
+    /// instruction that may give the turn away, of the running one).
+    frames: Vec<Vec<Val>>,
 }
 
 /// Raw 64-bit word of a scalar (the encoding heap vectors store). Wide
@@ -535,6 +571,7 @@ fn run_fiber<'s, 'e, 'm: 's>(
     if f.relay.enter(f.id).is_ok() {
         let mut m = Machine::new(module, 0, 0);
         m.sh = lock(f.slot).take().expect("the turn comes with the state");
+        m.sh.parked.remove(&f.id);
         m.fiber = Some(f);
         m.executor = executor;
         match m.call(func, &args, 0) {
@@ -577,7 +614,32 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             executor: None,
             open: 0,
             deadlines: Default::default(),
+            frames: Vec::new(),
         }
+    }
+
+    /// Free the heap objects nothing names. `slots` are the locals of the
+    /// running function; only call it between two instructions.
+    fn collect(&mut self, slots: &[Val]) {
+        let sh = &mut self.sh;
+        let mut roots: Vec<u64> = words(slots).collect();
+        roots.extend(self.frames.iter().flat_map(|f| words(f)));
+        roots.extend(stack_words(&self.mem, self.sp));
+        for p in sh.parked.values() {
+            roots.extend(p.frames.iter().flat_map(|f| words(f)));
+            roots.extend(stack_words(&p.mem, p.sp));
+        }
+        roots.extend(
+            sh.results
+                .values()
+                .flat_map(|v| words(std::slice::from_ref(v))),
+        );
+        let queued = sh.tasks.values().flatten().flatten();
+        roots.extend(queued.flat_map(|t| words(&t.args)));
+        if let Some(host) = sh.host.as_deref() {
+            host.retained_words(&mut |w| roots.push(w));
+        }
+        sh.heap.collect(roots);
     }
 
     /// Leave the shared state, let the relay choose, and take it back.
@@ -586,12 +648,21 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
         wait: impl FnOnce(&Relay, u64) -> Result<(), Refusal>,
     ) -> Result<(), Stop> {
         let Some(f) = self.fiber else { return Ok(()) };
+        let parked = Parked {
+            frames: std::mem::take(&mut self.frames),
+            mem: std::mem::take(&mut self.mem),
+            sp: self.sp,
+        };
+        self.sh.parked.insert(f.id, parked);
         *lock(f.slot) = Some(std::mem::take(&mut self.sh));
         if let Err(reason) = wait(f.relay, f.id) {
             self.gone = true;
             return Err(Stop::Relay(reason));
         }
         self.sh = lock(f.slot).take().expect("the turn comes with the state");
+        let parked = self.sh.parked.remove(&f.id).unwrap_or_default();
+        self.frames = parked.frames;
+        self.mem = parked.mem;
         Ok(())
     }
 
@@ -636,6 +707,12 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             e => Stop::Relay(e),
         })?;
         let (module, worker) = (self.module, Fiber { id, ..f });
+        // The arguments are roots until the fiber takes its first turn.
+        let parked = Parked {
+            frames: vec![args.clone()],
+            ..Parked::default()
+        };
+        self.sh.parked.insert(id, parked);
         std::thread::Builder::new()
             .name(format!("ravum-ir-fiber-{id}"))
             .stack_size(FIBER_STACK)
@@ -1227,6 +1304,32 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
         Ok(())
     }
 
+    /// One instruction that may use the heap: collect first when due, and
+    /// keep the running function's locals visible while it may give the turn
+    /// away (or run other tasks). Out of `exec`, like `heap_inst`.
+    #[inline(never)]
+    fn heap_step(&mut self, i: &Inst, locals: &[Ty], slots: &mut [Val]) -> Result<(), Stop> {
+        if self.sh.heap.wants_collect() {
+            self.collect(slots);
+        }
+        let may_switch = matches!(
+            i,
+            Inst::HostOpCall { .. }
+                | Inst::Spawn { .. }
+                | Inst::Join { .. }
+                | Inst::TaskYield
+                | Inst::TaskLeave
+        );
+        if may_switch {
+            self.frames.push(slots.to_vec());
+        }
+        let done = self.heap_inst(i, locals, slots);
+        if may_switch {
+            self.frames.pop();
+        }
+        done
+    }
+
     fn call(&mut self, id: FuncId, args: &[Val], depth: u32) -> Result<Val, Stop> {
         if depth >= MAX_DEPTH {
             return Err(Stop::Fault("call depth limit".into()));
@@ -1248,7 +1351,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             return Err(Stop::Fault("stack overflow".into()));
         }
         self.sp = sp;
-        let r = self.exec(f, &mut slots, &frame, depth);
+        let r = self.exec(f, slots, &frame, depth);
         self.sp = saved_sp;
         r
     }
@@ -1256,7 +1359,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
     fn exec(
         &mut self,
         f: &'m Function,
-        slots: &mut [Val],
+        mut slots: Vec<Val>,
         frame: &[usize],
         depth: u32,
     ) -> Result<Val, Stop> {
@@ -1317,7 +1420,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                         let a = ptr(slots[*base as usize])? + i * *scale as i128;
                         slots[*dst as usize] = Val::Int(Ty::Ptr, a);
                     }
-                    Inst::Print { stream, arg } => self.print(*stream, arg, slots)?,
+                    Inst::Print { stream, arg } => self.print(*stream, arg, &slots)?,
                     i @ (Inst::Heap { .. }
                     | Inst::HeapText { .. }
                     | Inst::HeapOfValue { .. }
@@ -1341,10 +1444,13 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     | Inst::VecPop { .. }
                     | Inst::MapGet { .. }
                     | Inst::MapInsert { .. }
-                    | Inst::MapRemove { .. }) => self.heap_inst(i, &f.locals, slots)?,
+                    | Inst::MapRemove { .. }) => self.heap_step(i, &f.locals, &mut slots)?,
                     Inst::Call { dst, func, args } => {
                         let vals: Vec<Val> = args.iter().map(|a| slots[*a as usize]).collect();
-                        let r = self.call(*func, &vals, depth + 1)?;
+                        self.frames.push(std::mem::take(&mut slots));
+                        let r = self.call(*func, &vals, depth + 1);
+                        slots = self.frames.pop().unwrap_or_default();
+                        let r = r?;
                         if let Some(d) = dst {
                             slots[*d as usize] = r;
                         }
@@ -1891,6 +1997,9 @@ impl Host for StdHost {
     }
     fn take_wait(&mut self) -> bool {
         self.handles.take_wait()
+    }
+    fn retained_words(&self, root: &mut dyn FnMut(u64)) {
+        self.handles.retained_words(root);
     }
     fn call(&mut self, op: u32, args: Vec<HostVal>) -> Result<HostVal, String> {
         match self.handle_call(op, &args) {

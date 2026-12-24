@@ -14,6 +14,15 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   deterministic turn. Not fixed: it needs an owner decision
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
+### Fixed
+- The IR interpreter and the JIT free heap values during a run (DEC-1224-2): a
+  loop allocating one `String` or `Vec` per iteration now stays at a few MiB
+  instead of growing until `fault: heap limit`
+  (`docs/rfc/RFC-IR-HEAP-RECLAIM.md`). An application `Host` must now
+  implement `retained_words`.
+- The JIT's `io::print` of an invalid string handle now stops with a fault
+  instead of printing nothing.
+
 ### Added
 - The IR interpreter and the JIT lower `i128`/`u128` in heap containers:
   `Vec` (and borrowed slices of it), `Map` keys and values, `Arena`, and
