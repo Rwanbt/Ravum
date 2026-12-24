@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 fn package(name: &str, file: &str, source: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ravum-faults-{name}-{}", std::process::id()));
@@ -78,6 +78,7 @@ fn a_non_utf8_argument_is_reported_by_the_cli_and_by_the_program() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_full_stdout_fails_without_a_panic() {
+    use std::process::Stdio;
     let full = fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
