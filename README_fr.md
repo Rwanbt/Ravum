@@ -13,10 +13,11 @@ environnement de développement continu. Il vise à raccourcir le chemin entre u
 exécutable, grâce à l'analyse incrémentale, la compilation ciblée et une
 prévisualisation fail-closed.
 
-> **État du projet — Core 1.0 DRAFT.** Un compilateur et un serveur de langage
-> existent et prennent en charge un sous-ensemble documenté. Il n'existe ni
-> release stable, ni audit externe, ni revendication de maturité « production
-> ready ». Les ADR restent des propositions.
+> **État du projet — Core 1.0 DRAFT.** Un compilateur, une CLI et un serveur de
+> langage existent et prennent en charge un sous-ensemble documenté. Il n'existe
+> ni release stable, ni audit externe, ni revendication de maturité « production
+> ready ». Les ADR-001, 003, 010 et 017 sont acceptés par le responsable ; les
+> autres ADR restent des propositions.
 
 ## Aperçu
 
@@ -38,19 +39,18 @@ développement continu à du code Rust existant.
 |---|---|
 | Langage | Sous-ensemble Core 1.0 **DRAFT** ; compilateur et CLI implémentés dans `crates/ravum-lang-*` |
 | Outillage | `check`, `build`, `run`, `watch`, `test`, `fmt`, `lint`, `doc`, `cache`, `lsp`, `doctor` |
-| Cibles | Natives Windows/Linux ; `wasm32-wasip1` via Node.js WASI |
-| Conformance | **503 cas : 502 PASS / 0 FAIL / 1 SKIP** sur la machine de référence ; `build_verified: true` |
-| Tests du workspace | **1 740 passés / 0 échec / 8 ignorés** |
-| Couverture | **91,65 % lignes / 91,32 % régions** (sema + codegen) ; **90,37 % de code produit** (1 305 non couvertes / 13 548) ; la cible de 100 % n'est **pas atteinte** |
-| Performance | Exposant de la phase `own` **1,9803 → 0,8372** ; `check` à 50 110 lignes **602,6 ms** (debug) ; LSP p95 **19,551 ms** à 1 025 lignes et **80,283 ms** à 5 110 lignes (release, machine calme) |
+| Cibles | Binaires natifs ; `wasm32-wasip1` via Node.js WASI |
+| Conformance (`c08800e`) | 901 PASS / 0 FAIL / 2 SKIP (903 cas) ; `build_verified: true` |
+| Tests du workspace (`c08800e`) | 2 785 réussis / 0 échec / 24 ignorés |
+| Parité des trois moteurs (`c08800e`) | 205/205 programmes abaissés concordent ; 3 refus explicites de l'IR |
+| Couverture | La cible de 100 % du code produit n'est **pas atteinte** (voir la [matrice des gates](docs/roadmap/CORE-1.0-GATE-MATRIX.md)) |
+| Latence d'édition (`1959cf1`) | LSP `didChange` p95 3,9 / 23,5 / 79,7 ms à 1k / 5k / 36k lignes ([rapport](docs/reports/T10-2026-12-23.md)) |
 | Release | Aucun tag, aucune release, aucun artefact signé, aucun audit externe |
 
-> Environnement de référence : Windows 11 x64, `rustc 1.95.0`, état du code du
-> 2026-11-15 (étape E1 du chantier production readiness). Ces chiffres sont liés
-> aux commandes et à la révision citées ; ce ne sont pas des garanties portables.
-> Ces chiffres se reproduisent avec les commandes de la section
-> [Développement](#développement) ; le protocole détaillé est dans
-> [`T2-FINDINGS.md` §29](docs/qualification/T2-FINDINGS.md#295-vérification-e1-2026-11-15).
+> Les chiffres ont été mesurés sur une machine de référence Linux x86_64 avec
+> `rustc 1.95.0`, au commit cité ; ce ne sont pas des garanties portables. Ils
+> se reproduisent avec les commandes de la section
+> [Développement](#développement).
 
 ## Démarrage rapide
 
@@ -84,23 +84,25 @@ indisponible.
 
 ```text
 ravum-lang init <dir> [--lib] [--force]
-ravum-lang check [PATH] [--json] [--profile core|pure|rt] [--rt-entry FN]
-ravum-lang build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE]
-ravum-lang run   [PATH] [--target TRIPLE] [-- ARGS...]
-ravum-lang watch [PATH] [--run] [--release]
-ravum-lang test  [PATH] [--filter TEXT] [--json]
+ravum-lang check [PATH] [--json|--sarif] [--profile core|pure|rt|det] [--rt-entry FN] [--locked] [--timings]
+ravum-lang build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings]
+ravum-lang run   [PATH] [--json] [--target TRIPLE] [--profile det [--seed N] [--record|--replay FILE]] [-- ARGS...]
+ravum-lang watch [PATH] [--run|--reload] [--release]
+ravum-lang watch [PATH] --backend jit [--entry NAME]
+ravum-lang test  [PATH] [--filter TEXT] [--json] [--profile det [--seeds N]]
 ravum-lang fmt   [PATH] [--check]
 ravum-lang lint  [PATH] [--deny CODE]...
 ravum-lang doc   [PATH] [--out DIR]
 ravum-lang cache status|clean [PATH]
 ravum-lang lsp
 ravum-lang doctor [--json]
+ravum-lang help [COMMAND]
 ```
 
 Les chemins sont relatifs au répertoire courant par défaut. Un répertoire doit
 contenir `ravum.toml` ; un fichier `.rv` seul est vérifié comme programme
-autonome. Une sortie JSON versionnée est disponible pour `check`, `test` et
-`doctor`.
+autonome. `check`, `test`, `run` et `doctor` acceptent `--json` ; `check` émet
+aussi du SARIF. `ravum-lang help` fait référence pour toutes les options.
 
 ### Serveur de langage
 
@@ -120,14 +122,8 @@ restent de la responsabilité de l'appelant.
 
 ## État de la conformance
 
-`conformance/cases/run/power-array-move-write-region-nested` était une vraie
-divergence `check → build` : `check` acceptait le programme, mais le backend
-émettait de simples accès `a[0]`/`a[1]` et `rustc` les rejetait avec
-`error[E0508]: cannot move out of type [String; 2]`. Le défaut est corrigé dans
-le compilateur : les moves d'éléments de tableau sont abaissés à l'accès au lieu
-d'être hissés par un planificateur, et le cas reste dans le corpus de régression.
-La mesure de référence donne **503 cas : 502 PASS / 0 FAIL / 1 SKIP** et
-`build_verified: true`.
+Le contrat `check → build` est mesuré par la conformance : à `c08800e`,
+901 PASS / 0 FAIL / 2 SKIP et `build_verified: true`.
 
 `build_verified` ne couvre que la dimension build. Le corpus est borné et ne
 prouve pas l'absence de forme inconnue ; ce n'est pas une preuve formelle. La
@@ -136,19 +132,23 @@ commande `--verify-build`, son périmètre et ses limites sont documentés dans
 
 ## Limites actuelles
 
-- **Couverture.** Le code produit est à 90,37 % contre un objectif de 100 % ;
-  1 305 lignes restent non couvertes.
+- **Couverture.** L'objectif de 100 % du code produit n'est pas atteint.
 - **Aucune garantie de release.** Il n'existe ni contrat stable pour la CLI, le
   JSON ou le LSP, ni artefact signé, ni audit externe, ni décision Go/No-Go.
-- **Vérification bornée.** Le ledger de preuves couvre des domaines finis
-  explicitement énumérés ; il n'existe ni moteur de preuve Ravum général ni
-  `PROVED` général.
-- **Capacités runtime partielles.** Il n'y a ni hot reload préservant l'état ni
-  ABI de patch stable. MVP-0d (incrémentalité et collaboration) est partiel.
-- **Couverture du test de puissance partielle.** La campagne T2 a exercé 9 des
-  13 formes historiques ; 4 formes inverses n'ont pas été exécutées.
-- **Performances liées à la machine.** Les temps publiés proviennent d'une seule
-  machine de référence Windows. Aucune garantie hard real-time n'est revendiquée.
+- **Vérification bornée.** Contrats et invariants sont vérifiés à l'exécution ;
+  le ledger de preuves couvre des domaines finis explicitement énumérés. Il
+  n'existe ni moteur de preuve Ravum général ni `PROVED` général.
+- **Le profil `rt` est expérimental.** Il ne certifie pas le temps réel, et la
+  récursion non bornée reste acceptée et peut planter (débordement de pile) :
+  l'ADR-003 accepté n'est donc pas entièrement tenu. Un bloc DSP natif peut aussi
+  faire planter son hôte. Les deux attendent une décision du responsable.
+- **Code réseau sommaire.** L'absence de délais et la longueur de ligne non
+  bornée sont des points ouverts en attente de décision ; pas de TLS.
+- **Hot reload limité.** `watch --reload` et `watch --backend jit` préservent
+  l'état pour un sous-ensemble documenté
+  ([`reload.md`](spec/language/reload.md)) ; aucune ABI de patch stable.
+- **Performances liées à la machine.** Aucune garantie hard real-time n'est
+  revendiquée.
 
 ## Organisation du dépôt
 
@@ -156,7 +156,7 @@ commande `--verify-build`, son périmètre et ses limites sont documentés dans
 |---|---|
 | `crates/ravum-lang-*` | Compilateur Core 1.0 : syntaxe, analyse sémantique, effets, ownership, codegen, LSP et CLI |
 | `crates/ravum-*` | Plateforme Rust : daemon, coordinateur, patch host, snapshots, harnais DSP, ledger de preuves, cœur full-stack |
-| `conformance/` | Cas `.rv` positifs et négatifs, dont le cas actuellement en échec |
+| `conformance/` | Cas `.rv` positifs et négatifs |
 | `spec/language/` | Core 1.0 DRAFT normatif : grammaire, ABI, features, core machine |
 | `tools/` | Gates de couverture, mutation, registre, MUST, timings et evidence |
 | `docs/` | Architecture, matrice des gates, production readiness, RFC, rapports de qualification |
@@ -240,23 +240,25 @@ Voir [CONTRIBUTING.md](CONTRIBUTING.md) pour le processus complet et
 | Statut | Gates |
 |---|---|
 | `PASS` | T0, T3, T5, T7 |
-| `PARTIAL` | T1, T2, T6, T8, T9, T10, T11 |
-| `BLOCKED` | T4 (audit externe), T12 (Go/No-Go) |
+| `PASS (V1)` | T13, T16, T18, T19 |
+| `PASS (V2)` | T1, T2, T6, T8, T9, T17 |
+| `PASS (V3)` | T14, T15 |
+| `PARTIAL` | T4 (aucun audit externe), T10, T11 |
+| `BLOCKED` | T12 (Go/No-Go) |
 
-Les critères R1–R14 sont suivis séparément. R4 et R13 sont bloqués par l'audit
-externe, R12 est différé, et les autres critères sont `PARTIAL` ou `TESTED`.
-Aucun gate n'est promu sans commande, SHA et contexte enregistré. Le registre
-canonique est la [matrice des gates](docs/roadmap/CORE-1.0-GATE-MATRIX.md) ; le
-plan d'écart est [production readiness](docs/roadmap/PRODUCTION-READINESS.md).
+Les gates `PASS (Vn)` ont été passés par décision du responsable sur des preuves
+`TESTED`, sans audit externe. Le registre canonique est la
+[matrice des gates](docs/roadmap/CORE-1.0-GATE-MATRIX.md) ; le plan d'écart est
+[production readiness](docs/roadmap/PRODUCTION-READINESS.md).
 
 ## Feuille de route
 
 | Piste | Prochain jalon |
 |---|---|
-| Langage Core 1.0 | Corriger la divergence des moves de tableau ; fermer T4 (audit externe) et T12 (Go/No-Go) |
+| Langage Core 1.0 | Trancher les points `rt` et réseau ouverts ; T12 (Go/No-Go) |
 | Plateforme Rust | Terminer le corpus externe MVP-0d ; ajouter la migration d'état et une ABI de patch stable pour le DSP |
-| Qualité | Remonter la couverture produit vers 100 % ; terminer la campagne de mutation `emit.rs` |
-| Distribution | Produire des artefacts signés et vérifier la provenance (R12) |
+| Qualité | Fermer T10 et l'écart de couverture produit restant |
+| Distribution | Produire des artefacts signés et vérifier la provenance (T11) |
 
 Aucune date de livraison n'est promise. La cible est un sous-ensemble Core 1.0
 documenté et fail-closed, pas une affirmation que des programmes arbitraires sont
@@ -269,9 +271,9 @@ sûrs ou vérifiés.
 - [Matrice des gates Core 1.0](docs/roadmap/CORE-1.0-GATE-MATRIX.md)
 - [Modèle de menace : base de confiance et trous connus](docs/security/THREAT_MODEL.md)
 - [Production readiness et plan d'écart](docs/roadmap/PRODUCTION-READINESS.md)
-- [Dernier rapport de qualification](docs/reports/GOAL-WAVE-3-REPORT.md)
+- [Dernier rapport de qualification](docs/reports/T10-2026-12-23.md)
 - [Index des RFC](docs/rfc/README.md)
-- [Registre des ADR originaux](docs/adr/README.md) — tous proposés
+- [Registre des ADR originaux](docs/adr/README.md) — 001, 003, 010, 017 acceptés ; les autres proposés
 - [Intégration MVP-0a/0b/0c](docs/mvp/INTEGRATION-0abc.md)
 - [Rapport MVP-0d](docs/mvp/MVP-0d-REPORT.md)
 - [Contribuer](CONTRIBUTING.md)

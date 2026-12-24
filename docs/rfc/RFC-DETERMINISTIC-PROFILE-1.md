@@ -10,7 +10,8 @@
 | Reprend | `spec/language/effects.md` §4 (profils), effet réservé `nondet` (Q-EFF-3), `docs/reports/T17-STEP1-HOT-SESSION-REPLAY.md` |
 | Portée | `ravum-lang-sema` (profil), runtime stdlib (voie `rustc`), `std::task`, `std::thread`, CLI (`run`/`test --profile det --seed`) |
 
-> **Statut de preuve.** Rien n'est implémenté. Un rejeu réussi est `TESTED`
+> **Statut de preuve.** Implémentée après ratification (`TESTED`, voir la
+> [matrice des gates](../roadmap/CORE-1.0-GATE-MATRIX.md), T17). Un rejeu réussi est `TESTED`
 > pour les entrées rejouées, jamais `PROVED`.
 
 ## 1. Problème

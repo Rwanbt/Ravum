@@ -4,10 +4,10 @@ Harnais déclaratif et corpus de cas pour Ravum Core 1.0.
 
 > **Statut : corpus candidat.** Chaque cas est une **exigence** dérivée de
 > `docs/architecture/RAVUM-CORE-DESIGN.md` et de `spec/language/`, pas un
-> enregistrement du comportement actuel. Le corpus compte **107 cas** ; au
-> 2026-11-09 il donne **106 PASS / 0 FAIL / 1 SKIP** sur Windows (le skip est
-> un cas Unix de symlink). Un résultat reste une observation liée à un SHA et
-> à un hôte, jamais un `PROVED`.
+> enregistrement du comportement actuel. À `c08800e` (Linux x86_64),
+> `run --verify-build` donne **901 PASS / 0 FAIL / 2 SKIP** sur 903 cas
+> (les deux `SKIP` sont liés à l'OS). Un résultat reste une observation liée à
+> un SHA et à un hôte, jamais un `PROVED`.
 
 Le harnais juge la toolchain, il ne la remplace pas : il ne prétend jamais
 `PROVED`, ne masque aucun cas, et n'invente aucun succès. Un cas dont le
@@ -251,19 +251,13 @@ diagnostic) et le valide **intégralement** dans `cli/check-json-schema`
 
 ## 9. Inventaire et écarts de spécification observés
 
-Corpus : **104 cas**, tous alignés sur le registre canonique
-[`spec/language/diagnostics.md`](../spec/language/diagnostics.md) §3 (plus la
-décision Lead pour `E-MOD-RESERVED-NAME`, absent du registre livré).
+Le nombre de cas par taxonomie s'obtient avec
+`cargo run -p ravum-conformance -- list`. Les cas sont alignés sur le registre
+[`spec/language/diagnostics.md`](../spec/language/diagnostics.md) §3.
 
-| Taxonomie | Cas | | Taxonomie | Cas |
-|---|---:|---|---|---:|
-| lexer | 12 | | unsupported | 8 |
-| parser | 5 | | modules | 3 |
-| resolve | 8 | | packages | 7 |
-| types | 11 | | fmt | 2 |
-| ownership | 10 | | cli | 5 |
-| effects | 7 | | security | 6 |
-| run | 20 | | **total** | **104** |
+La liste ci-dessous est **historique** (corpus initial, novembre 2026) : une
+partie des écarts a été corrigée depuis et elle n'a pas été revérifiée point par
+point.
 
 Écarts réels constatés (aucun n'est contourné par un faux vert) :
 

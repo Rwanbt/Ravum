@@ -44,17 +44,21 @@ Douze groupes : les onze groupes du design §3.6 et l'effet `ui` ajouté par
 
 ```rv
 // POSITIF
+use std::fs;
+use std::io;
+
 fn pure_add(a: i32, b: i32) -> i32 effects() { return a + b; }
 fn affiche(s: &str) effects(io) { io::println(s); }
 fn charge(p: &str) -> Result<String, Error> effects(fs, alloc) { return fs::read_to_string(p); }
-fn reservé() effects(fs, rt) { }          // `rt` déclarable, jamais inféré
+fn reserve() effects(fs, rt) { }          // `rt` déclarable, jamais inféré
 ```
 
 ```rv
 // NÉGATIF — E-EFF-UNKNOWN
 fn f() effects(network) { }
-// NÉGATIF — E-UNSUPPORTED-EFFECT (groupe non implémenté)
-fn j() effects(async) { drop(task::yield_now()); }   // accepté depuis D-19-9
+// POSITIF — le groupe `async` est produit depuis D-19-9
+use std::task;
+fn j() effects(async, alloc) { drop(task::yield_now()); }
 ```
 
 ```rv
@@ -84,6 +88,8 @@ fn magnitude(x: i32) -> i32 effects(unsafe, ffi) {
 
 ```rv
 // POSITIF — transitivité
+use std::io;
+
 fn a() effects(io) { io::println("a"); }
 fn b() effects(io) { a(); }                        // io inféré
 fn c() effects(io, alloc) { b(); let s = String::from("x"); io::println(s.as_str()); }
@@ -94,11 +100,12 @@ fn rec(n: i32) effects(io) { if n > 0 { rec(n - 1); } else { io::println("fin");
 
 ```rv
 // NÉGATIF — E-EFF-UNDECLARED (appel à effet io non déclaré)
+use std::io;
 fn f() effects() { io::println("x"); }
 // NÉGATIF — E-EFF-UNDECLARED (transitif)
 fn g() effects() { f(); }
 // NÉGATIF — E-EFF-UNDECLARED (alloc non déclaré)
-fn h() effects() -> String { return String::from("x"); }
+fn h() -> String effects() { return String::from("x"); }
 ```
 
 ## 3. Déclaration majorante
@@ -114,6 +121,7 @@ fn h() effects() -> String { return String::from("x"); }
 
 ```rv
 // POSITIF — majorant plus large
+use std::io;
 fn f() effects(io, alloc) { io::println("x"); }    // alloc déclaré mais non inféré : légal, silencieux
 // POSITIF — majorant exact
 fn g() effects(io) { io::println("x"); }
@@ -121,6 +129,7 @@ fn g() effects(io) { io::println("x"); }
 
 ```rv
 // NÉGATIF — E-EFF-UNDECLARED
+use std::io;
 fn h() effects(io) { let s = String::from("x"); io::println(s.as_str()); }  // alloc manquant
 // NÉGATIF — E-EFF-UNDECLARED (déclaration vide)
 fn i() effects() { let v: Vec<i32> = Vec::new(); }
@@ -156,7 +165,7 @@ Un profil est un **mode de vérification** choisi par `--profile` (`check`, `bui
 // POSITIF — profil `pure` : aucune API à effet ; `assert` est interdit (`panic`)
 fn main() {
     let mut s: i64 = 0;
-    for i in 0..10 { s += i; }
+    for i in 0i64..10 { s += i; }
     let mut t: i64 = 0;
     for i in 0..s { t += i; }
 }
@@ -165,14 +174,16 @@ fn main() {
 fn process(x: f64, y: f64) -> f64 effects() { return x * 0.5 + y * 0.5; }
 
 // NÉGATIF — E-EFF-PROFILE (io sous pure)
+use std::io;
 fn main() { io::println("x"); }
 // NÉGATIF — E-EFF-PROFILE (alloc sous pure)
 fn main() { let s = String::from("x"); }
 // NÉGATIF — E-EFF-PROFILE (panic sous pure, via assert)
 fn main() { assert(1 == 2); }
 // NÉGATIF — E-EFF-PROFILE (fs sous rt, transitif)
+use std::fs;
 fn helper() effects(fs) { let b = fs::exists("x"); }
-fn process2() effects() { helper(); }
+fn main() { helper(); }
 ```
 
 ## 5. Annotation vs enforcement
@@ -188,12 +199,14 @@ fn process2() effects() { helper(); }
 
 ```rv
 // POSITIF — la déclaration est un contrat vérifié, pas un jeton runtime
+use std::io;
 fn log(s: &str) effects(io) { io::println(s); }
 fn main() { log("x"); }                      // io inféré sur main, autorisé sous core
 ```
 
 ```rv
 // NÉGATIF — E-EFF-UNDECLARED (déclaration trop faible, non corrigée)
+use std::io;
 fn log(s: &str) effects() { io::println(s); }
 ```
 
@@ -214,6 +227,7 @@ fn log(s: &str) effects() { io::println(s); }
 fn div(a: i32, b: i32) -> i32 effects() { return a / b; }
 
 // NÉGATIF — E-EFF-PROFILE (io sous pure, même indirect)
+use std::io;
 fn helper() effects(io) { io::println("x"); }
 fn main() { helper(); }
 ```
