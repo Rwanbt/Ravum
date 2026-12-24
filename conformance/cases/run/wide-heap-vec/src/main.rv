@@ -1,0 +1,130 @@
+use std::io;
+
+struct Cell { tag: u8, value: i128, big: [u128; 2] }
+
+fn show(x: i128) -> () effects(io, alloc) { io::println(&x.to_string()); }
+
+fn sum(v: &Vec<i128>) -> i128 effects() {
+    let mut s = 0i128;
+    for x in v {
+        s = s.wrapping_add(*x);
+    }
+    return s;
+}
+
+fn lend(x: &i128) -> () effects(io, alloc) { show(*x); }
+
+struct Bag { items: Vec<i128>, rows: Vec<Vec<u128>> }
+
+fn first<T>(v: &Vec<T>) -> usize effects() { return v.len(); }
+
+fn bump(x: &mut [i128; 2]) -> () effects() { x[0] = x[0] + 100i128; }
+
+fn tail(xs: &[i128]) -> i128 effects() { return xs[xs.len() - 1usize]; }
+
+fn nested() -> () effects(io, alloc) {
+    let mut bag = Bag { items: Vec::new(), rows: Vec::new() };
+    bag.items.push(18446744073709551621i128);
+    let mut row: Vec<u128> = Vec::new();
+    row.push(36893488147419103232u128);
+    bag.rows.push(row);
+    let twin = bag.clone();
+    bag.items[0] = -1i128;
+    bag.rows[0].push(1u128);
+    show(twin.items[0]);
+    show(bag.items[0]);
+    io::println(&twin.rows[0].len().to_string());
+    io::println(&bag.rows[0].len().to_string());
+    io::println(&twin.rows[0][0].to_string());
+    io::println(&first(&twin.items).to_string());
+    show(tail(twin.items.as_slice()));
+    let mut pairs: Vec<[i128; 2]> = Vec::new();
+    pairs.push([1i128, 2i128]);
+    bump(&mut pairs[0]);
+    show(pairs[0][0]);
+    let mut tagged: Vec<(u128, i64)> = Vec::new();
+    tagged.push((340282366920938463463374607431768211455u128, -5i64));
+    tagged[0].1 = tagged[0].1 - 1i64;
+    io::println(&tagged[0].0.to_string());
+    io::println(&tagged[0].1.to_string());
+}
+
+fn main() -> () effects(io, alloc) {
+    let top = 170141183460469231731687303715884105727i128;
+    let low = -top - 1i128;
+    let mut v: Vec<i128> = Vec::new();
+    v.push(36893488147419103232i128);
+    v.push(-18446744073709551617i128);
+    v.push(top);
+    v.push(low);
+    v.push(-1i128);
+    let mut i = 0usize;
+    while i < v.len() {
+        let mut j = i + 1usize;
+        while j < v.len() {
+            if v[j] < v[i] {
+                let t = v[i];
+                v[i] = v[j];
+                v[j] = t;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    for x in &v {
+        show(*x);
+    }
+    show(sum(&v));
+    let mut copy = v.clone();
+    copy[0] += 5i128;
+    for x in &mut copy {
+        if *x == -1i128 {
+            *x = 92233720368547758070i128;
+        }
+    }
+    show(copy[0]);
+    show(v[0]);
+    show(copy[2]);
+    show(v[2]);
+    lend(&v[1]);
+    match copy.pop() {
+        Some(x) => show(x),
+        None => io::println("none"),
+    }
+    io::println(&copy.len().to_string());
+    for x in copy {
+        show(x);
+    }
+
+    let mut u: Vec<u128> = Vec::new();
+    u.push(340282366920938463463374607431768211455u128);
+    u.push(18446744073709551616u128);
+    io::println(&(u[0] > u[1]).to_string());
+    io::println(&u[0].to_string());
+
+    let mut cells: Vec<Cell> = Vec::new();
+    cells.push(Cell { tag: 7u8, value: low, big: [1u128, u[0]] });
+    cells[0].value += 2i128;
+    cells[0].big[1] = cells[0].big[1] - 1u128;
+    let cloned = cells.clone();
+    cells[0].value = 0i128;
+    show(cloned[0].value);
+    io::println(&cloned[0].big[1].to_string());
+    io::println(&cloned[0].tag.to_string());
+    show(cells[0].value);
+
+    let mut o: Vec<Option<i128>> = Vec::new();
+    o.push(Some(low));
+    o.push(None);
+    for x in &o {
+        match x {
+            Some(n) => show(*n),
+            None => io::println("none"),
+        }
+    }
+    let mut pairs: Vec<[i128; 2]> = Vec::new();
+    pairs.push([top, low]);
+    let at = 1usize;
+    show(pairs[0][at]);
+    nested();
+}

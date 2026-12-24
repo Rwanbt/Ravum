@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.28";
+pub const IR_VERSION: &str = "ravum-ir-1.29";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -404,11 +404,15 @@ pub enum HeapOp {
     /// IR v1.19 (STD-10.3): `a.clear()` in place — every element is dropped
     /// and the length becomes 0; no allocation, no result.
     VecClear,
+    /// IR v1.29: the handle of the 128-bit map key of low word `a` and high
+    /// word `b`; equal keys share one handle. The maps of `i128`/`u128` keys
+    /// (`MapNew` codes 3 and 4) take such handles.
+    WideKey,
 }
 
 impl HeapOp {
     /// Every operation, in declaration order (`op as u32` is its index).
-    pub const ALL: [HeapOp; 34] = [
+    pub const ALL: [HeapOp; 35] = [
         HeapOp::StrNew,
         HeapOp::StrClone,
         HeapOp::StrPush,
@@ -443,6 +447,7 @@ impl HeapOp {
         HeapOp::StrToLower,
         HeapOp::StrToUpper,
         HeapOp::VecClear,
+        HeapOp::WideKey,
     ];
 }
 
@@ -1252,7 +1257,7 @@ impl Module {
                                 _ => return Err(format!("{}: mistyped constant", f.name)),
                             }
                         }
-                        Inst::Heap { dst, a, b, .. } => {
+                        Inst::Heap { dst, a, b, op, .. } => {
                             for x in [dst, a, b].into_iter().flatten() {
                                 l(*x)?;
                                 // Heap operands and element words are 64-bit in
@@ -1260,7 +1265,7 @@ impl Module {
                                 // silently truncated (fail-closed).
                                 if f.locals[*x as usize].is_wide() {
                                     return Err(format!(
-                                        "{}: wide integer in a heap operation",
+                                        "{}: wide integer in a heap operation {op:?}",
                                         f.name
                                     ));
                                 }
@@ -1898,7 +1903,7 @@ mod heap_op_tests {
         for (i, op) in HeapOp::ALL.iter().enumerate() {
             assert_eq!(*op as usize, i, "{op:?}");
         }
-        assert_eq!(HeapOp::VecClear as usize + 1, HeapOp::ALL.len());
+        assert_eq!(HeapOp::WideKey as usize + 1, HeapOp::ALL.len());
         assert!(HeapOp::ALL.len() < 64);
     }
 }

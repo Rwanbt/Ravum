@@ -2149,7 +2149,7 @@ pub(crate) mod exec {
     }
 
     /// Same argument, for the DSP entry `(state: usize, x: B, *mut Ctx) -> R`:
-    /// `state` is the address of a live, exclusively borrowed, 8-byte aligned
+    /// `state` is the address of a live, exclusively borrowed, 16-byte aligned
     /// buffer at least as large as `State` (`StateInfo::size`); compiled code
     /// only accesses it at offsets inside that layout (bounds-checked
     /// indexing, fixed field offsets).
@@ -2161,7 +2161,7 @@ pub(crate) mod exec {
 
     /// Same argument, for the HostCall entry
     /// `(state: usize, op: u64, key: u64, value: f32, *mut Ctx) -> R`:
-    /// `state` is the address of a live, exclusively borrowed, 8-byte aligned
+    /// `state` is the address of a live, exclusively borrowed, 16-byte aligned
     /// buffer at least as large as `State` (`StateInfo::size`); compiled code
     /// only accesses it at offsets inside that layout. The three scalar
     /// arguments and `R` match the exact IR signature checked by

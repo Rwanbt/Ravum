@@ -214,21 +214,7 @@ fn wide_integers_agree_with_interpreter_jit_and_reference_machine() {
 }
 
 #[test]
-fn wide_heap_words_and_mistyped_constants_are_refused() {
-    for src in [
-        "fn check() -> i32 effects(alloc) { let mut v: Vec<i128> = Vec::new(); v.push(1i128); return 0; }\n",
-        "fn check() -> i32 effects(alloc) { let mut v: Vec<u128> = Vec::new(); v.push(1u128); return 0; }\n",
-        "fn check() -> i32 effects(alloc) { let mut m: Map<i128, i64> = Map::new(); let _old = m.insert(1i128, 2i64); return 0; }\n",
-        "fn check() -> i32 effects(alloc) { let mut m: Map<i64, u128> = Map::new(); let _old = m.insert(1i64, 2u128); return 0; }\n",
-    ] {
-        match compile_source(src) {
-            Err(ravum_lang_ir::CompileError::Lower(ravum_lang_ir::lower::LowerError::Unsupported(
-                detail,
-            ))) => assert!(detail.contains("128-bit heap word"), "{detail}"),
-            other => panic!("expected an explicit heap-word refusal for\n{src}\ngot {other:?}"),
-        }
-    }
-
+fn mistyped_constants_and_wide_heap_operands_are_refused() {
     use ravum_lang_ir::ir::{Const, HeapOp, Inst, PrintArg, Stream, Ty};
     let mut ir = compile_source("fn check() -> i128 effects() { return 1i128; }\n").unwrap();
     ir.validate().unwrap();
@@ -353,24 +339,72 @@ fn wide_heap_words_and_mistyped_constants_are_refused() {
     }
 }
 
+const WIDE_STATE: &str = "struct State { acc: i128, seen: u128 }\n\
+fn init() -> State effects() { return State { acc: -36893488147419103232i128, seen: 340282366920938463463374607431768211000u128 }; }\n\
+fn process_sample(state: &mut State, x: f32) -> f32 effects() {\n\
+    state.acc = state.acc + 18446744073709551617i128;\n\
+    state.seen = state.seen.wrapping_add(100u128);\n\
+    return x + ((state.acc / 18446744073709551616i128) as f32) + ((state.seen % 1000u128) as f32);\n}\n";
+
+/// The same block in Rust: the reference for the output and the state.
+fn wide_reference(n: usize, x: f32) -> Vec<f32> {
+    let mut acc = -36893488147419103232i128;
+    let mut seen = 340282366920938463463374607431768211000u128;
+    (0..n)
+        .map(|_| {
+            acc += 18446744073709551617;
+            seen = seen.wrapping_add(100);
+            x + ((acc / (1 << 64)) as f32) + ((seen % 1000) as f32)
+        })
+        .collect()
+}
+
 #[test]
-fn a_wide_dsp_state_is_refused_until_the_host_buffer_is_wide_aligned() {
-    let ir = compile_source(
-        "struct State { x: i128 }\nfn init() -> State effects() { return State { x: 1i128 }; }\nfn process_sample(state: &mut State, x: f32) -> f32 effects() { state.x = state.x.wrapping_add(1); return x; }\n",
-    )
-    .unwrap();
-    match ravum_lang_jit::hot::HotEngine::start(&ir, "process_sample") {
-        Err(ravum_lang_jit::hot::Refusal::Invalid(detail)) => {
-            assert!(detail.contains("8-byte alignment"), "{detail}");
-        }
-        _ => panic!("expected an explicit state-alignment refusal"),
-    }
-    match run_dsp(&ir, Some("init"), "process_sample", &[], DEFAULT_STEPS) {
-        Err(ravum_lang_ir::interp::RunOutcome::Fault(detail)) => {
-            assert!(detail.contains("8-byte alignment"), "{detail}");
-        }
-        _ => panic!("interpreter accepted a wide state without aligned host storage"),
-    }
+fn a_wide_dsp_state_keeps_its_values_across_a_hot_swap_with_migrate() {
+    let ir = compile_source(WIDE_STATE).unwrap();
+    assert_eq!(ir.state.as_ref().unwrap().align, 16);
+    let inputs = [0.5f32; 40];
+    let expected = wide_reference(inputs.len(), 0.5);
+    let interpreted = run_dsp(&ir, Some("init"), "process_sample", &inputs, DEFAULT_STEPS);
+    assert_eq!(interpreted.unwrap(), expected);
+
+    let (mut engine, mut runner) =
+        ravum_lang_jit::hot::HotEngine::start(&ir, "process_sample").unwrap();
+    let mut out: Vec<f32> = (0..20).map(|_| runner.process_sample(0.5)).collect();
+    let v2 = WIDE_STATE
+        .replace("struct State {", "struct Before { acc: i128, seen: u128 }\nstruct State {")
+        .replace("seen: u128 }\nfn init", "seen: u128, bonus: i128 }\nfn init")
+        .replace("211000u128 }", "211000u128, bonus: 0i128 }")
+        .replace(
+            "fn process_sample",
+            "fn migrate(old: Before) -> State effects() { return State { acc: old.acc, seen: old.seen, bonus: -18446744073709551616000i128 }; }\nfn process_sample",
+        )
+        .replace("return x +", "return ((state.bonus / 18446744073709551616i128) as f32) + x +");
+    assert!(
+        engine
+            .update(&compile_source(&v2).unwrap())
+            .unwrap()
+            .migration_pending
+    );
+    assert!(runner.poll_event().snapshot);
+    engine.collect_migration().unwrap();
+    assert!(runner.poll());
+    out.extend((0..20).map(|_| runner.process_sample(0.5)));
+    let migrated = expected
+        .iter()
+        .enumerate()
+        .map(|(n, y)| if n < 20 { *y } else { y - 1000.0 })
+        .collect::<Vec<_>>();
+    assert_eq!(out, migrated);
+    assert_eq!(runner.state_words().as_ptr() as usize % 16, 0);
+
+    // Another layout without `migrate` is still refused.
+    let changed = WIDE_STATE.replace("seen: u128 }", "seen: u128, extra: i64 }");
+    let changed = changed.replace("211000u128 }", "211000u128, extra: 0 }");
+    assert!(matches!(
+        engine.update(&compile_source(&changed).unwrap()),
+        Err(ravum_lang_jit::hot::Refusal::StateSchemaChanged { .. })
+    ));
 }
 
 #[test]
@@ -404,10 +438,10 @@ fn a_forged_alignment_update_with_the_same_digest_is_refused() {
     let (mut engine, _runner) =
         ravum_lang_jit::hot::HotEngine::start(&ir, "process_sample").unwrap();
     let mut forged = ir.clone();
-    forged.state.as_mut().unwrap().align = 16;
+    forged.state.as_mut().unwrap().align = 32;
     match engine.update(&forged) {
         Err(ravum_lang_jit::hot::Refusal::Invalid(detail)) => {
-            assert!(detail.contains("8-byte alignment"), "{detail}");
+            assert!(detail.contains("16-byte alignment"), "{detail}");
         }
         _ => panic!("forged state alignment bypassed the host-buffer check"),
     }

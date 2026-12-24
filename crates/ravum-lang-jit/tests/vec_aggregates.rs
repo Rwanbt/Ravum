@@ -171,22 +171,34 @@ fn main() -> () effects(alloc, panic) {{
 }
 
 #[test]
-fn vec_aggregate_arrays_still_refuse_wide_leaves() {
-    let source = r#"
+fn vec_aggregate_arrays_with_wide_leaves_agree() {
+    let source = r#"use std::io;
+
 struct Cell { value: i128 }
-fn main() -> () effects(alloc) {
+fn main() -> () effects(io, alloc) {
     let mut cells: Vec<[Cell; 1]> = Vec::new();
-    cells.push([Cell { value: 42 }]);
+    cells.push([Cell { value: -36893488147419103232i128 }]);
+    io::println(&cells[0][0].value.to_string());
 }
 "#;
-    let error = format!(
-        "{:?}",
-        compile_source(source).expect_err("a wide heap leaf")
-    );
-    assert!(
-        error.contains("`Vec` element needs a 128-bit heap word"),
-        "{error}"
-    );
+    let (_, out) = agree(source);
+    assert_eq!(out, "-36893488147419103232\n");
+}
+
+/// Equal 128-bit keys share one handle (a lookup allocates once per value),
+/// and a module with wide maps survives its JSON round trip.
+#[test]
+fn wide_map_keys_are_interned_and_serialize() {
+    let mut heap = ravum_lang_ir::heap::Heap::default();
+    let first = heap.wide_key(u128::MAX).unwrap();
+    assert_eq!(heap.wide_key(u128::MAX).unwrap(), first);
+    assert_ne!(heap.wide_key(1).unwrap(), first);
+
+    let source = "fn main() -> () effects(alloc) { let mut m: Map<i128, u128> = Map::new(); let _o = m.insert(-1i128, 1u128); }\n";
+    let ir = compile_source(source).unwrap();
+    let json = ir.to_json();
+    assert!(json.contains("WideKey"), "{json}");
+    assert_eq!(ravum_lang_ir::Module::from_json(&json).unwrap(), ir);
 }
 
 const FOR_VEC: &str = r#"use std::io;
