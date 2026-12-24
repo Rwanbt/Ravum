@@ -687,6 +687,10 @@ impl<'a> OwnChecker<'a> {
                 | ExprKind::Field { .. }
                 | ExprKind::TupleIndex { .. }
                 | ExprKind::Index { .. }
+                | ExprKind::Unary {
+                    op: UnOp::Deref,
+                    ..
+                }
         );
         if place_like {
             if let Some(place) = self.eval_place_expr(operand) {

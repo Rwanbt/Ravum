@@ -1,0 +1,17 @@
+use std::sync;
+
+fn publish<T>(value: T) {
+    let channel: Channel<T> = sync::channel();
+    let sender = sync::sender(&channel);
+    let sent = sync::send(&sender, value);
+    drop(sent);
+}
+
+fn forward<U>(value: U) {
+    publish(value);
+}
+
+fn main() {
+    let mut a = 1;
+    forward(&mut a);
+}

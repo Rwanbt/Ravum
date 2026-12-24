@@ -1,4 +1,5 @@
 use super::*;
+use crate::resolve::params_of;
 
 impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     pub(super) fn check_call(
@@ -561,7 +562,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         let ret = self.resolve_vars(&ret);
         // The element is usually inferred from a later `send`.
         if sig.path == "std::sync::channel" {
-            self.channels.push((span, ret.clone()));
+            self.channels.push((span, self.current_fn, ret.clone()));
         }
         ret
     }
@@ -1005,8 +1006,19 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     /// inference is over, when each element type is known (it usually comes
     /// from a later `send`).
     pub(super) fn check_channel_elements(&mut self) {
-        for (span, ty) in std::mem::take(&mut self.channels) {
+        let mut generic = Vec::new();
+        for (span, function, ty) in std::mem::take(&mut self.channels) {
             let ty = self.resolve_vars(&ty);
+            if let Some(function) = function {
+                let mut params = BTreeSet::new();
+                params_of(&ty, &mut params);
+                generic.extend(
+                    params
+                        .into_iter()
+                        .filter(|i| *i < VAR_BASE)
+                        .map(|i| (function, i)),
+                );
+            }
             if self.holds_arena(&ty, &mut Vec::new()) {
                 self.error(
                     "E-CONC-NOT-TRANSFERABLE",
@@ -1037,6 +1049,100 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     format!("`{ty}` holds a `Future`, which never crosses threads (STD-18.1)"),
                 );
             }
+        }
+        self.check_generic_transfers(generic);
+    }
+
+    /// STD-18.1: a type parameter that reaches a channel element must be
+    /// transferable in every instance, including through other generics.
+    fn check_generic_transfers(&mut self, mut pending: Vec<(NodeId, usize)>) {
+        let mut required: BTreeSet<(NodeId, usize)> = pending.iter().copied().collect();
+        let instances = std::mem::take(&mut self.instances);
+        let mut reported = BTreeSet::new();
+        while let Some((callee, index)) = pending.pop() {
+            for (at, call) in instances.iter().enumerate() {
+                if call.callee != callee {
+                    continue;
+                }
+                let Some(Some(arg)) = call.args.get(index) else {
+                    continue;
+                };
+                let ty = self.resolve_vars(arg);
+                let transferable = is_transferable(&ty)
+                    && !self.holds_future(&ty)
+                    && !self.holds_arena(&ty, &mut Vec::new())
+                    && !self.holds_ui_node(&ty, &mut Vec::new());
+                if !transferable && reported.insert(at) {
+                    self.error(
+                        "E-CONC-NOT-TRANSFERABLE",
+                        call.span,
+                        format!(
+                            "`{ty}` is sent through a channel by the called function and cannot cross threads (STD-18.1)"
+                        ),
+                    );
+                }
+                let mut params = BTreeSet::new();
+                params_of(&ty, &mut params);
+                for i in params.into_iter().filter(|i| *i < VAR_BASE) {
+                    if required.insert((call.caller, i)) {
+                        pending.push((call.caller, i));
+                    }
+                }
+            }
+        }
+        self.instances = instances;
+    }
+
+    /// A lower bound, in bytes, of a value of `ty`: like [`Type::min_bytes`],
+    /// but the fields of user types are counted.
+    pub(super) fn min_bytes_of(&self, ty: &Type) -> u64 {
+        self.min_bytes_memo(ty, &mut Vec::new())
+    }
+
+    fn min_bytes_memo(&self, ty: &Type, memo: &mut Vec<(Type, u64)>) -> u64 {
+        match ty {
+            Type::Array { elem, len } => {
+                self.min_bytes_memo(elem, memo).saturating_mul(*len as u64)
+            }
+            Type::Tuple(items) => items.iter().fold(0, |sum: u64, item| {
+                sum.saturating_add(self.min_bytes_memo(item, memo))
+            }),
+            Type::Nominal { def, args, .. } => {
+                if let Some((_, bytes)) = memo.iter().find(|(known, _)| known == ty) {
+                    return *bytes;
+                }
+                // A type met again while it is measured counts for one byte.
+                let slot = memo.len();
+                memo.push((ty.clone(), 1));
+                let subst: BTreeMap<usize, Type> = args.iter().cloned().enumerate().collect();
+                let variants: Vec<Vec<Type>> = if let Some(info) = self.facts.structs.get(def) {
+                    vec![info.fields.iter().map(|f| f.ty.clone()).collect()]
+                } else if let Some(info) = self.facts.enums.get(def) {
+                    info.variants
+                        .iter()
+                        .map(|v| {
+                            v.tuple_types
+                                .iter()
+                                .chain(v.fields.iter().map(|f| &f.ty))
+                                .cloned()
+                                .collect()
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let mut bytes = 1;
+                for fields in variants {
+                    let size = fields.iter().fold(0, |sum: u64, field| {
+                        let field = substitute(field, &subst);
+                        sum.saturating_add(self.min_bytes_memo(&field, memo))
+                    });
+                    bytes = bytes.max(size);
+                }
+                memo[slot].1 = bytes;
+                bytes
+            }
+            _ => ty.min_bytes(),
         }
     }
 
