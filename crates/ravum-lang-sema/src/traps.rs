@@ -6,8 +6,10 @@
 //! * array indexing with a literal index inside the array's known bounds;
 //! * array indexing bounded by a recognized loop (T6): `for i in 0..K` with a
 //!   literal `K` no larger than the array length, or `for i in 0..a.len()`
-//!   when `a` is an array or slice that the loop body neither rebinds nor
-//!   reassigns;
+//!   when `a` is an array or slice. The index (and, for the second form, the
+//!   base) must resolve to the very binding the loop header names, as the
+//!   ownership pass resolved it, and the body must neither assign it nor borrow
+//!   it `&mut`;
 //! * division/remainder by a **positive literal** (a bare `-1` is refused: for
 //!   signed types `MIN / -1` overflows);
 //! * integer `+ - *` and unary `-` only through `wrapping_*`, `saturating_*` or
@@ -23,11 +25,10 @@
 //! perform I/O. This is a deliberate asymmetry, documented in the RFC.
 
 use crate::builtins;
-use crate::facts::{CallTarget, CheckedProgram, Effect, MethodTarget};
+use crate::facts::{BindingId, CallTarget, CheckedProgram, Effect, MethodTarget};
 use crate::types::Type;
 use ravum_lang_syntax::ast::{
-    BinOp, Block, Expr, ExprKind, FieldPat, ItemKind, Module, NodeId, Pat, PatKind, PathRoot,
-    StmtKind, UnOp, VariantPatFields,
+    BinOp, Block, Expr, ExprKind, ItemKind, Module, NodeId, Pat, PatKind, StmtKind, UnOp,
 };
 use ravum_lang_syntax::diag::{Diagnostic, DiagnosticBag};
 use ravum_lang_syntax::span::Span;
@@ -143,7 +144,7 @@ struct Ctx<'a> {
 
 /// One `for` loop whose index variable and bound match the bounded-index rule.
 struct SafeLoop {
-    var: String,
+    var: BindingId,
     bound: LoopBound,
 }
 
@@ -151,7 +152,7 @@ enum LoopBound {
     /// `for i in 0..K`, `K` literal: `a[i]` is safe while `K <= len(a)`.
     Literal(u128),
     /// `for i in 0..a.len()`: `a[i]` is safe when the indexed base is `a`.
-    SelfLen(String),
+    SelfLen(BindingId),
 }
 
 impl Ctx<'_> {
@@ -395,21 +396,20 @@ impl Ctx<'_> {
                 }
             }
         }
-        let Some(name) = simple_path_name(index) else {
+        // Binding identity, not the name: any other binding of the same name
+        // (`match` arm, nested `for`, `let`) is a different value.
+        let Some(var) = binding_of(self.checked, index) else {
             return false;
         };
-        // The *innermost* loop that binds this name decides: an inner loop
-        // reusing `i` shadows the outer binding, so the outer rule must not
-        // apply to it.
-        let Some(safe) = self.loops.iter().rev().find(|safe| safe.var == name) else {
+        let Some(safe) = self.loops.iter().rev().find(|safe| safe.var == var) else {
             return false;
         };
         match &safe.bound {
             LoopBound::Literal(bound) => {
                 array_len(self.checked, base).is_some_and(|len| *bound <= len)
             }
-            LoopBound::SelfLen(base_name) => {
-                simple_path_name(base) == Some(base_name.as_str())
+            LoopBound::SelfLen(len_of) => {
+                binding_of(self.checked, base) == Some(*len_of)
                     && is_array_or_slice(self.checked, base)
             }
         }
@@ -443,27 +443,27 @@ impl Ctx<'_> {
                 method,
                 args,
             } if method.name == "len" && args.is_empty() => {
-                LoopBound::SelfLen(simple_path_name(receiver)?.to_string())
+                LoopBound::SelfLen(binding_of(self.checked, receiver)?)
             }
             _ => return None,
         };
-        // The form holds only while `i` is the loop binding: a `let` that
-        // shadows it, a nested `for` that rebinds it, or an assignment to it
-        // makes a later `a[i]` opaque (conservative, one scan of the body).
-        if body_rebinds(body, &name.name) {
+        let var = *self
+            .checked
+            .facts
+            .own
+            .bindings
+            .get(&(pat.span, name.name.clone()))?;
+        // The form holds only while `i` keeps the value the range gave it.
+        if body_mutates(self.checked, body, var) {
             return None;
         }
-        if let LoopBound::SelfLen(base) = &bound {
-            // `a.len()` is a bound only while `a` is not reassigned in the
-            // body: another slice can have another length.
-            if body_reassigns(body, base) {
+        // `a.len()` is a bound only while `a` still names the same slice.
+        if let LoopBound::SelfLen(base) = bound {
+            if body_mutates(self.checked, body, base) {
                 return None;
             }
         }
-        Some(SafeLoop {
-            var: name.name.clone(),
-            bound,
-        })
+        Some(SafeLoop { var, bound })
     }
 }
 
@@ -491,12 +491,11 @@ fn is_reachable(id: NodeId, reachable: Option<&BTreeSet<NodeId>>) -> bool {
     reachable.is_none_or(|set| set.contains(&id))
 }
 
-/// Single-segment plain path (`i`, `a`), the only shape the rules accept.
-fn simple_path_name(expr: &Expr) -> Option<&str> {
+/// The local binding a path (`i`, `a`) names, as the ownership pass resolved
+/// it. `None` for anything else, so the rules fail closed.
+fn binding_of(checked: &CheckedProgram, expr: &Expr) -> Option<BindingId> {
     match &expr.kind {
-        ExprKind::Path(path) if path.root == PathRoot::Plain && path.segments.len() == 1 => {
-            Some(path.segments[0].name.name.as_str())
-        }
+        ExprKind::Path(_) => checked.facts.own.binding_identity.get(&expr.id).copied(),
         _ => None,
     }
 }
@@ -530,6 +529,9 @@ fn is_array_or_slice(checked: &CheckedProgram, expr: &Expr) -> bool {
 }
 
 fn is_integer(ty: Option<&Type>) -> bool {
+    if let Some(Type::Ref { inner, .. }) = ty {
+        return is_integer(Some(inner));
+    }
     matches!(
         ty,
         Some(
@@ -550,6 +552,9 @@ fn is_integer(ty: Option<&Type>) -> bool {
 }
 
 fn is_signed_integer(ty: Option<&Type>) -> bool {
+    if let Some(Type::Ref { inner, .. }) = ty {
+        return is_signed_integer(Some(inner));
+    }
     matches!(
         ty,
         Some(Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize)
@@ -583,135 +588,132 @@ fn safe_shift(lhs: &Expr, rhs: &Expr, checked: &CheckedProgram) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Rebinding scan for the bounded-index rule
+// Mutation scan for the bounded-index rule
 // ---------------------------------------------------------------------------
 
-/// True when the body binds `name` (`let`, nested `for`) or assigns it.
-fn body_rebinds(block: &Block, name: &str) -> bool {
+/// True when the body assigns `binding` or borrows it `&mut`. A binding has
+/// no other way to change: Core 1.0 has no closures, and no method takes a
+/// scalar or a slice binding by `&mut self`.
+fn body_mutates(checked: &CheckedProgram, block: &Block, binding: BindingId) -> bool {
     let mut found = false;
-    scan_block(block, name, None, &mut found);
+    scan_block(checked, block, binding, &mut found);
     found
 }
 
-/// True when the body assigns the simple path `name`.
-fn body_reassigns(block: &Block, name: &str) -> bool {
-    let mut found = false;
-    scan_block(block, "", Some(name), &mut found);
-    found
+/// A written path the ownership pass did not resolve counts as `binding`.
+fn may_name(checked: &CheckedProgram, expr: &Expr, binding: BindingId) -> bool {
+    matches!(expr.kind, ExprKind::Path(_))
+        && binding_of(checked, expr).is_none_or(|named| named == binding)
 }
 
-fn scan_block(block: &Block, var: &str, base: Option<&str>, found: &mut bool) {
+fn scan_block(checked: &CheckedProgram, block: &Block, binding: BindingId, found: &mut bool) {
     for stmt in &block.stmts {
         match &stmt.kind {
             StmtKind::Let(let_stmt) => {
-                if !var.is_empty() && pat_binds(&let_stmt.pat, var) {
-                    *found = true;
-                }
                 if let Some(init) = &let_stmt.init {
-                    scan_expr(init, var, base, found);
+                    scan_expr(checked, init, binding, found);
                 }
             }
-            StmtKind::Expr { expr, .. } => scan_expr(expr, var, base, found),
+            StmtKind::Expr { expr, .. } => scan_expr(checked, expr, binding, found),
         }
     }
     if let Some(tail) = &block.tail {
-        scan_expr(tail, var, base, found);
+        scan_expr(checked, tail, binding, found);
     }
 }
 
-fn scan_expr(expr: &Expr, var: &str, base: Option<&str>, found: &mut bool) {
+fn scan_expr(checked: &CheckedProgram, expr: &Expr, binding: BindingId, found: &mut bool) {
     match &expr.kind {
         ExprKind::Assign { target, value } | ExprKind::AssignOp { target, value, .. } => {
-            if !var.is_empty() && simple_path_name(target) == Some(var) {
+            if may_name(checked, target, binding) {
                 *found = true;
             }
-            if let Some(base) = base {
-                if simple_path_name(target) == Some(base) {
-                    *found = true;
-                }
-            }
-            scan_expr(target, var, base, found);
-            scan_expr(value, var, base, found);
+            scan_expr(checked, target, binding, found);
+            scan_expr(checked, value, binding, found);
         }
-        ExprKind::For { pat, iter, body } => {
-            if !var.is_empty() && pat_binds(pat, var) {
-                *found = true;
-            }
-            scan_expr(iter, var, base, found);
-            scan_block(body, var, base, found);
+        ExprKind::For { iter, body, .. } => {
+            scan_expr(checked, iter, binding, found);
+            scan_block(checked, body, binding, found);
         }
         ExprKind::Call { callee, args } => {
-            scan_expr(callee, var, base, found);
+            scan_expr(checked, callee, binding, found);
             for arg in args {
-                scan_expr(arg, var, base, found);
+                scan_expr(checked, arg, binding, found);
             }
         }
         ExprKind::MethodCall { receiver, args, .. } => {
-            scan_expr(receiver, var, base, found);
+            scan_expr(checked, receiver, binding, found);
             for arg in args {
-                scan_expr(arg, var, base, found);
+                scan_expr(checked, arg, binding, found);
             }
         }
         ExprKind::Field { base: inner, .. } | ExprKind::TupleIndex { base: inner, .. } => {
-            scan_expr(inner, var, base, found);
+            scan_expr(checked, inner, binding, found);
         }
         ExprKind::Index { base: inner, index } => {
-            scan_expr(inner, var, base, found);
-            scan_expr(index, var, base, found);
+            scan_expr(checked, inner, binding, found);
+            scan_expr(checked, index, binding, found);
         }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner) => scan_expr(inner, var, base, found),
+        ExprKind::Unary { op, expr: inner } => {
+            if *op == UnOp::RefMut && may_name(checked, inner, binding) {
+                *found = true;
+            }
+            scan_expr(checked, inner, binding, found);
+        }
+        ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) | ExprKind::Await(inner) => {
+            scan_expr(checked, inner, binding, found)
+        }
         ExprKind::Binary { lhs, rhs, .. } => {
-            scan_expr(lhs, var, base, found);
-            scan_expr(rhs, var, base, found);
+            scan_expr(checked, lhs, binding, found);
+            scan_expr(checked, rhs, binding, found);
         }
         ExprKind::If {
             cond,
             then_block,
             else_branch,
         } => {
-            scan_expr(cond, var, base, found);
-            scan_block(then_block, var, base, found);
+            scan_expr(checked, cond, binding, found);
+            scan_block(checked, then_block, binding, found);
             if let Some(else_branch) = else_branch {
-                scan_expr(else_branch, var, base, found);
+                scan_expr(checked, else_branch, binding, found);
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            scan_expr(scrutinee, var, base, found);
+            scan_expr(checked, scrutinee, binding, found);
             for arm in arms {
-                scan_expr(&arm.body, var, base, found);
+                scan_expr(checked, &arm.body, binding, found);
             }
         }
         ExprKind::While { cond, body } => {
-            scan_expr(cond, var, base, found);
-            scan_block(body, var, base, found);
+            scan_expr(checked, cond, binding, found);
+            scan_block(checked, body, binding, found);
         }
-        ExprKind::Loop { body } => scan_block(body, var, base, found),
-        ExprKind::Block(block) | ExprKind::Unsafe(block) => scan_block(block, var, base, found),
+        ExprKind::Loop { body } => scan_block(checked, body, binding, found),
+        ExprKind::Block(block) | ExprKind::Unsafe(block) => {
+            scan_block(checked, block, binding, found)
+        }
         ExprKind::Tuple(items) | ExprKind::Array(items) => {
             for item in items {
-                scan_expr(item, var, base, found);
+                scan_expr(checked, item, binding, found);
             }
         }
         ExprKind::ArrayRepeat { value, len } => {
-            scan_expr(value, var, base, found);
-            scan_expr(len, var, base, found);
+            scan_expr(checked, value, binding, found);
+            scan_expr(checked, len, binding, found);
         }
         ExprKind::StructLit { fields, .. } => {
             for field in fields {
-                scan_expr(&field.value, var, base, found);
+                scan_expr(checked, &field.value, binding, found);
             }
         }
         ExprKind::Range { start, end, .. } => {
             // A range reaching this pass is a closed `for` clause (typeck refuses
             // the open and inclusive forms); visit whichever bounds are present.
             for bound in start.iter().chain(end.iter()) {
-                scan_expr(bound, var, base, found);
+                scan_expr(checked, bound, binding, found);
             }
         }
-        ExprKind::Return(Some(value)) => scan_expr(value, var, base, found),
+        ExprKind::Return(Some(value)) => scan_expr(checked, value, binding, found),
         ExprKind::Unit
         | ExprKind::Int { .. }
         | ExprKind::Float { .. }
@@ -723,20 +725,6 @@ fn scan_expr(expr: &Expr, var: &str, base: Option<&str>, found: &mut bool) {
         | ExprKind::Break
         | ExprKind::Continue
         | ExprKind::Return(None) => {}
-    }
-}
-
-fn pat_binds(pat: &Pat, name: &str) -> bool {
-    match &pat.kind {
-        PatKind::Binding { name: bound, .. } => bound.name == name,
-        PatKind::Tuple(items) => items.iter().any(|item| pat_binds(item, name)),
-        PatKind::Variant { fields, .. } => match fields {
-            VariantPatFields::Tuple(items) => items.iter().any(|item| pat_binds(item, name)),
-            VariantPatFields::Struct(fields) => fields
-                .iter()
-                .any(|FieldPat { pat, .. }| pat_binds(pat, name)),
-        },
-        PatKind::Wild | PatKind::Lit(_) | PatKind::Path(_) => false,
     }
 }
 
@@ -908,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn rebinding_scan_visits_every_expression_and_pattern_shape() {
+    fn mutation_scan_visits_every_expression_shape() {
         let source = "fn main() -> i32 {\n\
             let mut x: i32 = 1;\n\
             let z: i32;\n\
@@ -949,33 +937,20 @@ mod tests {
                 _ => { }\n\
             }\n\
         }\n";
+        // A parsed, unchecked program has no binding identity: every written
+        // path counts as a mutation (fail-closed).
         let program = parse_program(source);
+        let trivial = checked_of("fn main() { }");
         let body = first_fn_body(&program);
-        let mut found = false;
-        scan_block(body, "i", None, &mut found);
-        assert!(found, "the nested `for i` must bind the scanned name");
-        let mut found = false;
-        scan_block(body, "x", Some("a"), &mut found);
-        assert!(found, "the scan must see the assignment to `x`");
-        let mut found = false;
-        scan_block(body, "", Some("a"), &mut found);
-        assert!(found, "the scan must see the assignment to `a`");
-        let mut found = false;
-        scan_block(body, "nobody", None, &mut found);
-        assert!(!found);
-        let tail = body.tail.as_ref().expect("the match is the tail");
-        let ExprKind::Match { arms, .. } = &tail.kind else {
-            panic!("the tail must be the match");
-        };
-        assert!(
-            arms.iter().any(|arm| pat_binds(&arm.pat, "i")),
-            "the struct-variant pattern must bind `i`"
-        );
-        assert!(arms.iter().any(|arm| pat_binds(&arm.pat, "w")));
-        assert!(arms.iter().any(|arm| pat_binds(&arm.pat, "p")));
-        for arm in arms {
-            let _ = pat_binds(&arm.pat, "nobody");
-        }
+        assert!(body_mutates(&trivial, body, BindingId(0)));
+        let quiet = parse_program("fn main() { f(1); let r = &x; loop { break; } }");
+        assert!(!body_mutates(&trivial, first_fn_body(&quiet), BindingId(0)));
+        let borrowed = parse_program("fn main() { f(&mut x); }");
+        assert!(body_mutates(
+            &trivial,
+            first_fn_body(&borrowed),
+            BindingId(0)
+        ));
     }
 
     #[test]
@@ -1032,7 +1007,7 @@ mod tests {
         assert!(ctx.safe_loop(pat, &end_none, &empty).is_none());
         // The scan has to see the same open end (`None` branch).
         let mut found = false;
-        scan_expr(&end_none, "i", None, &mut found);
+        scan_expr(&trivial, &end_none, BindingId(0), &mut found);
         assert!(!found);
     }
 
@@ -1095,6 +1070,13 @@ mod tests {
         assert!(!is_integer(None));
         assert!(!is_signed_integer(Some(&Type::Bool)));
         assert!(!is_signed_integer(None));
+        // A reference to an integer is judged as the integer.
+        let by_ref = Type::Ref {
+            mutable: false,
+            inner: Box::new(Type::I32),
+        };
+        assert!(is_integer(Some(&by_ref)));
+        assert!(is_signed_integer(Some(&by_ref)));
         assert!(!positive_int_literal(&Expr {
             id: 1,
             kind: ExprKind::Unit,
@@ -1367,6 +1349,76 @@ mod tests {
              for i in 0..4usize { let i: usize = 9; s = s.wrapping_add(a[i]); } return s; }\n\
              fn main() { let v = process([1, 2, 3, 4]); }",
             "process"
+        )));
+    }
+
+    #[test]
+    fn a_loop_index_must_be_the_loop_binding_itself() {
+        const A: &str = "let a = [1, 2, 3, 4]; let n: usize = 9; let o: Option<usize> = Some(9); \
+                         let mut s: i32 = 0;";
+        for body in [
+            // Another binding of the same name.
+            "for i in 0..4usize { match n { i => { s = s.wrapping_add(a[i]); } } }",
+            "for i in 0..4usize { match o { Some(i) => { s = s.wrapping_add(a[i]); }, \
+             None => {} } }",
+            "for i in 0..4usize { let i: usize = 9; s = s.wrapping_add(a[i]); }",
+            "for i in 0..4usize { for i in 9..10usize { s = s.wrapping_add(a[i]); } }",
+            "for i in 0..4usize { match &n { i => { s = s.wrapping_add(a[*i]); } } }",
+            // The loop binding with another value.
+            "for mut i in 0..4usize { i = 9; s = s.wrapping_add(a[i]); }",
+            "for mut i in 0..4usize { i /= 1; s = s.wrapping_add(a[i]); }",
+            "for mut i in 0..4usize { bump(&mut i); s = s.wrapping_add(a[i]); }",
+            "for mut i in 0..4usize { let v = { let w = bump(&mut i); 0 }; \
+             s = s.wrapping_add(a[i]); }",
+            "for mut i in 0..4usize { s = s.wrapping_add(a[i]); if true { while false {} \
+             match n { _ => { bump(&mut i); } } } }",
+        ] {
+            let source =
+                format!("fn bump(x: &mut usize) {{ *x = 9; }}\nfn main() {{ {A} {body} }}");
+            let errors: Vec<String> = check_rt(&source)
+                .into_iter()
+                .filter(|code| code.starts_with('E'))
+                .collect();
+            assert_eq!(errors, ["E-EFF-PROFILE"], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_len_bound_must_index_the_slice_it_measured() {
+        for body in [
+            "for i in 0..a.len() { match b { a => { s = s.wrapping_add(a[i]); } } }",
+            "for i in 0..a.len() { let a = b; s = s.wrapping_add(a[i]); }",
+            "for i in 0..a.len() { s = s.wrapping_add(b[i]); }",
+            "for i in 0..a.len() { a = b; s = s.wrapping_add(a[i]); }",
+            "for i in 0..a.len() { g(&mut a); s = s.wrapping_add(a[i]); }",
+        ] {
+            let source = format!(
+                "fn g(x: &mut &[i32]) {{}}\n\
+                 fn f(mut a: &[i32], b: &[i32]) {{ let mut s: i32 = 0; {body} }}\nfn main() {{}}"
+            );
+            assert!(is_trap(&check_rt(&source)), "{body}");
+        }
+    }
+
+    #[test]
+    fn legitimate_loops_stay_accepted() {
+        const A: &str = "let a = [1, 2, 3, 4]; let n: usize = 9; let mut s: i32 = 0;";
+        for body in [
+            "for i in 0..4usize { match n { k => {} } s = s.wrapping_add(a[i]); }",
+            "for mut i in 0..4usize { s = s.wrapping_add(a[i]); }",
+            "for i in 0..4usize { if true { s = s.wrapping_add(a[i]); } \
+             match n { _ => { s = s.wrapping_add(a[i]); } } }",
+            "for i in 0..4usize { for j in 0..4usize { s = s.wrapping_add(a[i]); \
+             s = s.wrapping_add(a[j]); } }",
+            "for i in 0..4usize { s = s.wrapping_add(a[i]); } \
+             for i in 0..4usize { s = s.wrapping_add(a[i]); }",
+        ] {
+            let source = format!("fn main() {{ {A} {body} }}");
+            assert!(!is_trap(&check_rt(&source)), "{body}");
+        }
+        assert!(!is_trap(&check_rt(
+            "fn f(a: &[i32]) -> i32 { let mut s: i32 = 0; for i in 0..a.len() { \
+             match s { a => {} } s = s.wrapping_add(a[i]); } s }\nfn main() {}"
         )));
     }
 
