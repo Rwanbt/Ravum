@@ -317,7 +317,8 @@ pub struct HotEngine {
 /// IR instruction of the entry's code: a function entry is charged the whole
 /// function, each loop back-edge the loop's body (`cost.rs`). Aggregate
 /// copies and `[x; N]` are unrolled, one instruction per leaf, so their size
-/// is paid; a libm call costs 32. An edit that loops or recurses without end,
+/// is paid; an operation run by a host helper or a long sequence weighs more
+/// (float `%` 500, trigonometry 200, 128-bit `/` `%` 128; see `cost.rs`). An edit that loops or recurses without end,
 /// or copies large arrays in a long loop, traps and the runner rolls back to
 /// the previous version.
 ///

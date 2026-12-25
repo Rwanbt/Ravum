@@ -9,7 +9,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ### Changed
 - JIT real-time fuel is charged by size (DEC-1225-10): IR instructions at each
-  function entry and loop back-edge, so large array copies are paid for.
+  function entry and loop back-edge, so large array copies are paid for, and costly operations (float `%`, 128-bit
+  division, libm, ...) weigh more than one instruction.
   `RT_FUEL` goes from 100 000 checks to 1 000 000 instructions, and
   `set_fuel_budget` takes instructions. **Breaking** for hosts that set their
   own budget and for entries doing more than that per call.

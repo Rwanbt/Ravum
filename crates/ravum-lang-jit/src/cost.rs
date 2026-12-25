@@ -6,14 +6,12 @@
 //! `[x; N]` into one instruction per leaf, so their size is counted; a
 //! real-time module has no runtime-sized operation (no heap). For the
 //! structured control flow the lowering emits, the fuel charged is therefore
-//! an upper bound of the IR instructions executed.
+//! an upper bound of the IR instructions executed. An instruction that is a
+//! host helper call or a long sequence weighs more than one unit (`weight`).
 
 use std::collections::BTreeMap;
 
-use ravum_lang_ir::ir::{BinOp, Block, Function, Inst, Term};
-
-/// A libm call costs far more than a load or an add.
-const LIBM_COST: u64 = 32;
+use ravum_lang_ir::ir::{BinOp, Block, Function, Inst, Term, Ty, UnOp};
 
 pub(crate) struct FuelCost {
     /// Charged when the function is entered.
@@ -70,14 +68,114 @@ fn block_cost(block: &Block) -> u64 {
     insts + 1
 }
 
+/// Weights of the operations that are much dearer than a load or an add, in
+/// the same unit. Set from measurements on a development machine (AMD Zen 2,
+/// worst operands found, about 0.3 ns per plain unit) and rounded up.
+mod weight {
+    /// `fmod` of the largest by the smallest exponent: about 80 ns.
+    pub const FLOAT_REM: u64 = 500;
+    /// `sin`, `cos`, `tan` with argument reduction: about 50 ns.
+    pub const TRIG: u64 = 200;
+    /// `exp`, `ln`, `log10`, `pow`: about 17 ns.
+    pub const LIBM: u64 = 64;
+    /// 128-bit `/` and `%`, a host helper: about 24 ns.
+    pub const WIDE_DIV: u64 = 128;
+    /// 128-bit `*` with its overflow flag, a host helper: about 6 ns.
+    pub const WIDE_MUL: u64 = 32;
+    /// Conversion between a float and a 128-bit integer, a host helper:
+    /// about 13 ns.
+    pub const WIDE_CAST: u64 = 48;
+    /// Hardware integer division, up to 64 bits.
+    pub const INT_DIV: u64 = 32;
+    /// A short sequence of machine instructions (or one slow one).
+    pub const SEQUENCE: u64 = 4;
+    /// Refused in a real-time module (heap, I/O, host, scheduler): never
+    /// charged today, and never cheap if that changes.
+    pub const REFUSED: u64 = 1_000;
+}
+
+/// Exhaustive on purpose: a new instruction or operator must state its cost.
 fn inst_cost(inst: &Inst) -> u64 {
     match inst {
-        Inst::Un { op, .. } if op.libm_code().is_some() => LIBM_COST,
-        Inst::Bin { op: BinOp::Pow, .. } => LIBM_COST,
-        _ => 1,
+        Inst::Bin { op, ty, .. } => bin_cost(*op, *ty),
+        Inst::Un { op, .. } => un_cost(*op),
+        Inst::Cast { from, to, .. } => cast_cost(*from, *to),
+        // Aggregate copies are unrolled into these, one leaf each.
+        Inst::Const { .. }
+        | Inst::Copy { .. }
+        | Inst::Call { .. }
+        | Inst::StackAddr { .. }
+        | Inst::Load { .. }
+        | Inst::Store { .. }
+        | Inst::PtrAdd { .. } => 1,
+        Inst::Print { .. }
+        | Inst::Heap { .. }
+        | Inst::HeapText { .. }
+        | Inst::HeapOfValue { .. }
+        | Inst::StrReplace { .. }
+        | Inst::StrParse { .. }
+        | Inst::HostOpCall { .. }
+        | Inst::Spawn { .. }
+        | Inst::Join { .. }
+        | Inst::TaskEnter
+        | Inst::TimeoutEnter { .. }
+        | Inst::TimeoutLeave { .. }
+        | Inst::Cancelled { .. }
+        | Inst::TaskSpawn { .. }
+        | Inst::TaskYield
+        | Inst::TaskLeave
+        | Inst::UiNode { .. }
+        | Inst::UiRetire { .. }
+        | Inst::UiEmit { .. }
+        | Inst::UiSnapshot { .. }
+        | Inst::VecSet { .. }
+        | Inst::VecPop { .. }
+        | Inst::MapGet { .. }
+        | Inst::MapInsert { .. }
+        | Inst::MapRemove { .. } => weight::REFUSED,
     }
 }
 
+fn bin_cost(op: BinOp, ty: Ty) -> u64 {
+    use BinOp::*;
+    match op {
+        Div | Rem if ty.is_wide() => weight::WIDE_DIV,
+        Rem if ty.is_float() => weight::FLOAT_REM,
+        Div if ty.is_float() => weight::SEQUENCE,
+        Div | Rem => weight::INT_DIV,
+        Mul | SaturatingMul | OverflowsMul if ty.is_wide() => weight::WIDE_MUL,
+        Pow => weight::LIBM,
+        MathMin | MathMax | SaturatingAdd | SaturatingSub | SaturatingMul => weight::SEQUENCE,
+        Add | Sub | Mul | BitAnd | BitOr | BitXor | Shl | Shr | Eq | Ne | Lt | Le | Gt | Ge
+        | WrappingAdd | WrappingSub | WrappingMul | OverflowsAdd | OverflowsSub | OverflowsMul => {
+            if ty.is_wide() {
+                weight::SEQUENCE
+            } else {
+                1
+            }
+        }
+    }
+}
+
+fn un_cost(op: UnOp) -> u64 {
+    use UnOp::*;
+    match op {
+        Sin | Cos | Tan => weight::TRIG,
+        Exp | Ln | Log10 => weight::LIBM,
+        Sqrt | Floor | Ceil | Round | SaturatingNeg => weight::SEQUENCE,
+        Neg | Not | Abs | WrappingNeg => 1,
+    }
+}
+
+fn cast_cost(from: Ty, to: Ty) -> u64 {
+    if (from.is_wide() && to.is_float()) || (from.is_float() && to.is_wide()) {
+        weight::WIDE_CAST
+    } else if from.is_float() || to.is_float() {
+        weight::SEQUENCE
+    } else {
+        1
+    }
+}
 fn successors(term: &Term) -> impl Iterator<Item = usize> {
     let (a, b) = match term {
         Term::Jump(t) => (Some(*t), None),

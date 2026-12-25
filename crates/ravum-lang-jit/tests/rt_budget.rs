@@ -22,8 +22,12 @@ const SPIN_STEP: u64 = 16;
 
 /// A trapping attempt leaves less than one charge of its budget unused.
 fn assert_exhausted(used: u64, budget: u64) {
+    assert_exhausted_by(used, budget, SPIN_STEP);
+}
+
+fn assert_exhausted_by(used: u64, budget: u64, charge: u64) {
     assert!(
-        used <= budget && used > budget - SPIN_STEP,
+        used <= budget && used > budget - charge,
         "used {used} of {budget}"
     );
 }
@@ -434,6 +438,29 @@ fn a_long_loop_of_large_copies_is_charged_by_size() {
     let used = rt.last_fuel_used();
     // Five copies of 4096 leaves, each at least a load and a store.
     assert!(used > 5 * 2 * 4096 && used < RT_FUEL / 4, "{used}");
+}
+
+/// DEC-1225-10: an operation run by a host helper is charged its own cost, so
+/// a short loop of them traps. Each of these fits the budget at one unit per
+/// instruction.
+#[test]
+fn a_loop_of_costly_operations_is_charged_by_cost() {
+    let loops = [
+        // Float remainder across the whole exponent range (`fmod`).
+        (3_000, "let big: f32 = x * 3.0e38; let t: f32 = x * 1.0e-44; let mut a: f32 = 0.0;", "a = a + big % t;", "a"),
+        // 128-bit division and remainder (`rv_i128_divrem`).
+        (10_000, "let n: i128 = 170141183460469231731687303715884105000; let d: i128 = (x as i128) + 2; let mut a: i128 = 0;", "a = n / d; a = n % d;", "x"),
+        // Trigonometry with argument reduction (libm).
+        (8_000, "let big: f64 = (x as f64) * 1.0e300; let mut a: f64 = 0.0;", "a = math::sin(big);", "x"),
+    ];
+    for (turns, decl, op, result) in loops {
+        let src = format!("use std::math;\nfn gain(x: f32) -> f32 effects() {{\n    {decl}\n    let mut i: i64 = 0;\n    while i < {turns} {{\n        {op}\n        i = i + 1;\n    }}\n    return {result};\n}}\n");
+        let (mut e, mut rt) = HotEngine::start(&compile_source(OK).unwrap(), "gain").unwrap();
+        e.update(&compile_source(&src).unwrap()).unwrap();
+        rt.poll();
+        assert_eq!(rt.process_f32(1.0), 0.5, "{op}: not rolled back");
+        assert_exhausted_by(rt.last_fuel_used() - OK_FUEL, RT_FUEL, 600);
+    }
 }
 
 /// V2-G9: a spinning entry burns one call's budget of fuel, whatever the

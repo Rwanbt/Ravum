@@ -39,7 +39,9 @@ fn main() -> () effects() { ... }   // exigé comme pour tout binaire ; non appe
 `ravum-lang-jit`, DEC-1225-10). L'unité est une instruction IR : l'entrée d'une
 fonction est facturée de la fonction entière, chaque arête retour du corps de la
 boucle ; les copies de tableaux et d'agrégats sont déroulées, donc payées à leur
-taille ; un appel libm coûte 32. Le budget par défaut est de 1 000 000 unités par
+taille ; les opérations coûteuses pèsent plus (`%` flottant 500, `sin`/`cos`/`tan`
+200, `/` et `%` sur 128 bits 128, autres libm 64, conversions flottant et 128
+bits 48, `*` sur 128 bits et division entière 32). Le budget par défaut est de 1 000 000 unités par
 tentative, deux tentatives au plus par appel (la version précédente rejoue après
 retour arrière). C'est une borne de travail, **pas** une borne de temps ; un code
 légitime qui la dépasse est refusé comme une boucle sans fin, sauf si l'hôte
