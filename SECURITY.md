@@ -9,7 +9,7 @@ Une vulnérabilité de l'outillage expérimental ne doit pas être « corrigée 
 ## Ce qu'il faut savoir avant de s'en servir
 
 - **Ouvrir un projet inconnu n'est pas anodin.** Les commandes `ravum-lang` ne laissent pas les fichiers d'un projet choisir la toolchain ni rediriger leurs écritures, mais `run`, `test` et `watch` exécutent le programme du projet, et `[native]` lie son code natif.
-- **Le daemon d'analyse compile ce qu'on lui envoie** avec les droits de son processus. Il n'est pas un bac à sable.
+- **Le daemon d'analyse compile ce qu'on lui envoie.** `rustc` ne reçoit qu'une liste de variables d'environnement, et sous Linux avec Landlock il ne peut ouvrir que sa toolchain, les bibliothèques système et l'unité analysée. macOS, Windows et un noyau sans Landlock **n'isolent pas les fichiers** : lire le champ `sandbox` de la ligne de démarrage, ou imposer `--require-sandbox`. Ce n'est pas un bac à sable complet (réseau et ressources non restreints).
 
 Le détail est dans [`docs/security/THREAT_MODEL.md`](docs/security/THREAT_MODEL.md) §6.
 
