@@ -8,6 +8,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Changed
+- JIT real-time fuel is charged by size (DEC-1225-10): IR instructions at each
+  function entry and loop back-edge, so large array copies are paid for.
+  `RT_FUEL` goes from 100 000 checks to 1 000 000 instructions, and
+  `set_fuel_budget` takes instructions. **Breaking** for hosts that set their
+  own budget and for entries doing more than that per call.
+- `watch --backend jit` on a DSP block prints what `check --dsp-block` would
+  refuse as warnings; the version still runs.
 - Profile `rt` refuses recursion, types that hold themselves and calls it cannot
   resolve (`E-RT-RECURSION`), and a call chain whose estimated stack passes
   256 KiB (`E-RT-STACK`). Loop termination stays the host's responsibility.

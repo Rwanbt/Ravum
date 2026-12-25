@@ -20,6 +20,7 @@
 
 #![deny(unsafe_code)]
 
+mod cost;
 pub mod hot;
 pub mod replay;
 
@@ -692,7 +693,13 @@ pub(crate) fn compile_funcs(
             g.b.ins().store(MemFlags::trusted(), d1, ctxp, 4);
             // Fuel on entry too: a call tree without loops (recursion) is
             // bounded by the fuel, not only by the depth (T16 RT budget).
-            g.burn_fuel();
+            // Real-time code is charged by size (DEC-1225-10).
+            let fuel = if collects {
+                cost::FuelCost::unit(f)
+            } else {
+                cost::FuelCost::weighted(f)
+            };
+            g.burn_fuel(fuel.entry);
             g.b.ins().jump(blocks[0], &[]);
 
             for (bi, blk) in f.blocks.iter().enumerate() {
@@ -718,8 +725,8 @@ pub(crate) fn compile_funcs(
                 }
                 match &blk.term {
                     Term::Jump(t) => {
-                        if *t as usize <= bi {
-                            g.burn_fuel();
+                        if let Some(units) = fuel.at_end_of(bi) {
+                            g.burn_fuel(units);
                         }
                         g.b.ins().jump(blocks[*t as usize], &[]);
                     }
@@ -728,8 +735,8 @@ pub(crate) fn compile_funcs(
                         then_to,
                         else_to,
                     } => {
-                        if (*then_to as usize) <= bi || (*else_to as usize) <= bi {
-                            g.burn_fuel();
+                        if let Some(units) = fuel.at_end_of(bi) {
+                            g.burn_fuel(units);
                         }
                         let c = g.b.use_var(g.vars[*cond as usize]);
                         g.b.ins().brif(
@@ -1272,14 +1279,15 @@ impl Gen<'_, '_> {
         self.trap_if(cond, code);
     }
 
-    fn burn_fuel(&mut self) {
+    fn burn_fuel(&mut self, units: u64) {
         let f = self
             .b
             .ins()
             .load(types::I64, MemFlags::trusted(), self.ctxp, 8);
-        let empty = self.b.ins().icmp_imm(IntCC::Equal, f, 0);
-        self.trap_if(empty, CODE_FUEL);
-        let f1 = self.b.ins().iadd_imm(f, -1);
+        let units = units as i64;
+        let short = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, f, units);
+        self.trap_if(short, CODE_FUEL);
+        let f1 = self.b.ins().iadd_imm(f, -units);
         self.b.ins().store(MemFlags::trusted(), f1, self.ctxp, 8);
     }
 

@@ -1,5 +1,5 @@
-//! T16 real-time budget: one real-time call is bounded by `RT_FUEL` (loop
-//! back-edges and function entries), so a spinning or exploding edit costs
+//! T16 real-time budget: one real-time call is bounded by `RT_FUEL` (IR
+//! instructions, charged at function entries and loop back-edges), so a spinning or exploding edit costs
 //! less than one audio block before the rollback; and the per-block
 //! processing time, swaps included, is measured against its deadline.
 //!
@@ -14,6 +14,19 @@ use std::time::{Duration, Instant};
 
 use ravum_lang_ir::compile_source;
 use ravum_lang_jit::hot::{HotEngine, RT_FUEL};
+
+/// Fuel of `OK`: a constant, a multiplication and the return.
+const OK_FUEL: u64 = 3;
+/// More than the charge of one turn of a small spinning loop.
+const SPIN_STEP: u64 = 16;
+
+/// A trapping attempt leaves less than one charge of its budget unused.
+fn assert_exhausted(used: u64, budget: u64) {
+    assert!(
+        used <= budget && used > budget - SPIN_STEP,
+        "used {used} of {budget}"
+    );
+}
 
 const BLOCK: usize = 64;
 /// 64 frames at 48 kHz.
@@ -388,6 +401,8 @@ fn a_small_stack_budget_protects_a_small_callback_thread() {
     let deep = "fn b(n: i64) -> i64 effects() {\n    if n <= 0 {\n        return 0;\n    }\n    let a: [i64; 1024] = [n; 1024];\n    return b(n - 1) + a[10] - n;\n}\n\nfn gain(x: f32) -> f32 effects() {\n    return x + (b(400) as f32);\n}\n";
     let (mut e, mut rt) = HotEngine::start(&compile_source(ok).unwrap(), "gain").unwrap();
     rt.set_stack_budget(256 << 10);
+    // The stack guard, not the fuel, must be what traps.
+    rt.set_fuel_budget(1 << 30);
     e.update(&compile_source(deep).unwrap()).unwrap();
     // 400 frames of 8 KiB = 3.2 MiB: far beyond a 512 KiB thread.
     let y = std::thread::Builder::new()
@@ -402,15 +417,34 @@ fn a_small_stack_budget_protects_a_small_callback_thread() {
     assert_eq!(y, 0.5, "trapped and rolled back");
 }
 
-/// V2-G9: a spinning entry burns exactly one call's budget of fuel,
-/// whatever the host's clock; a straight-line edit then burns one unit.
+/// DEC-1225-10: fuel counts the size of what runs, so a loop that copies a
+/// large array traps long before its last turn.
+#[test]
+fn a_long_loop_of_large_copies_is_charged_by_size() {
+    let copies = |turns: u32| {
+        format!("fn gain(x: f32) -> f32 effects() {{\n    let a: [f32; 4096] = [x; 4096];\n    let mut acc: f32 = 0.0;\n    let mut i: i64 = 0;\n    while i < {turns} {{\n        let b = a;\n        acc = acc + b[0];\n        i = i + 1;\n    }}\n    return acc;\n}}\n")
+    };
+    let (t, y) = worst_sample(&copies(99_000));
+    eprintln!("copies: {t:?}");
+    assert_eq!(y, 0.5, "rolled back to the previous version");
+    assert!(t < DEADLINE, "one call took {t:?}");
+
+    let (_e, mut rt) = HotEngine::start(&compile_source(&copies(4)).unwrap(), "gain").unwrap();
+    assert_eq!(rt.process_f32(1.0), 4.0);
+    let used = rt.last_fuel_used();
+    // Five copies of 4096 leaves, each at least a load and a store.
+    assert!(used > 5 * 2 * 4096 && used < RT_FUEL / 4, "{used}");
+}
+
+/// V2-G9: a spinning entry burns one call's budget of fuel, whatever the
+/// host's clock; a straight-line edit then burns its own size.
 #[test]
 fn a_rolled_back_call_counts_the_fuel_of_both_attempts() {
     // V2-G10: the work of a call is the trapping attempt plus its re-run.
     let spin = "fn gain(x: f32) -> f32 effects() {\n    let mut i: i64 = 0;\n    while i >= 0 {\n        i = i + 0;\n    }\n    return x;\n}\n";
     let (mut e, mut rt) = HotEngine::start(&compile_source(OK).unwrap(), "gain").unwrap();
     assert_eq!(rt.process_f32(1.0), 0.5);
-    assert_eq!(rt.last_fuel_used(), 1);
+    assert_eq!(rt.last_fuel_used(), OK_FUEL);
     e.update(&compile_source(spin).unwrap()).unwrap();
     rt.poll();
     assert_eq!(
@@ -418,24 +452,21 @@ fn a_rolled_back_call_counts_the_fuel_of_both_attempts() {
         0.5,
         "rolled back to the previous version"
     );
-    assert_eq!(
-        rt.last_fuel_used(),
-        RT_FUEL + 1,
-        "both attempts are counted"
-    );
+    // Both attempts are counted.
+    assert_exhausted(rt.last_fuel_used() - OK_FUEL, RT_FUEL);
 }
 
 #[test]
-fn a_spinning_edit_burns_exactly_one_budget_of_fuel() {
+fn a_spinning_edit_burns_one_budget_of_fuel() {
     let spin = "fn gain(x: f32) -> f32 effects() {\n    let mut i: i64 = 0;\n    while i >= 0 {\n        i = i + 0;\n    }\n    return x;\n}\n";
     let (mut e, mut rt) = HotEngine::start(&compile_source(spin).unwrap(), "gain").unwrap();
     assert_eq!(rt.process_f32(1.0), 0.0, "nothing to roll back to");
-    assert_eq!(rt.last_fuel_used(), RT_FUEL);
+    assert_exhausted(rt.last_fuel_used(), RT_FUEL);
     e.update(&compile_source(OK).unwrap()).unwrap();
     rt.poll();
     assert_eq!(rt.process_f32(1.0), 0.5);
-    // One unit per function entry (the recursion bound), no loop.
-    assert_eq!(rt.last_fuel_used(), 1);
+    // No loop: the function entry is the whole charge.
+    assert_eq!(rt.last_fuel_used(), OK_FUEL);
 }
 
 /// V2-G10: when the re-run after rollback traps too, the call is bounded by
@@ -457,10 +488,11 @@ fn a_call_whose_rerun_also_traps_is_bounded_by_two_attempts() {
             rt.process_f64(1.0)
         };
         assert_eq!(y, 0.0, "{t}: both attempts trapped");
-        assert_eq!(
-            rt.last_fuel_used(),
-            RT_FUEL_MAX_PER_CALL,
-            "{t}: two attempts, no third"
+        // Two attempts, no third.
+        let used = rt.last_fuel_used();
+        assert!(
+            used <= RT_FUEL_MAX_PER_CALL && used > RT_FUEL_MAX_PER_CALL - 2 * SPIN_STEP,
+            "{t}: {used}"
         );
         assert_eq!(RT_FUEL_MAX_PER_CALL, 2 * RT_FUEL);
     }
@@ -484,7 +516,11 @@ fn a_dsp_call_whose_rerun_also_traps_keeps_its_state() {
         &before[..],
         "state restored after both traps"
     );
-    assert_eq!(rt.last_fuel_used(), 2 * RT_FUEL);
+    let used = rt.last_fuel_used();
+    assert!(
+        used <= 2 * RT_FUEL && used > 2 * (RT_FUEL - SPIN_STEP),
+        "{used}"
+    );
 }
 
 /// `set_fuel_budget` refuses a budget whose two-attempt total cannot be
