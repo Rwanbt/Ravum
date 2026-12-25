@@ -83,7 +83,7 @@ pub fn read_line() -> Result<String, Error> effects(io, alloc)
 | STD-2.5 | Erreur d'écriture (`EPIPE`, disque plein, descripteur fermé) → **panic** (`panic: failed printing to stdout`), non modélisé comme effet (`effects.md` EFF-6.4). | MUST |
 | STD-2.6 | Pas de fonction `flush`. Le tampon de stdout peut être vidé par ligne (terminal) ou à la sortie ; aucun ordre relatif stdout/stderr n'est spécifié. | MUST |
 | STD-2.7 | `read_line()` lit jusqu'à `\n` **inclus** et rend la ligne **sans** terminateur (`\n` retiré ; `\r\n` : les deux retirés). | MUST |
-| STD-2.8 | EOF **sans aucun octet** → `Err(Error::new("unexpected end of input"))` ; EOF après des octets → `Ok(ligne)`. Octets non UTF-8 → `Err` (aucun remplacement). | MUST |
+| STD-2.8 | EOF **sans aucun octet** → `Err(Error::new("unexpected end of input"))` ; EOF après des octets → `Ok(ligne)`. Identique sur la publication, l'interpréteur et le JIT (DEC-1225-8) ; il n'existe pas de `read_line` asynchrone. Octets non UTF-8 → `Err` (aucun remplacement). | MUST |
 | STD-2.9 | `read_line()` alloue toujours un nouveau `String`, jamais réutilisé. | MUST |
 | STD-2.10 | **Taille maximale** (DEC-1225-6) : `read_line()` accepte une ligne d'au plus 16 777 216 octets (16 Mio), `\n` final non compté. Au-delà : `Err`, sans garder la suite en mémoire, identique sur la publication, l'interpréteur et le JIT. La position de lecture n'est ensuite plus spécifiée. | MUST |
 
