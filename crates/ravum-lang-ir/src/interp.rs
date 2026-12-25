@@ -13,7 +13,9 @@ use std::sync::Mutex;
 mod bounded_read {
     include!("../../ravum-lang-codegen/src/bounded_read.rs");
 }
-use bounded_read::{rv_bounded_file, rv_bounded_line, RV_FILE_MAX_READ, RV_STDIN_MAX_LINE};
+use bounded_read::{
+    rv_bounded_file, rv_bounded_line, RV_FILE_MAX_READ, RV_STDIN_END, RV_STDIN_MAX_LINE,
+};
 
 /// A runtime value.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2139,7 +2141,8 @@ impl StdHost {
             }
             ("std::io::read_line", []) => {
                 match rv_bounded_line(std::io::stdin().lock(), RV_STDIN_MAX_LINE) {
-                    Ok(line) => Ok(HostVal::Str(line.unwrap_or_default())),
+                    Ok(Some(line)) => Ok(HostVal::Str(line)),
+                    Ok(None) => Err(RV_STDIN_END.to_string()),
                     Err(e) => Err(format!("cannot read standard input: {e}")),
                 }
             }

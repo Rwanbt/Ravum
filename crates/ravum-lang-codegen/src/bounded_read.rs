@@ -6,6 +6,8 @@
 pub const RV_STDIN_MAX_LINE: usize = 16 * 1024 * 1024;
 /// STD-3.7: the largest file `fs::read_to_string` reads.
 pub const RV_FILE_MAX_READ: usize = 256 * 1024 * 1024;
+/// STD-2.8: the input ended before a byte of the line.
+pub const RV_STDIN_END: &str = "unexpected end of input";
 const RV_NOT_UTF8: &str = "stream did not contain valid UTF-8";
 
 /// One line without its terminator, of at most `max` bytes before the `\n`;

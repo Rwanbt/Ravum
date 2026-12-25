@@ -245,7 +245,8 @@ pub fn rv_eprint(text: &str) {
 
 fn rv_read_line_real() -> Result<String, Error> {
     match rv_bounded_line(std::io::stdin().lock(), RV_STDIN_MAX_LINE) {
-        Ok(line) => Ok(line.unwrap_or_default()),
+        Ok(Some(line)) => Ok(line),
+        Ok(None) => Err(Error::new(RV_STDIN_END)),
         Err(error) => Err(Error::new(&format!("cannot read standard input: {}", error))),
     }
 }
