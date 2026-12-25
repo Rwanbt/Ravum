@@ -82,6 +82,12 @@ const HANDLE_LOWERED: &[(&str, &[&str])] = &[
     ("std::net::local_port", &["std::net::local_port"]),
     ("std::net::accept", &["std::net::accept"]),
     ("std::net::connect", &["std::net::connect"]),
+    ("std::net::connect_timeout", &["std::net::connect_timeout"]),
+    (
+        "std::net::connect_timeout_async",
+        &["std::net::connect_timeout_async"],
+    ),
+    ("std::net::set_timeout", &["std::net::set_timeout"]),
     (
         "std::net::read_line",
         &["std::net::read_line_ready", "std::net::read_line_take"],
@@ -118,7 +124,7 @@ fn handle_kind(ty: &str) -> Option<HostTy> {
         "TcpStream" => HostTy::Handle(Opaque::TcpStream),
         "T" => HostTy::I64,
         "str" | "String" => HostTy::Str,
-        "usize" | "u16" => HostTy::U64,
+        "usize" | "u16" | "u64" => HostTy::U64,
         "bool" => HostTy::Bool,
         "()" => HostTy::Unit,
         _ => return None,
@@ -361,7 +367,11 @@ fn v3_appends_the_handle_operations_without_reindexing() {
 fn http_preserves_the_v3_prefix() {
     let v3 = std_host_table_v3();
     let current = std_host_table();
-    assert_eq!(current.version, "ravum-std-host-6");
+    assert_eq!(current.version, "ravum-std-host-7");
+    let v6 = ravum_lang_ir::ir::std_host_table_v6();
+    assert_eq!(v6.version, "ravum-std-host-6");
+    assert_eq!(StdHost::legacy_v6(vec![]).table(), &v6);
+    assert_eq!(&current.ops[..v6.ops.len()], v6.ops);
     let v5 = ravum_lang_ir::ir::std_host_table_v5();
     assert_eq!(v5.version, "ravum-std-host-5");
     assert_eq!(StdHost::legacy_v5(vec![]).table(), &v5);

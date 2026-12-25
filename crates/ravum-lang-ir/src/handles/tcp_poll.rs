@@ -9,6 +9,7 @@ use std::task::Poll::{self, Pending, Ready};
 #[derive(Default)]
 pub struct IoCall {
     connect: Option<Receiver<io::Result<TcpStream>>>,
+    deadline: Option<Option<std::time::Instant>>,
     partial: Vec<u8>,
     written: usize,
     reply: Option<String>,
@@ -36,7 +37,17 @@ impl Handles {
         use HostVal::{Handle, Str};
         let stream = |s| Handle(Opaque::TcpStream, s);
         match (name, args) {
-            ("std::net::connect_async", [Str(addr)]) => {
+            ("std::net::connect_async", [Str(addr)])
+            | ("std::net::connect_timeout_async", [Str(addr), HostVal::U64(_)]) => {
+                if let Some(HostVal::U64(millis)) = args.get(1) {
+                    if *millis == 0 {
+                        return Ok(Ready(Err(super::RV_NET_ZERO_TIMEOUT.into())));
+                    }
+                    state.deadline.get_or_insert_with(|| {
+                        std::time::Instant::now()
+                            .checked_add(std::time::Duration::from_millis(*millis))
+                    });
+                }
                 if state.connect.is_none() {
                     let (tx, rx) = mpsc::channel();
                     let target = addr.clone();
@@ -54,6 +65,14 @@ impl Handles {
                         ))));
                     }
                     state.connect = Some(rx);
+                }
+                if state
+                    .deadline
+                    .flatten()
+                    .is_some_and(|end| std::time::Instant::now() >= end)
+                {
+                    let late = self.connected(addr, Err(super::rv_timed_out()))?;
+                    return Ok(Ready(late.map(stream)));
                 }
                 match state.connect.as_ref().unwrap().try_recv() {
                     Ok(r) => Ok(Ready(self.connected(addr, r)?.map(stream))),
@@ -85,6 +104,7 @@ impl Handles {
                 .poll_stream(
                     *h,
                     "cannot read from the connection",
+                    &mut state.deadline,
                     |reader, traffic, line| {
                         loop {
                             let buf = match reader.fill_buf() {
@@ -128,7 +148,7 @@ impl Handles {
                     },
                 ),
             ("std::net::write_str_async", [Handle(Opaque::TcpStream, h), Str(text)]) => {
-                self.poll_write(*h, text, &mut state.written)
+                self.poll_write(*h, text, &mut state.written, &mut state.deadline)
             }
             ("std::net::read_exact_async", [Handle(Opaque::TcpStream, h), HostVal::U64(n)]) => {
                 let count =
@@ -140,6 +160,7 @@ impl Handles {
                 self.poll_stream(
                     *h,
                     "cannot read from the connection",
+                    &mut state.deadline,
                     |reader, traffic, _| {
                         Ok(
                             read_exact(reader, traffic, &mut state.partial, count)?.map(|b| {
@@ -164,12 +185,18 @@ impl Handles {
                         Err(m) => return Ok(Ready(Err(m))),
                     }
                 }
-                self.poll_write(*h, state.reply.as_deref().unwrap(), &mut state.written)
+                self.poll_write(
+                    *h,
+                    state.reply.as_deref().unwrap(),
+                    &mut state.written,
+                    &mut state.deadline,
+                )
             }
             ("std::http::read_request_async", [Handle(Opaque::TcpStream, h)]) => {
                 match self.poll_stream(
                     *h,
                     "cannot read from the connection",
+                    &mut state.deadline,
                     |reader, traffic, _| state.request.poll(reader, traffic),
                 )? {
                     Ready(Ok(req)) => Ok(Ready(Ok(Handle(
@@ -194,9 +221,9 @@ impl Handles {
                             .name("ravum-http".into())
                             .spawn(move || {
                                 let result = http::send(&url, method, &mime, &body, |addr| {
-                                    TcpStream::connect(addr).map_err(|e| {
-                                        net_error(&format!("cannot connect to `{addr}`"), e)
-                                    })
+                                    super::rv_connect_within(addr, super::RV_HTTP_TIMEOUT).map_err(
+                                        |e| net_error(&format!("cannot connect to `{addr}`"), e),
+                                    )
                                 });
                                 let _ = tx.send(result);
                             })
@@ -224,36 +251,43 @@ impl Handles {
         h: u64,
         text: &str,
         written: &mut usize,
+        deadline: &mut Option<Option<std::time::Instant>>,
     ) -> Result<Poll<Reply>, Fault> {
-        self.poll_stream(h, "cannot write to the connection", |reader, traffic, _| {
-            let socket = reader.get_mut();
-            let Some(rest) = text.as_bytes().get(*written..) else {
-                return Ok(Ready(Err("invalid write offset".into())));
-            };
-            if rest.is_empty() {
-                socket.flush()?;
-                return Ok(Ready(Ok(HostVal::Unit)));
-            }
-            // One chunk per poll, including a yield before the final flush.
-            match socket.write(&rest[..rest.len().min(8192)]) {
-                Ok(0) => Ok(Ready(Err("cannot write to the connection: closed".into()))),
-                Ok(n) => {
-                    *written += n;
-                    traffic.written += n as u128;
-                    Ok(Pending)
+        self.poll_stream(
+            h,
+            "cannot write to the connection",
+            deadline,
+            |reader, traffic, _| {
+                let socket = reader.get_mut();
+                let Some(rest) = text.as_bytes().get(*written..) else {
+                    return Ok(Ready(Err("invalid write offset".into())));
+                };
+                if rest.is_empty() {
+                    socket.flush()?;
+                    return Ok(Ready(Ok(HostVal::Unit)));
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(Pending),
-                Err(e) => Err(e),
-            }
-        })
+                // One chunk per poll, including a yield before the final flush.
+                match socket.write(&rest[..rest.len().min(8192)]) {
+                    Ok(0) => Ok(Ready(Err("cannot write to the connection: closed".into()))),
+                    Ok(n) => {
+                        *written += n;
+                        traffic.written += n as u128;
+                        Ok(Pending)
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(Pending),
+                    Err(e) => Err(e),
+                }
+            },
+        )
     }
 
     fn poll_stream<T>(
         &mut self,
         h: u64,
         label: &str,
+        deadline: &mut Option<Option<std::time::Instant>>,
         poll: impl FnOnce(
-            &mut super::BufReader<TcpStream>,
+            &mut super::BufReader<super::RvSocket>,
             &mut super::Traffic,
             &mut Option<String>,
         ) -> io::Result<Poll<Result<T, String>>>,
@@ -266,11 +300,15 @@ impl Handles {
         else {
             unreachable!()
         };
-        if let Err(e) = reader.get_ref().set_nonblocking(true) {
+        let socket = reader.get_mut();
+        if let Err(e) = socket
+            .resume(deadline)
+            .and_then(|_| socket.set_polling(true))
+        {
             return Ok(Ready(Err(net_error(label, e))));
         }
         let result = poll(reader, traffic, line);
-        reader.get_ref().set_nonblocking(false).map_err(restore)?;
+        reader.get_mut().set_polling(false).map_err(restore)?;
         Ok(match result {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Pending,
             Err(e) => Ready(Err(net_error(label, e))),

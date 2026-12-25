@@ -283,6 +283,45 @@ fn the_host_refuses_another_state_schema() {
 }
 
 #[test]
+fn a_block_indexing_with_a_shadowed_loop_variable_is_not_built() {
+    let dir = scratch("shadow");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("ravum.toml"),
+        "[package]\nname = \"shadow\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n",
+    )
+    .unwrap();
+    let body = "    let taps: [f32; 4] = [0.0; 4];
+    let n: usize = 9;
+    for i in 0..4usize {
+        match n {
+            i => { state.z2 = taps[i]; }
+        }
+    }
+    state.z1 = y;";
+    let text = source("0.1").replacen("    state.z1 = y;", body, 1);
+    fs::write(dir.join("src/main.rv"), text).unwrap();
+    for args in [
+        ["check", "--dsp-block", "."].as_slice(),
+        ["build", "--emit", "dsp-block", "."].as_slice(),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.status.success(), "{args:?} accepted:\n{text}");
+        assert!(text.contains("error[E-EFF-PROFILE]"), "{args:?}:\n{text}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn checker_and_host_agree_on_the_state_schema() {
     assert_eq!(
         ravum_lang_sema::reload::DSP_STATE_SCHEMA_V1_TEXT,

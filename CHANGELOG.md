@@ -7,7 +7,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Added
+- `net::connect_timeout`, `net::connect_timeout_async` and `net::set_timeout`;
+  an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
+
 ### Changed
+- `http::get` / `post` (and async forms) give up after a fixed 30 s (STD-19.9).
 - Profile `rt` refuses recursion, types that hold themselves and calls it cannot
   resolve (`E-RT-RECURSION`), and a call chain whose estimated stack passes
   256 KiB (`E-RT-STACK`). Loop termination stays the host's responsibility.
@@ -61,6 +66,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- Profile `rt` accepted programs that panic with `index out of bounds`. The
+  bounded-loop rule compared names, so a `match` arm binding named like the
+  loop variable (or like the measured slice), and a `for mut i` variable
+  changed through `&mut i`, kept the proof. The index and the slice must now be
+  the loop's own bindings, never assigned or borrowed `&mut` in the body
+  (RFC-RT-TRAPS-1 rule unchanged).
 - An incremental check could miss `E-TYP-RECURSIVE` (endless generic
   instantiation) when an unchanged body took part in the cycle.
 - `ravum-daemon` starts `rustc` outside its current directory, so a project's
