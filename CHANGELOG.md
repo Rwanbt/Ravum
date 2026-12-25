@@ -63,6 +63,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- Profile `rt` accepted programs that panic with `index out of bounds`. The
+  bounded-loop rule compared names, so a `match` arm binding named like the
+  loop variable (or like the measured slice), and a `for mut i` variable
+  changed through `&mut i`, kept the proof. The index and the slice must now be
+  the loop's own bindings, never assigned or borrowed `&mut` in the body
+  (RFC-RT-TRAPS-1 rule unchanged).
 - An incremental check could miss `E-TYP-RECURSIVE` (endless generic
   instantiation) when an unchanged body took part in the cycle.
 - `ravum-daemon` starts `rustc` outside its current directory, so a project's
