@@ -3,9 +3,7 @@
 //! The filesystem cases need Landlock. They fail on a Linux kernel without it
 //! unless `RAVUM_ALLOW_NO_LANDLOCK=1` declares them NOT_RUN.
 
-use ravum_daemon::{
-    single_file_request, AnalysisReport, BuildContext, Daemon, DaemonConfig, ExternInput,
-};
+use ravum_daemon::{single_file_request, AnalysisReport, BuildContext, Daemon, DaemonConfig};
 use std::path::{Path, PathBuf};
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -113,6 +111,7 @@ fn files_outside_the_unit_cannot_be_included() {
 #[cfg(target_os = "linux")]
 #[test]
 fn legitimate_units_still_compile_when_sandboxed() {
+    use ravum_daemon::ExternInput;
     let work = temp_dir("legit");
     let daemon = open(&work);
     if !sandboxed(&daemon) {

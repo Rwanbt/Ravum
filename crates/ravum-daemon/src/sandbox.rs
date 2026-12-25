@@ -32,6 +32,7 @@ pub struct SandboxStatus {
 #[derive(Debug, Clone)]
 pub(crate) struct Isolation {
     rustc: PathBuf,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     toolchain_paths: Vec<PathBuf>,
 }
 
