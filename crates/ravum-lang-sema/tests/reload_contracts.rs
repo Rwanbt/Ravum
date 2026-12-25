@@ -224,3 +224,48 @@ fn a_dsp_block_is_refused_with_the_part_that_is_wrong() {
         assert_eq!(dsp(&source).unwrap_err(), [code], "{source}");
     }
 }
+
+/// DSP-1.8 (DEC-1225-5): `init` and `migrate` run on a host thread, where a
+/// stack overflow ends the process.
+#[test]
+fn dsp_init_and_migrate_may_not_recurse_or_overflow_the_stack() {
+    let module = |len: usize, init: &str, extra: &str| {
+        block(
+            &format!("gain: [f32; {len}]"),
+            &format!(
+                "{PROCESS} fn init() -> State {{ return State {{ gain: [{init}; {len}] }}; }} {extra}"
+            ),
+        )
+    };
+    let spin = "fn spin(x: f32) -> f32 { return spin(x); }";
+    let migrate = |body: &str| {
+        format!(
+            "{spin} struct Old {{ g: f32 }}
+            fn migrate(old: Old) -> State {{ return State {{ gain: [{body}; 4] }}; }}"
+        )
+    };
+    let recursion = Err(vec!["E-RT-RECURSION".to_string()]);
+    let stack = Err(vec!["E-RT-STACK".to_string()]);
+    assert_eq!(dsp(&module(4, "spin(1.0)", spin)).map(|_| ()), recursion);
+    assert_eq!(
+        dsp(&module(4, "0.0", &migrate("spin(old.g)"))).map(|_| ()),
+        recursion
+    );
+    // Result, literal and array value, each counted twice: 24 bytes per sample,
+    // so three seconds at 48 kHz fit in 4 MiB (EFF-4.15) and more does not.
+    assert!(dsp(&module(144_000, "0.0", "")).is_ok());
+    assert_eq!(dsp(&module(175_000, "0.0", "")).map(|_| ()), stack);
+    let held = format!(
+        "{PROCESS} fn init() -> State {{ return huge(); }} fn huge() -> State {{ return huge2(); }}
+        fn huge2() -> State {{ return State {{ gain: [0.0; 100000] }}; }}"
+    );
+    // Each frame of the chain holds the state.
+    assert_eq!(dsp(&block("gain: [f32; 100000]", &held)).map(|_| ()), stack);
+    // Only recursion and the stack: `migrate` may still allocate or panic.
+    let free = "struct Old { g: f32 }
+        fn migrate(old: Old) -> State {
+            let mut v: Vec<f32> = Vec::new(); v.push(old.g); assert(true);
+            return State { gain: [old.g; 4] };
+        }";
+    assert!(dsp(&module(4, "0.0", free)).is_ok());
+}

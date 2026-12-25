@@ -554,6 +554,18 @@ pub fn dsp_contract(checked: &CheckedProgram) -> Result<DspContract, Vec<Diagnos
             }
         }
     }
+    // DSP-1.8 (DEC-1225-5): the host calls `init` and `migrate` on its own
+    // thread, where a stack overflow ends the process. No other `rt` rule.
+    let off_audio: Vec<NodeId> = init
+        .into_iter()
+        .chain(migrate.as_ref().map(|(item, _)| *item))
+        .collect();
+    if !off_audio.is_empty() {
+        let mut stack = DiagnosticBag::new();
+        let limit = crate::rtstack::DSP_SETUP_STACK_LIMIT;
+        crate::rtstack::check_from(checked, &mut stack, &off_audio, limit);
+        diags.extend(stack.into_vec());
+    }
     let process = match process_item {
         None => {
             diags.push(Diagnostic::error(

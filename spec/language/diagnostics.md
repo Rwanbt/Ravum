@@ -158,7 +158,7 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-EFF-UNDECLARED` | effects | effet inféré absent de la déclaration majorante |
 | `E-EFF-PROFILE` | effects | effet interdit par le profil `pure` ou `rt` |
 | `E-RT-RECURSION` | effects | profil `rt` : cycle d'appels, type qui se contient ou appel non résolu (EFF-4.13) |
-| `E-RT-STACK` | effects | profil `rt` : pile estimée au-delà de 256 Kio ou indéterminable (EFF-4.14) |
+| `E-RT-STACK` | effects | profil `rt` : pile estimée au-delà de 256 Kio ou indéterminable (EFF-4.14) ; au-delà de 4 Mio pour `init`/`migrate` d'un bloc DSP (EFF-4.15) |
 
 ### 3.6.1 Concurrence
 
