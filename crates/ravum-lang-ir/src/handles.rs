@@ -21,17 +21,20 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
+include!("../../ravum-lang-codegen/src/deadline_socket.rs");
+
 mod tcp_poll;
 pub use tcp_poll::IoCall;
 
 // Compile the same parser as the standalone publication runtime.
 mod http {
     mod request_poll;
+    use super::{RvSocket, RV_HTTP_TIMEOUT};
     pub(super) use request_poll::RequestPoll;
     use std::io::BufRead;
     // Client sockets stay private to one request; the host table never sees them.
-    pub(super) struct TcpStream(std::cell::RefCell<std::io::BufReader<std::net::TcpStream>>);
-    fn rv_reader(s: &TcpStream) -> std::cell::RefMut<'_, std::io::BufReader<std::net::TcpStream>> {
+    pub(super) struct TcpStream(std::cell::RefCell<std::io::BufReader<RvSocket>>);
+    fn rv_reader(s: &TcpStream) -> std::cell::RefMut<'_, std::io::BufReader<RvSocket>> {
         s.0.borrow_mut()
     }
     fn rv_net_write_str_real(s: &mut TcpStream, text: &str) -> Result<(), Error> {
@@ -52,7 +55,11 @@ mod http {
     ) -> Result<HttpResponse, String> {
         rv_http_send(url, method, mime, body, |a| {
             connect(a)
-                .map(|s| TcpStream(std::cell::RefCell::new(std::io::BufReader::new(s))))
+                .map(|s| {
+                    TcpStream(std::cell::RefCell::new(std::io::BufReader::new(
+                        RvSocket::new(s),
+                    )))
+                })
                 .map_err(Error)
         })
         .map_err(|e| e.0)
@@ -123,7 +130,7 @@ enum Object {
     Receiver(usize),
     Listener(TcpListener),
     Stream {
-        reader: BufReader<TcpStream>,
+        reader: BufReader<RvSocket>,
         traffic: Traffic,
         /// The line read by `read_line_ready`, taken by `read_line_take`.
         line: Option<String>,
@@ -362,7 +369,7 @@ impl Handles {
 
     fn stream(socket: TcpStream, peer: Peer) -> Object {
         Object::Stream {
-            reader: BufReader::new(socket),
+            reader: BufReader::new(RvSocket::new(socket)),
             traffic: Traffic {
                 peer,
                 ..Traffic::default()
@@ -418,6 +425,35 @@ impl Handles {
         self.connected(addr, TcpStream::connect(addr))
     }
 
+    pub fn connect_timeout(&mut self, addr: &str, millis: u64) -> Answer<u64> {
+        if millis == 0 {
+            return Ok(Err(RV_NET_ZERO_TIMEOUT.into()));
+        }
+        let limit = std::time::Duration::from_millis(millis);
+        self.connected(addr, rv_connect_within(addr, limit))
+    }
+
+    pub fn set_timeout(&mut self, stream: u64, millis: u64) -> Answer<()> {
+        let Object::Stream { reader, .. } = self.get(Opaque::TcpStream, stream)? else {
+            unreachable!("kind checked")
+        };
+        if millis == 0 {
+            return Ok(Err(RV_NET_ZERO_TIMEOUT.into()));
+        }
+        Ok(reader
+            .get_mut()
+            .set_limit(millis)
+            .map_err(|e| net_error("cannot set the timeout", e)))
+    }
+
+    /// Start the limit of one blocking operation on a stream.
+    fn begin(&mut self, index: usize) -> std::io::Result<()> {
+        match &mut self.slots[index].object {
+            Some(Object::Stream { reader, .. }) => reader.get_mut().begin(),
+            _ => unreachable!("kind checked"),
+        }
+    }
+
     fn connected(&mut self, addr: &str, result: std::io::Result<TcpStream>) -> Answer<u64> {
         match result {
             Ok(s) => {
@@ -459,7 +495,8 @@ impl Handles {
         else {
             unreachable!("kind checked")
         };
-        if !reader.buffer().is_empty() {
+        // With a limit the read returns: a timeout, not a proven deadlock.
+        if !reader.buffer().is_empty() || reader.get_ref().has_limit() {
             return Ok(Ok(()));
         }
         let socket = reader.get_ref();
@@ -507,6 +544,9 @@ impl Handles {
 
     pub fn read_request(&mut self, stream: u64) -> Answer<u64> {
         let index = self.index(Opaque::TcpStream, stream)?;
+        if let Err(e) = self.begin(index) {
+            return Ok(Err(net_error("cannot read from the connection", e)));
+        }
         let mut input = RequestReader {
             host: self,
             index,
@@ -533,7 +573,7 @@ impl Handles {
     pub fn http_send(&mut self, url: &str, method: &str, mime: &str, body: &str) -> Answer<u64> {
         let mut fault = None;
         let sent = http::send(url, method, mime, body, |addr| {
-            let stream = std::net::TcpStream::connect(addr)
+            let stream = rv_connect_within(addr, RV_HTTP_TIMEOUT)
                 .map_err(|e| net_error(&format!("cannot connect to `{addr}`"), e))?;
             // A queued connection to our own listener has no server running.
             let peer = stream.peer_addr().ok();
@@ -542,7 +582,7 @@ impl Handles {
                 Some(Object::Listener(l)) if l.local_addr().ok() == peer)
             }) {
                 fault = Some(Fault(format!(
-                    "deadlock: `http::{}` would wait forever: the server \
+                    "deadlock: `http::{}` would get no answer: the server \
                     listener belongs to this program and nothing else runs in it",
                     method.to_ascii_lowercase()
                 )));
@@ -588,6 +628,9 @@ impl Handles {
     /// Read one line into the host (`false`: end of stream).
     pub fn read_line_ready(&mut self, stream: u64) -> Answer<bool> {
         let i = self.index(Opaque::TcpStream, stream)?;
+        if let Err(e) = self.begin(i) {
+            return Ok(Err(net_error("cannot read from the connection", e)));
+        }
         let mut bytes = Vec::new();
         loop {
             if let Err(e) = self.guard_wait(i, "net::read_line")? {
@@ -660,6 +703,9 @@ impl Handles {
         if count > http::RV_NET_MAX_READ {
             return Ok(Err(http::RV_NET_COUNT_TOO_LARGE.into()));
         }
+        if let Err(e) = self.begin(i) {
+            return Ok(Err(net_error("cannot read from the connection", e)));
+        }
         let mut bytes = Vec::with_capacity(count.min(1 << 20));
         while bytes.len() < count {
             if let Err(e) = self.guard_wait(i, "net::read_exact")? {
@@ -701,6 +747,9 @@ impl Handles {
                 reader, traffic, ..
             } => {
                 let socket = reader.get_mut();
+                if let Err(e) = socket.begin() {
+                    return Ok(Err(net_error("cannot write to the connection", e)));
+                }
                 let mut bytes = text.as_bytes();
                 while !bytes.is_empty() {
                     match socket.write(bytes) {

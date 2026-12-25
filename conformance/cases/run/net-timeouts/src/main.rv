@@ -1,0 +1,71 @@
+use std::io;
+use std::net;
+use std::task;
+
+fn url(listener: &TcpListener) -> String effects(net, alloc) {
+    let mut addr: String = String::from("127.0.0.1:");
+    addr.push_str(net::local_port(listener).to_string().as_str());
+    return addr;
+}
+
+fn show(what: &str, r: Result<String, Error>) -> () effects(io, alloc) {
+    let mut line: String = String::from(what);
+    match r {
+        Ok(text) => {
+            line.push_str(": ");
+            line.push_str(text.as_str());
+        }
+        Err(e) => {
+            line.push_str(" err: ");
+            line.push_str(e.message.as_str());
+        }
+    }
+    io::println(line.as_str());
+}
+
+fn line_of(r: Result<Option<String>, Error>) -> Result<String, Error> effects(alloc) {
+    match r {
+        Ok(got) => Ok(got.unwrap_or(String::from("<eof>"))),
+        Err(e) => Err(e),
+    }
+}
+
+fn unit_of(r: Result<(), Error>) -> Result<String, Error> effects(alloc) {
+    match r {
+        Ok(_) => Ok(String::from("ok")),
+        Err(e) => Err(e),
+    }
+}
+
+async fn later(addr: String) -> Result<(), Error> effects(io, net, async, alloc) {
+    let mut client: TcpStream = net::connect_timeout_async(addr.as_str(), 30000u64).await?;
+    net::set_timeout(&mut client, 50u64)?;
+    let first: Result<Option<String>, Error> = net::read_line_async(&mut client).await;
+    show("async read", line_of(first));
+    let again: Result<String, Error> = net::read_exact_async(&mut client, 1).await;
+    show("async again", again);
+    Ok(())
+}
+
+fn main() -> Result<(), Error> effects(io, net, async, alloc) {
+    // A peer that accepts in the system backlog and never answers.
+    let listener: TcpListener = net::listen("127.0.0.1:0")?;
+    let addr: String = url(&listener);
+    let mut client: TcpStream = net::connect_timeout(addr.as_str(), 30000u64)?;
+    show("zero", unit_of(net::set_timeout(&mut client, 0u64)));
+    net::set_timeout(&mut client, 50u64)?;
+    net::write_str(&mut client, "ping\n")?;
+    show("read", line_of(net::read_line(&mut client)));
+    show("after", line_of(net::read_line(&mut client)));
+    show("write", unit_of(net::write_str(&mut client, "x")));
+    show("set", unit_of(net::set_timeout(&mut client, 50u64)));
+
+    let mut second: TcpStream = net::connect(addr.as_str())?;
+    net::set_timeout(&mut second, 50u64)?;
+    show("exact", net::read_exact(&mut second, 4));
+    match net::connect_timeout(addr.as_str(), 0u64) {
+        Ok(stream) => drop(stream),
+        Err(e) => io::println(e.message.as_str()),
+    }
+    task::block_on(later(addr))
+}
