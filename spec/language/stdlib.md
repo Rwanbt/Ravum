@@ -677,6 +677,9 @@ pub fn connect(addr: &str) -> Result<TcpStream, Error> effects(net, alloc)
 pub fn read_line(stream: &mut TcpStream) -> Result<Option<String>, Error> effects(net, alloc)
 pub fn read_exact(stream: &mut TcpStream, count: usize) -> Result<String, Error> effects(net, alloc)
 pub fn write_str(stream: &mut TcpStream, text: &str) -> Result<(), Error> effects(net, alloc)
+pub fn connect_timeout(addr: &str, millis: u64) -> Result<TcpStream, Error> effects(net, alloc)
+pub fn connect_timeout_async(addr: &str, millis: u64) -> Future<Result<TcpStream, Error>> effects(net, async, alloc)
+pub fn set_timeout(stream: &mut TcpStream, millis: u64) -> Result<(), Error> effects(net, alloc)
 pub fn read_exact_async(stream: &mut TcpStream, count: usize) -> Future<Result<String, Error>> effects(net, async, alloc)
 ```
 
@@ -690,7 +693,10 @@ pub fn read_exact_async(stream: &mut TcpStream, count: usize) -> Future<Result<S
 | STD-17.6 | `read_exact(s, n)` et `read_exact_async(s, n).await` lisent exactement `n` octets ; une fin de flux avant `n` octets rend `Err`. | MUST |
 | STD-17.7 | `write_str` écrit tous les octets UTF-8 puis vide le tampon, ou rend `Err`. | MUST |
 | STD-17.8 | Les formes synchrones sont **bloquantes**. `task::timeout` peut borner une opération asynchrone. Il n’y a ni TLS, ni UDP, ni octets bruts en 1.0. | MUST |
-| STD-17.9 | **Taille maximale** (DEC-1225-2) : `read_line` et `read_line_async` acceptent une ligne d'au plus 16 777 216 octets (16 Mio), `\n` final non compté ; `read_exact` et `read_exact_async` un `count` d'au plus 16 777 216. Au-delà : `Err`, sans allocation de la taille demandée, identique sur la publication, l'interpréteur et le JIT. Après une ligne trop longue, la position de lecture de la connexion n'est plus spécifiée : la fermer. Les délais configurables sont reportés à une version ultérieure. | MUST |
+| STD-17.9 | **Taille maximale** (DEC-1225-2) : `read_line` et `read_line_async` acceptent une ligne d'au plus 16 777 216 octets (16 Mio), `\n` final non compté ; `read_exact` et `read_exact_async` un `count` d'au plus 16 777 216. Au-delà : `Err`, sans allocation de la taille demandée, identique sur la publication, l'interpréteur et le JIT. Après une ligne trop longue, la position de lecture de la connexion n'est plus spécifiée : la fermer. Les délais sont définis par STD-17.10 à STD-17.12. | MUST |
+| STD-17.10 | **Délais explicites** (DEC-1225-11) : `connect_timeout(addr, ms)` (résolution de nom comprise) et `connect_timeout_async` rendent `Err` après `ms` millisecondes. `set_timeout(&mut s, ms)` borne ensuite **chaque opération entière** sur la connexion (`read_line`, `read_exact`, `write_str`, leurs formes asynchrones à compter du premier tour, `http::read_request` et `respond`), et non chaque appel système : un pair qui envoie octet par octet expire aussi. `ms = 0` rend `Err`. Il n'existe **aucun délai par défaut** pour `connect`, `accept` et les lectures et écritures brutes ; `accept` se borne par `task::timeout`. | MUST |
+| STD-17.11 | Après une expiration, la connexion est fermée et **inutilisable** : toute opération suivante, `set_timeout` comprise, rend `Err`. Les messages sont `…: timed out` puis `…: the connection is unusable after a timeout`, identiques sur la publication, l'interpréteur et le JIT. Sous les moteurs de développement, une lecture avec délai dont le pair appartient au même programme expire au lieu d'être signalée comme interblocage. | MUST |
+| STD-17.12 | Profil `det` : le résultat de chaque opération, `Err` d'expiration comprise, est enregistré par `--record` et rejoué par `--replay` sans attendre. Sans rejeu, l'expiration dépend de l'horloge. | MUST |
 
 ```rv
 // POSITIF — échange sur la boucle locale, un seul processus
@@ -812,6 +818,7 @@ pub fn response_body(response: &HttpResponse) -> String effects(alloc)
 | STD-19.6 | `get` et `post` n'acceptent que `http://hôte[:port]/chemin` (port 80 par défaut), envoient `Connection: close` et lisent le corps par `Content-Length`, ou jusqu'à la fermeture. `https://` rend `Err` : il n'y a pas de TLS en 1.0. Une URL contenant un caractère de contrôle rend `Err` avant toute connexion. | MUST |
 | STD-19.7 | Toute erreur de connexion, de lecture ou de format est `Err`, jamais une panique. | MUST |
 | STD-19.8 | Une connexion par requête : ni keep-alive, ni pipelining, ni HTTP/2, ni TLS, ni compression. Un serveur Ravum 1.0 est destiné à la boucle locale et au réseau local. | MUST |
+| STD-19.9 | `get`, `post` et leurs formes asynchrones ont un **délai fixe de 30 secondes** pour l'ensemble de la requête (résolution, connexion, envoi, réponse), puis rendent `Err` (DEC-1225-11). Il n'est pas configurable en 1.0. Exception des moteurs de développement : `get`/`post` **bloquants** vers un écouteur du même programme y restent une faute d'interblocage. | MUST |
 
 ```rv
 // POSITIF — répondre à une requête

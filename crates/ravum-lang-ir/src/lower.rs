@@ -1590,6 +1590,20 @@ impl<'a> FnLower<'a> {
                 let (ok, v, m) = self.host_op(path, vec![a])?;
                 self.host_result(e, path, ok, v, m)
             }
+            "std::net::connect_timeout" | "std::net::connect_timeout_async" => {
+                arity(2)?;
+                let a = self.text_handle(&args[0])?;
+                let n = self.expr(&args[1])?;
+                let (ok, v, m) = self.host_op(path, vec![a, n])?;
+                self.host_result(e, path, ok, v, m)
+            }
+            "std::net::set_timeout" => {
+                arity(2)?;
+                let h = self.handle_arg(&args[0])?;
+                let n = self.expr(&args[1])?;
+                let (ok, v, m) = self.host_op(path, vec![h, n])?;
+                self.host_result(e, path, ok, v, m)
+            }
             "std::http::method" | "std::http::path" | "std::http::body" => {
                 arity(1)?;
                 let h = self.handle_arg(&args[0])?;
@@ -7271,6 +7285,7 @@ impl<'a> FnLower<'a> {
                     path.as_str(),
                     "std::net::accept_async"
                         | "std::net::connect_async"
+                        | "std::net::connect_timeout_async"
                         | "std::net::read_line_async"
                         | "std::net::read_exact_async"
                         | "std::http::read_request_async"

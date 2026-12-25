@@ -1932,6 +1932,14 @@ impl StdHost {
         }
     }
 
+    /// Run a module linked before network timeouts.
+    pub fn legacy_v6(args: Vec<String>) -> Self {
+        Self {
+            table: crate::ir::std_host_table_v6(),
+            ..Self::new(args)
+        }
+    }
+
     /// Run a module linked before pollable sockets.
     pub fn legacy_v5(args: Vec<String>) -> Self {
         Self {
@@ -2060,6 +2068,12 @@ impl StdHost {
                 h.accept(*l).map(|r| r.map(k(Opaque::TcpStream)))
             }
             ("std::net::connect", [Str(a)]) => h.connect(a).map(|r| r.map(k(Opaque::TcpStream))),
+            ("std::net::connect_timeout", [Str(a), U64(n)]) => h
+                .connect_timeout(a, *n)
+                .map(|r| r.map(k(Opaque::TcpStream))),
+            ("std::net::set_timeout", [Handle(Opaque::TcpStream, s), U64(n)]) => {
+                h.set_timeout(*s, *n).map(|r| r.map(|()| HostVal::Unit))
+            }
             ("std::net::read_line_ready", [Handle(Opaque::TcpStream, s)]) => {
                 h.read_line_ready(*s).map(|r| r.map(Bool))
             }
