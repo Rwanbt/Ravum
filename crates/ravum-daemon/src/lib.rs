@@ -57,6 +57,7 @@ pub mod hash;
 pub mod report;
 pub mod revision;
 pub mod rustc_driver;
+pub mod sandbox;
 pub mod snapshot;
 pub mod sysinfo;
 mod toolchain;
@@ -79,6 +80,7 @@ pub use report::{
     AnalysisReport, AutoGcLast, DaemonStats, ExternUsageReport, ReportStatus, SnapshotReport,
     Timings,
 };
+pub use sandbox::{Enforcement, SandboxStatus};
 pub use snapshot::{
     externs_digest, sync_unit_dir, validate_externs, AnalysisRequest, ExternInput,
     MaterializedSnapshot, SnapshotExtern, SnapshotIdentity, SnapshotStore, SourceFile, SyncStats,

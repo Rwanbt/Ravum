@@ -18,7 +18,7 @@ pub const DAEMON_SCHEMA_VERSION: u32 = 1;
 
 /// Version of the analysis pipeline itself (arguments, normalization rules).
 /// Included in cache identities: a daemon upgrade invalidates cached verdicts.
-pub const ANALYSIS_ENGINE_VERSION: &str = "rustc-cli/metadata-v1";
+pub const ANALYSIS_ENGINE_VERSION: &str = "rustc-cli/metadata-v2";
 
 /// Hard limits that keep one runaway request from exhausting the reference
 /// machine. They are contract limits: requests above them are rejected before
@@ -78,15 +78,12 @@ pub struct ToolchainInfo {
 }
 
 impl ToolchainInfo {
-    /// Queries `rustc -vV`. The ambient `RUSTFLAGS`/wrapper variables are
-    /// removed so the identity cannot be silently distorted by the caller's
+    /// Queries `rustc -vV`. Ambient `RUSTFLAGS`/wrapper variables are not
+    /// inherited, so the identity cannot be silently distorted by the caller's
     /// shell (same INV-11 discipline as `ravum-rust-adapter`).
     pub fn query(rustc: &Path) -> Result<Self> {
         let output = crate::toolchain::rustc_process(rustc)
             .arg("-vV")
-            .env_remove("RUSTFLAGS")
-            .env_remove("RUSTC_WRAPPER")
-            .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .output()
             .map_err(|e| {
                 DaemonError::toolchain(format!("cannot spawn {} -vV: {e}", rustc.display()))
@@ -258,6 +255,9 @@ pub struct DaemonConfig {
     /// enabled, `Daemon::open` starts one maintenance thread that evaluates the
     /// configured byte thresholds off the analysis path.
     pub auto_gc: AutoGcPolicy,
+    /// Refuse to open when the compiler's filesystem access cannot be
+    /// restricted. Off by default: the daemon then runs and reports it.
+    pub require_sandbox: bool,
 }
 
 impl Default for DaemonConfig {
@@ -273,6 +273,7 @@ impl Default for DaemonConfig {
             analysis_timeout_ms: 30_000,
             toolchain_override: None,
             auto_gc: AutoGcPolicy::default(),
+            require_sandbox: false,
         }
     }
 }
