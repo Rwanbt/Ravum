@@ -101,13 +101,6 @@ fn report(r: Result<String, Error>) -> () effects(io) {{
     }}
 }}
 
-fn sent(r: Result<(), Error>) -> () effects(io) {{
-    match r {{
-        Ok(_) => io::println("completed past the limit"),
-        Err(e) => io::println(e.message.as_str()),
-    }}
-}}
-
 fn client(port: &str, millis: u64) -> Result<TcpStream, Error> effects(net, alloc) {{
     let mut c: TcpStream = net::connect(port)?;
     net::set_timeout(&mut c, millis)?;
@@ -119,7 +112,15 @@ async fn later(big: String) -> Result<(), Error> effects(io, net, async, alloc) 
     report(net::read_exact_async(&mut a, 16777216).await);
     report(net::read_exact_async(&mut a, 1).await);
     let mut b: TcpStream = client("127.0.0.1:{deaf_port}", 50u64)?;
-    sent(net::write_str_async(&mut b, big.as_str()).await);
+    for i in 0..4 {{
+        match net::write_str_async(&mut b, big.as_str()).await {{
+            Ok(_) => {{}}
+            Err(e) => {{
+                io::println(e.message.as_str());
+                break;
+            }}
+        }}
+    }}
     Ok(())
 }}
 
@@ -132,7 +133,17 @@ fn main() -> Result<(), Error> effects(io, net, async, alloc) {{
     let mut a: TcpStream = client("127.0.0.1:{flood_port}", 1u64)?;
     report(net::read_exact(&mut a, 16777216));
     let mut b: TcpStream = client("127.0.0.1:{deaf_port}", 50u64)?;
-    sent(net::write_str(&mut b, big.as_str()));
+    // A system may take a whole first write (Windows does): write until the
+    // peer's silence is felt.
+    for i in 0..4 {{
+        match net::write_str(&mut b, big.as_str()) {{
+            Ok(_) => {{}}
+            Err(e) => {{
+                io::println(e.message.as_str());
+                break;
+            }}
+        }}
+    }}
     task::block_on(later(big))
 }}
 "#
