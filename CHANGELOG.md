@@ -26,6 +26,14 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   behaviour (HR-1.9).
 
 ### Security
+- `ravum-daemon` starts `rustc` with an allow-list of environment variables, so
+  `env!` no longer reads the daemon's secrets. On Linux, Landlock limits the
+  files `rustc` can open to its toolchain, system libraries, the unit and its
+  externs. The startup line reports what is enforced (`sandbox`), and
+  `--require-sandbox` refuses to start without it. macOS and Windows are not
+  filesystem-sandboxed. Cached verdicts of earlier versions are recomputed.
+  **Breaking** for units reading outside their sources or needing other
+  variables, and for code building `DaemonConfig` or `DriverOptions` literally.
 - `ravum-daemon --listen` accepts loopback addresses only, and every connection
   starts with `{"cmd":"auth","token":…}`, using the token of the `listening`
   line. **Breaking** for TCP clients.

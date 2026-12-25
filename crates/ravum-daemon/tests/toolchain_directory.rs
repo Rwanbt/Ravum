@@ -33,6 +33,7 @@ fn rustc_starts_outside_the_current_directory() {
     let out_dir = root.join("out");
     let incremental = root.join("incremental");
     let options = DriverOptions {
+        unit_dir: &root,
         root_path: &source,
         out_dir: &out_dir,
         incremental_dir: &incremental,

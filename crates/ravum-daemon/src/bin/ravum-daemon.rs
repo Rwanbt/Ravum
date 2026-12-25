@@ -29,8 +29,11 @@
 //! Over `--listen` (loopback only) each connection starts with
 //! `{"cmd":"auth","token":"<token of the listening line>"}`.
 //!
-//! Analysis compiles the submitted source: `include!`, `include_str!` and
-//! `env!` read whatever the daemon process can read. Nothing is sandboxed.
+//! Analysis compiles the submitted source. `rustc` only inherits an allow-list
+//! of environment variables, and on Linux Landlock limits the files it can
+//! open; the `sandbox` field of the startup line says what is enforced.
+//! `--require-sandbox` refuses to start without it. macOS and Windows are not
+//! filesystem-sandboxed.
 //!
 //! The same lib API (`ravum_daemon::Daemon`) can be used in-process; this
 //! binary is a thin transport, not a second implementation.
@@ -70,6 +73,7 @@ fn main() {
                 Some(value) => config.work_dir = PathBuf::from(value),
                 None => usage_exit("--work-dir needs a value"),
             },
+            "--require-sandbox" => config.require_sandbox = true,
             "--max-jobs" => match args.next().and_then(|value| value.parse().ok()) {
                 Some(value) => config.max_concurrent_jobs = value,
                 None => usage_exit("--max-jobs needs an integer"),
@@ -194,6 +198,7 @@ fn main() {
         "daemon_version": env!("CARGO_PKG_VERSION"),
         "work_dir": daemon.work_dir().display().to_string(),
         "toolchain": daemon.toolchain(),
+        "sandbox": daemon.sandbox_status(),
         "max_concurrent_jobs": daemon.config().max_concurrent_jobs,
         "startup_ms": started.elapsed().as_millis() as u64,
         "protocol": "ravum-daemon-jsonl-v1",
@@ -755,6 +760,7 @@ fn run_tcp_server(config: DaemonConfig, address: &str) -> ! {
             "daemon_version": env!("CARGO_PKG_VERSION"),
             "work_dir": daemon.work_dir().display().to_string(),
             "toolchain": daemon.toolchain(),
+            "sandbox": daemon.sandbox_status(),
             "startup_ms": started.elapsed().as_millis() as u64,
             "protocol": "ravum-daemon-jsonl-v1",
             "transport": "tcp",
@@ -882,6 +888,7 @@ fn print_help_exit_ok() -> ! {
          \n\
          Server (persistent JSON-lines daemon on stdin/stdout):\n\
          \x20 --work-dir PATH               private state directory (default target/ravum-daemon)\n\
+         \x20 --require-sandbox             refuse to start if rustc cannot be sandboxed\n\
          \x20 --max-jobs N                  max concurrent rustc processes (default 1)\n\
          \x20 --max-cache-entries N         in-memory verdict cache size (default 256)\n\
          \x20 --analysis-timeout-ms N       hard cap for one compiler run (default 30000)\n\
@@ -926,7 +933,7 @@ fn usage_exit(message: &str) -> ! {
         eprintln!("ravum-daemon: {message}");
     }
     eprintln!(
-        "usage: ravum-daemon [--work-dir PATH] [--max-jobs N] [--max-cache-entries N] \
+        "usage: ravum-daemon [--work-dir PATH] [--require-sandbox] [--max-jobs N] [--max-cache-entries N] \
          [--analysis-timeout-ms N] [--poll-interval-ms N]\n       \
          ravum-daemon --gc --work-dir PATH [--policy JSON|PATH] \
          [--max-cache-bytes N] [--max-snapshot-bytes N] [--max-incremental-bytes N] \

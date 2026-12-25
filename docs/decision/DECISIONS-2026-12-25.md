@@ -29,3 +29,16 @@ Le responsable a ensuite accepté le rapport et ajouté :
 La limite d'état de 64 Kio de l'ABI DSP 3 (RFC-DSP-ABI-2 DSP3-3, `ACCEPTED`)
 n'est pas modifiée : une ligne à retard de 3 s à 48 kHz passe la vérification,
 mais `ravum-patch-host` refuse de la charger.
+
+## Ajout du même jour — isolation du compilateur du daemon
+
+| ID | Décision | Suite |
+|---|---|---|
+| DEC-1225-9 | Isoler le compilateur de `ravum-daemon` : environnement réduit à une liste d'autorisation pour tout `rustc` lancé ; sous Linux, accès fichiers restreint par Landlock. Sans Landlock, le daemon démarre et le signale ; un mode strict refuse. macOS et Windows ne sont pas isolés au niveau fichiers | Code et documentation ([`THREAT_MODEL.md`](../security/THREAT_MODEL.md) §6.1) |
+
+## DEC-1225-13 — exception de doublon `syn@2.0.119`
+
+Le responsable autorise, dans `deny.toml`, le doublon de la version exacte
+`syn@2.0.119`, amenée par `enumflags2_derive` (dépendance de `landlock`,
+isolation du daemon, DEC-1225-9). Composant de compilation seulement ; toute
+autre version dupliquée reste refusée.
