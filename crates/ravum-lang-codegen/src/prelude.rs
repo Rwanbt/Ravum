@@ -237,22 +237,16 @@ pub fn rv_eprint(text: &str) {
     let _ = std::io::Write::flush(&mut std::io::stderr());
 }
 
-pub fn rv_read_line() -> Result<String, Error> {
+"##,
+    include_str!("bounded_read.rs"),
+    r##"pub fn rv_read_line() -> Result<String, Error> {
     rv_rec::call("io::read_line", &[], rv_read_line_real, rv_rec::enc_text, rv_rec::dec_text)
 }
 
 fn rv_read_line_real() -> Result<String, Error> {
-    let mut line = String::new();
-    match std::io::stdin().read_line(&mut line) {
-        Ok(_) => {
-            if line.ends_with('\n') {
-                line.pop();
-                if line.ends_with('\r') {
-                    line.pop();
-                }
-            }
-            Ok(line)
-        }
+    match rv_bounded_line(std::io::stdin().lock(), RV_STDIN_MAX_LINE) {
+        Ok(Some(line)) => Ok(line),
+        Ok(None) => Err(Error::new(RV_STDIN_END)),
         Err(error) => Err(Error::new(&format!("cannot read standard input: {}", error))),
     }
 }
@@ -291,7 +285,7 @@ pub fn rv_fs_read_to_string(path: &str) -> Result<String, Error> {
 }
 
 fn rv_fs_read_to_string_real(path: &str) -> Result<String, Error> {
-    match std::fs::read_to_string(path) {
+    match rv_bounded_file(path, RV_FILE_MAX_READ) {
         Ok(text) => Ok(text),
         Err(error) => Err(Error::new(&format!(
             "cannot read file `{}`: {}",

@@ -19,10 +19,26 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   **Breaking** for `rt` code that relied on either.
 - `net::read_line` / `read_exact` (and their async forms) return `Err` past
   16 MiB, on all three engines (STD-17.9).
+- DSP `init` and `migrate` are checked for recursion and a 4 MiB stack bound
+  (`E-RT-RECURSION`, `E-RT-STACK`, EFF-4.15); `ravum-patch-host` runs them on a
+  thread sized for it. The host still refuses a state over 64 KiB.
+- **Breaking**: `io::read_line` returns `Err("unexpected end of input")` when
+  the input has ended, as STD-2.8 says, instead of `Ok("")`.
+- `io::read_line` returns `Err` past a 16 MiB line, and `fs::read_to_string`
+  past a 256 MiB file, on all three engines (STD-2.10, STD-3.7).
+  `watch --reload` ends its event stream on such a line (HR-2.4).
 - The state rewind of a hot swap with `migrate` is documented as accepted
   behaviour (HR-1.9).
 
 ### Security
+- `ravum-daemon` starts `rustc` with an allow-list of environment variables, so
+  `env!` no longer reads the daemon's secrets. On Linux, Landlock limits the
+  files `rustc` can open to its toolchain, system libraries, the unit and its
+  externs. The startup line reports what is enforced (`sandbox`), and
+  `--require-sandbox` refuses to start without it. macOS and Windows are not
+  filesystem-sandboxed. Cached verdicts of earlier versions are recomputed.
+  **Breaking** for units reading outside their sources or needing other
+  variables, and for code building `DaemonConfig` or `DriverOptions` literally.
 - `ravum-daemon --listen` accepts loopback addresses only, and every connection
   starts with `{"cmd":"auth","token":…}`, using the token of the `listening`
   line. **Breaking** for TCP clients.

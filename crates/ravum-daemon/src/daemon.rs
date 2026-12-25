@@ -31,6 +31,7 @@ use crate::revision::{CancelToken, RevisionTracker, RunningJobs};
 use crate::rustc_driver::{
     incremental_dir, out_dir, unit_dir, CompiledExtern, DriverOptions, RustcDriver,
 };
+use crate::sandbox::{Enforcement, Isolation, SandboxStatus};
 use crate::snapshot::{
     externs_digest, sync_unit_dir, validate_externs, AnalysisRequest, ExternInput, SnapshotExtern,
     SnapshotIdentity, SnapshotStore,
@@ -40,6 +41,35 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, TryLockError, Weak};
 use std::time::{Duration, Instant};
+
+/// Restricts the compiler when the platform allows it. A required sandbox that
+/// cannot be set up refuses to open instead of running unrestricted.
+fn isolate(config: &DaemonConfig) -> Result<(Option<Isolation>, SandboxStatus)> {
+    let required = config.require_sandbox;
+    match Isolation::probe(&config.rustc) {
+        Ok((isolation, filesystem)) => Ok((
+            Some(isolation),
+            SandboxStatus {
+                filesystem,
+                required,
+                detail:
+                    "Landlock restricts the files rustc can open; the network is not restricted"
+                        .to_owned(),
+            },
+        )),
+        Err(reason) if required => Err(DaemonError::toolchain(format!(
+            "a sandbox is required but unavailable: {reason}"
+        ))),
+        Err(reason) => Ok((
+            None,
+            SandboxStatus {
+                filesystem: Enforcement::None,
+                required,
+                detail: format!("NOT sandboxed: {reason}"),
+            },
+        )),
+    }
+}
 
 /// Short form of a build-context identity, used in directory names and GC reports.
 fn context_short(context_id: &str) -> String {
@@ -75,6 +105,7 @@ struct Inner {
     config: DaemonConfig,
     toolchain: ToolchainInfo,
     driver: RustcDriver,
+    sandbox: SandboxStatus,
     snapshots: SnapshotStore,
     cache: ResultCache,
     revisions: RevisionTracker,
@@ -120,7 +151,8 @@ impl Daemon {
         let snapshots = SnapshotStore::new(work_dir.join("snapshots"))?;
         let cache = ResultCache::new(work_dir.join("cache"), config.max_cache_entries)?;
         let gate = JobGate::new(config.max_concurrent_jobs);
-        let driver = RustcDriver::new(config.rustc.clone());
+        let (isolation, sandbox) = isolate(&config)?;
+        let driver = RustcDriver::isolated(config.rustc.clone(), isolation);
         let retention = RetentionState::load(&work_dir);
         // Fail-closed: an invalid automatic GC policy prevents opening the daemon
         // instead of silently running without the expected retention guarantees.
@@ -134,6 +166,7 @@ impl Daemon {
             config,
             toolchain,
             driver,
+            sandbox,
             snapshots,
             cache,
             revisions: RevisionTracker::default(),
@@ -165,6 +198,11 @@ impl Daemon {
 
     pub fn toolchain(&self) -> &ToolchainInfo {
         &self.inner.toolchain
+    }
+
+    /// Whether the compiler's filesystem access is restricted, and why not.
+    pub fn sandbox_status(&self) -> &SandboxStatus {
+        &self.inner.sandbox
     }
 
     pub fn work_dir(&self) -> &Path {
@@ -427,6 +465,7 @@ impl Daemon {
         let out = out_dir(&self.inner.config.work_dir, &context_id);
         let incremental = incremental_dir(&self.inner.config.work_dir, &context_id);
         let options = DriverOptions {
+            unit_dir: &unit,
             root_path: &root,
             out_dir: &out,
             incremental_dir: &incremental,
@@ -692,6 +731,7 @@ impl Daemon {
         let context_out_dir = out_dir(&self.inner.config.work_dir, &context_id);
         let context_incremental_dir = incremental_dir(&self.inner.config.work_dir, &context_id);
         let options = DriverOptions {
+            unit_dir: &unit,
             root_path: &root_path,
             out_dir: &context_out_dir,
             incremental_dir: &context_incremental_dir,
