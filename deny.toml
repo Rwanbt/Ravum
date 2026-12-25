@@ -40,6 +40,9 @@ skip = [
     { crate = "hashbrown@0.15.5", reason = "regalloc2 0.11 via cranelift (V1-L2)" },
     { crate = "bitflags@1.3.2", reason = "region 3 via cranelift-jit (V1-L2)" },
     { crate = "windows-sys@0.52.0", reason = "region 3 via cranelift-jit (V1-L2)" },
+    # Macro de compilation seulement, via enumflags2 (landlock, ravum-daemon) ;
+    # autorisée par le responsable le 2026-12-25 (DEC-1225-13).
+    { crate = "syn@2.0.119", reason = "enumflags2_derive 0.7 via landlock (DEC-1225-13)" },
 ]
 
 [sources]

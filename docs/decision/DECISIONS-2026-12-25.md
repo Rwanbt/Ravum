@@ -16,3 +16,10 @@ l'état d'un gate.
 | ID | Décision | Suite |
 |---|---|---|
 | DEC-1225-9 | Isoler le compilateur de `ravum-daemon` : environnement réduit à une liste d'autorisation pour tout `rustc` lancé ; sous Linux, accès fichiers restreint par Landlock. Sans Landlock, le daemon démarre et le signale ; un mode strict refuse. macOS et Windows ne sont pas isolés au niveau fichiers | Code et documentation ([`THREAT_MODEL.md`](../security/THREAT_MODEL.md) §6.1) |
+
+## DEC-1225-13 — exception de doublon `syn@2.0.119`
+
+Le responsable autorise, dans `deny.toml`, le doublon de la version exacte
+`syn@2.0.119`, amenée par `enumflags2_derive` (dépendance de `landlock`,
+isolation du daemon, DEC-1225-9). Composant de compilation seulement ; toute
+autre version dupliquée reste refusée.
