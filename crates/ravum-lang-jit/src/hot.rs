@@ -1537,6 +1537,8 @@ mod raw {
         if p.is_null() {
             None
         } else {
+            // SAFETY: a non-null slot pointer comes from `Box::into_raw` and the swap
+            // above made this side its only owner.
             Some(unsafe { Box::from_raw(p) })
         }
     }
@@ -1546,6 +1548,8 @@ mod raw {
         if p.is_null() {
             return None;
         }
+        // SAFETY: the callers pass a non-null pointer they swapped out of a mailbox
+        // slot, as in `take` (module docs); it is reclaimed once.
         let v = unsafe { Box::from_raw(p) };
         Some(v.generation)
     }
@@ -1563,6 +1567,8 @@ mod raw {
     }
 
     pub fn free_module(m: JITModule) {
+        // SAFETY: the callers only free a module no live version points into
+        // (module docs), so none of its code runs or can be called again.
         unsafe { m.free_memory() }
     }
 }

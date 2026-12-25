@@ -14,9 +14,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   `set_fuel_budget` takes instructions. **Breaking** for hosts that set their
   own budget and for entries doing more than that per call.
 - AddressSanitizer runs on the IR and JIT tests (`asan` workflow: scheduled and
-  on changes to those crates).
-- Fixed: the JIT could panic (`TryFromIntError`) when a program with threads
-  got two code allocations more than 2 GiB apart.
+  on changes to those crates). Every `unsafe` block of `ravum-lang-jit` states
+  its safety argument (`clippy::undocumented_unsafe_blocks` is denied).
+- Fixed: the JIT panicked (`TryFromIntError`, seen under AddressSanitizer) when
+  a program with threads got two code allocations more than 2 GiB apart.
 - `watch --backend jit` on a DSP block prints what `check --dsp-block` would
   refuse as warnings; the version still runs.
 - Profile `rt` refuses recursion, types that hold themselves and calls it cannot

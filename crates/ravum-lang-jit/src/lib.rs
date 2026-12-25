@@ -2275,6 +2275,8 @@ pub(crate) mod exec {
     }
 
     pub fn call<R>(code: *const u8, ctx: &mut Ctx) -> R {
+        // SAFETY: `code` is a finalized function of signature `(*mut Ctx) -> R`
+        // (module docs); the caller keeps its module alive across the call.
         let f: extern "C" fn(*mut Ctx) -> R = unsafe { std::mem::transmute(code) };
         arm(ctx);
         f(ctx as *mut Ctx)
@@ -2283,6 +2285,8 @@ pub(crate) mod exec {
     /// Same argument, for a one-parameter entry `(A, *mut Ctx) -> R` (the
     /// hot-swap entry kinds check the IR signature before calling).
     pub fn call1<A, R>(code: *const u8, a: A, ctx: &mut Ctx) -> R {
+        // SAFETY: as in `call`, with the signature `(A, *mut Ctx) -> R` checked by
+        // the caller.
         let f: extern "C" fn(A, *mut Ctx) -> R = unsafe { std::mem::transmute(code) };
         arm(ctx);
         f(a, ctx as *mut Ctx)
@@ -2294,6 +2298,8 @@ pub(crate) mod exec {
     /// only accesses it at offsets inside that layout (bounds-checked
     /// indexing, fixed field offsets).
     pub fn call2<A, B, R>(code: *const u8, a: A, b: B, ctx: &mut Ctx) -> R {
+        // SAFETY: as in `call`, with the signature `(A, B, *mut Ctx) -> R` checked
+        // by the caller.
         let f: extern "C" fn(A, B, *mut Ctx) -> R = unsafe { std::mem::transmute(code) };
         arm(ctx);
         f(a, b, ctx as *mut Ctx)
@@ -2307,6 +2313,8 @@ pub(crate) mod exec {
     /// arguments and `R` match the exact IR signature checked by
     /// [`super::hot::EntryKind`] (private to the hot-swap engine).
     pub fn call4<A, B, C, D, R>(code: *const u8, a: A, b: B, c: C, d: D, ctx: &mut Ctx) -> R {
+        // SAFETY: as in `call`, with the signature `(A, B, C, D, *mut Ctx) -> R`
+        // checked by the caller.
         let f: extern "C" fn(A, B, C, D, *mut Ctx) -> R = unsafe { std::mem::transmute(code) };
         arm(ctx);
         f(a, b, c, d, ctx as *mut Ctx)
@@ -2565,6 +2573,9 @@ pub(crate) mod exec {
             if i as usize >= self.n {
                 return None;
             }
+            // SAFETY: `i < n`, and `texts`/`n` come from the message slice given to
+            // `OutputSink::new`, which the caller keeps borrowed and unmodified while
+            // the sink is used.
             Some(unsafe { (*self.texts.add(i as usize)).clone() })
         }
     }
@@ -2623,10 +2634,14 @@ pub(crate) mod exec {
     /// printing is an I/O effect and is refused in real-time entries. The ABI
     /// carries two words rather than an I128 parameter (portable on Windows).
     pub extern "C" fn rv_print128(ctx: *mut Ctx, kind: u32, stream: u32, lo: u64, hi: u64) {
+        // SAFETY: compiled code passes the `Ctx` of the running call, which only
+        // this thread touches until the host function returns.
         let ctx = unsafe { &mut *ctx };
         if ctx.out == 0 {
             return;
         }
+        // SAFETY: a non-zero `ctx.out` is the live `OutputSink` of the run; this
+        // fiber holds the turn and no other reference to the sink is live.
         let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
         let bits = wide_from_words(lo, hi);
         let text = match kind {
@@ -2663,6 +2678,7 @@ pub(crate) mod exec {
             _ => unreachable!("invalid wide division operation"),
         };
         let (lo, hi) = wide_words(r);
+        // SAFETY: the running call's own `Ctx`, as in `rv_print128`.
         let ctx = unsafe { &mut *ctx };
         ctx.scratch = hi;
         lo
@@ -2688,6 +2704,7 @@ pub(crate) mod exec {
             (a.wrapping_mul(b), a.checked_mul(b).is_none())
         };
         let (lo, hi) = wide_words(r);
+        // SAFETY: the running call's own `Ctx`, as in `rv_print128`.
         let ctx = unsafe { &mut *ctx };
         ctx.scratch = hi;
         ctx.scratch2 = u64::from(overflow);
@@ -2701,6 +2718,7 @@ pub(crate) mod exec {
             x as u128 as i128
         };
         let (lo, hi) = wide_words(bits);
+        // SAFETY: the running call's own `Ctx`, as in `rv_print128`.
         let ctx = unsafe { &mut *ctx };
         ctx.scratch = hi;
         lo
@@ -2735,6 +2753,8 @@ pub(crate) mod exec {
     /// borrowed (the sink does not outlive that call).
     pub(crate) fn erase_host(host: &mut (dyn Host + Send)) -> *mut (dyn Host + Send + 'static) {
         let raw: *mut (dyn Host + Send + '_) = host;
+        // SAFETY: only the trait object's lifetime changes, the fat pointer does
+        // not; it is dereferenced only while the run borrows `host` (see above).
         unsafe { std::mem::transmute(raw) }
     }
 
@@ -2742,6 +2762,8 @@ pub(crate) mod exec {
     /// `rv_heap`; `args` points at `n` initialized argument words in a
     /// writable caller stack slot with capacity `max(n, 1)`.
     pub extern "C" fn rv_host_call(ctx: *mut Ctx, op: u32, args: *mut u64, n: u32) -> u64 {
+        // SAFETY: compiled code passes the `Ctx` of the running call (or fiber),
+        // which only this thread touches.
         let ctx = unsafe { &mut *ctx };
         let holds_thread = op & HOLDS_THREAD != 0;
         let op = op & !HOLDS_THREAD;
@@ -2751,6 +2773,8 @@ pub(crate) mod exec {
         }
         // IRS-2: the switches of `sync` in the publication, in its order.
         let (relay, name) = {
+            // SAFETY: `ctx.out` was checked non-zero above; it is the run's live sink
+            // and this fiber holds the turn (see `switch`).
             let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
             sink.publish_roots(ctx);
             // SAFETY: the live caller slot contains these argument words.
@@ -2769,6 +2793,8 @@ pub(crate) mod exec {
         let mut saved = None;
         let answer = loop {
             let (answer, fault) = {
+                // SAFETY: as above; the previous borrow of the sink ended before any
+                // switch.
                 let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
                 // SAFETY: the live caller slot contains these argument words.
                 let words = unsafe { std::slice::from_raw_parts(args, n as usize) };
@@ -2834,6 +2860,7 @@ pub(crate) mod exec {
                 Ok(()) => {}
                 // No fiber can go on: the entry reports it (IRS-4).
                 Err(Refusal::Deadlock { .. }) if ctx.fiber == 0 => {
+                    // SAFETY: as above; no other borrow of the sink is live here.
                     let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
                     sink.host_fault = fault;
                     break answer;
@@ -2884,6 +2911,8 @@ pub(crate) mod exec {
         wait: fn(&Relay, u64) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
         let out = ctx.out as *mut OutputSink;
+        // SAFETY: see the function docs; `switch` is only reached with a relay,
+        // which comes from a non-null sink.
         if let Some(f) = unsafe { &mut (*out).fibers } {
             f.fuel = ctx.fuel;
         }
@@ -2891,6 +2920,7 @@ pub(crate) mod exec {
             ctx.code = super::CODE_RELAY;
             return Err(reason);
         }
+        // SAFETY: as above; this fiber got its turn back.
         if let Some(f) = unsafe { &(*out).fibers } {
             ctx.fuel = f.fuel;
         }
@@ -2972,6 +3002,7 @@ pub(crate) mod exec {
     /// IR v1.25: start `entry` (a fiber adapter of this module) on the `n`
     /// argument words at `args`, a live slot of the caller.
     pub extern "C" fn rv_spawn(ctx: *mut Ctx, entry: usize, args: *const u64, n: u32) -> u64 {
+        // SAFETY: compiled code passes the `Ctx` of the running fiber.
         let ctx = unsafe { &mut *ctx };
         publish_roots(ctx);
         let Some(relay) = relay_of(ctx) else {
@@ -2992,6 +3023,7 @@ pub(crate) mod exec {
     /// IR v1.25: wait for a fiber, consume its handle, and return its result
     /// (the high word at `high`, a live slot of the caller).
     pub extern "C" fn rv_join(ctx: *mut Ctx, handle: u64, high: *mut u64) -> u64 {
+        // SAFETY: compiled code passes the `Ctx` of the running fiber.
         let ctx = unsafe { &mut *ctx };
         publish_roots(ctx);
         let Some(relay) = relay_of(ctx) else {
@@ -3045,6 +3077,8 @@ pub(crate) mod exec {
     ///
     /// SAFETY: see `switch`.
     fn fibers(ctx: &mut Ctx) -> Option<&mut Fibers> {
+        // SAFETY: see `switch`. Every caller holds a relay obtained through
+        // `relay_of`, so `ctx.out` is not null, and holds the turn.
         unsafe { (*(ctx.out as *mut OutputSink)).fibers.as_mut() }
     }
 
@@ -3121,6 +3155,7 @@ pub(crate) mod exec {
 
     /// IR v1.26: `block_on` begins or ends, or the running task yields.
     pub extern "C" fn rv_task(ctx: *mut Ctx, op: u32) {
+        // SAFETY: compiled code passes the `Ctx` of the running fiber.
         let ctx = unsafe { &mut *ctx };
         publish_roots(ctx);
         let Some(relay) = relay_of(ctx) else {
@@ -3220,6 +3255,7 @@ pub(crate) mod exec {
 
     /// IR v1.27: `TimeoutEnter`, `TimeoutLeave` and `Cancelled`.
     pub extern "C" fn rv_timeout(ctx: *mut Ctx, op: u32, arg: u64) -> u64 {
+        // SAFETY: compiled code passes the `Ctx` of the running fiber.
         let ctx = unsafe { &mut *ctx };
         let Some((d, now)) = deadlines(ctx) else {
             ctx.code = super::CODE_HOST_FAULT;
@@ -3235,6 +3271,7 @@ pub(crate) mod exec {
 
     /// IR v1.26: queue a task; same arguments as `rv_spawn`.
     pub extern "C" fn rv_task_spawn(ctx: *mut Ctx, entry: usize, args: *const u64, n: u32) {
+        // SAFETY: compiled code passes the `Ctx` of the running fiber.
         let ctx = unsafe { &mut *ctx };
         let Some(relay) = relay_of(ctx) else {
             ctx.code = super::CODE_HOST_FAULT;
@@ -3314,11 +3351,15 @@ pub(crate) mod exec {
 
     pub extern "C" fn rv_heap(ctx: *mut Ctx, op: u32, a: u64, b: u64, c: u64, trap: u32) -> u64 {
         use ravum_lang_ir::heap::HeapStop;
+        // SAFETY: compiled code passes the `Ctx` of the running call or fiber,
+        // which only this thread touches.
         let ctx = unsafe { &mut *ctx };
         if ctx.out == 0 {
             ctx.code = super::CODE_NO_HEAP;
             return 0;
         }
+        // SAFETY: `ctx.out` was checked non-zero; it is the run's live sink, this
+        // fiber holds the turn and no other borrow of the sink is live.
         let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
         sink.collect_if_due(ctx, &[a, b, c]);
         let r = match op {
@@ -3481,10 +3522,12 @@ pub(crate) mod exec {
     /// message table borrowed for the same duration, and a text index is
     /// checked against its length (an out-of-range index prints nothing).
     pub extern "C" fn rv_print(ctx: *mut Ctx, kind: u32, stream: u32, bits: u64) {
+        // SAFETY: compiled code passes the `Ctx` of the running call or fiber.
         let ctx = unsafe { &mut *ctx };
         if ctx.out == 0 {
             return;
         }
+        // SAFETY: `ctx.out` was checked non-zero; see the function docs.
         let sink = unsafe { &mut *(ctx.out as *mut OutputSink) };
         let text = match kind {
             0 => match sink.text(bits) {
