@@ -99,11 +99,11 @@ fn compatible_replacement_keeps_initialized_state() {
 
 #[test]
 fn oversized_state_and_cross_abi_loads_are_refused() {
-    let opaque = fixture("too-large", 3, 65_540, 'a', 1);
+    let opaque = fixture("too-large", 3, 4_194_308, 'a', 1);
     assert!(matches!(
         load(&opaque),
         Err(RejectReason::StateLayout {
-            size: 65_540,
+            size: 4_194_308,
             align: 4
         })
     ));
