@@ -540,12 +540,43 @@ pub struct HostOpSig {
 }
 
 /// Version of [`std_host_table`].
-pub const STD_HOST_VERSION: &str = "ravum-std-host-6";
+pub const STD_HOST_VERSION: &str = "ravum-std-host-7";
 
-/// The current standard host table: v5 plus pollable TCP and HTTP operations.
+/// The current standard host table: v6 plus the network timeouts (STD-17.10).
 pub fn std_host_table() -> HostTable {
+    let mut table = std_host_table_v6();
+    table.version = "ravum-std-host-7".into();
+    use HostTy::{Handle, Str, Unit, U64};
+    for (name, params, ret) in [
+        (
+            "std::net::connect_timeout",
+            vec![Str, U64],
+            Handle(Opaque::TcpStream),
+        ),
+        (
+            "std::net::set_timeout",
+            vec![Handle(Opaque::TcpStream), U64],
+            Unit,
+        ),
+        (
+            "std::net::connect_timeout_async",
+            vec![Str, U64],
+            Handle(Opaque::TcpStream),
+        ),
+    ] {
+        table.ops.push(HostOpSig {
+            name: name.into(),
+            params,
+            ret,
+        });
+    }
+    table
+}
+
+/// Pollable TCP and HTTP, before the network timeouts.
+pub fn std_host_table_v6() -> HostTable {
     let mut table = std_host_table_v5();
-    table.version = STD_HOST_VERSION.into();
+    table.version = "ravum-std-host-6".into();
     for name in [
         "std::net::accept",
         "std::net::connect",

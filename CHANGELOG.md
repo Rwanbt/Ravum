@@ -7,7 +7,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Added
+- `net::connect_timeout`, `net::connect_timeout_async` and `net::set_timeout`;
+  an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
+
 ### Changed
+- `http::get` / `post` (and async forms) give up after a fixed 30 s (STD-19.9).
 - Profile `rt` refuses recursion, types that hold themselves and calls it cannot
   resolve (`E-RT-RECURSION`), and a call chain whose estimated stack passes
   256 KiB (`E-RT-STACK`). Loop termination stays the host's responsibility.
