@@ -138,12 +138,13 @@ commande `--verify-build`, son périmètre et ses limites sont documentés dans
 - **Vérification bornée.** Contrats et invariants sont vérifiés à l'exécution ;
   le ledger de preuves couvre des domaines finis explicitement énumérés. Il
   n'existe ni moteur de preuve Ravum général ni `PROVED` général.
-- **Le profil `rt` est expérimental.** Il ne certifie pas le temps réel, et la
-  récursion non bornée reste acceptée et peut planter (débordement de pile) :
-  l'ADR-003 accepté n'est donc pas entièrement tenu. Un bloc DSP natif peut aussi
-  faire planter son hôte. Les deux attendent une décision du responsable.
-- **Code réseau sommaire.** L'absence de délais et la longueur de ligne non
-  bornée sont des points ouverts en attente de décision ; pas de TLS.
+- **Le profil `rt` est expérimental.** Il ne certifie pas le temps réel. Il
+  refuse la récursion et borne la pile à 256 Kio par chaîne d'appels (une
+  estimation), mais ne garantit pas la terminaison : l'hôte doit borner le temps
+  de chaque appel. Les fonctions `init` et `migrate` d'un bloc DSP ne sont pas
+  vérifiées sous `rt`.
+- **Code réseau sommaire.** Les lignes et les lectures exactes sont limitées à
+  16 Mio ; les délais configurables sont reportés ; pas de TLS.
 - **Hot reload limité.** `watch --reload` et `watch --backend jit` préservent
   l'état pour un sous-ensemble documenté
   ([`reload.md`](spec/language/reload.md)) ; aucune ABI de patch stable.

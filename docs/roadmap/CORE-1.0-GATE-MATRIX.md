@@ -17,11 +17,11 @@ gate n'est changé par cette note.
 
 Encore ouvert :
 
-- récursion non bornée acceptée en profil `rt` (ADR-003 accepté non entièrement
-  tenu) et plantage possible d'un bloc DSP natif : décision du responsable
-  attendue ;
-- délais réseau et longueur de ligne non bornés : décision du responsable
-  attendue ;
+- profil `rt` : récursion refusée et pile bornée (DEC-1225-1) ; restent la
+  terminaison des boucles, à la charge de l'hôte, et `init`/`migrate` d'un bloc
+  DSP, non vérifiés sous `rt` ;
+- délais réseau configurables reportés à une version ultérieure ; taille de ligne
+  bornée (DEC-1225-2, STD-17.9) ;
 - `must_audit.py` à `c08800e` : 8 énoncés MUST testables sans FeatureId
   (STD-6.9, STD-22.1 à 22.7), ce qui ne correspond plus au texte de la ligne T2.
 

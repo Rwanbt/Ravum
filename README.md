@@ -133,12 +133,12 @@ not prove that no unknown form exists; it is not a formal proof. The
 - **Verification is bounded.** Contracts and invariants are checked at run time;
   the proof ledger covers explicitly enumerated finite domains. There is no
   general Ravum proof engine and no general `PROVED`.
-- **The `rt` profile is experimental.** It does not certify real time, and
-  unbounded recursion is still accepted and can crash (stack overflow), so the
-  accepted ADR-003 is not fully met. A native DSP block can also crash its host.
-  Both await a maintainer decision.
-- **Network code is basic.** Missing timeouts and an unbounded line length are
-  open points awaiting a maintainer decision; there is no TLS.
+- **The `rt` profile is experimental.** It does not certify real time. It refuses
+  recursion and bounds the stack to 256 KiB per call chain (an estimate), but
+  does not guarantee termination: the host must bound the time of each call. The
+  `init` and `migrate` functions of a DSP block are not checked under `rt`.
+- **Network code is basic.** Lines and exact reads are limited to 16 MiB;
+  configurable timeouts are deferred to a later version; there is no TLS.
 - **Hot reload is limited.** `watch --reload` and `watch --backend jit` preserve
   state for a documented subset ([`reload.md`](spec/language/reload.md)); there
   is no stable patch ABI.

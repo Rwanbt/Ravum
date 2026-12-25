@@ -7,6 +7,16 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Changed
+- Profile `rt` refuses recursion, types that hold themselves and calls it cannot
+  resolve (`E-RT-RECURSION`), and a call chain whose estimated stack passes
+  256 KiB (`E-RT-STACK`). Loop termination stays the host's responsibility.
+  **Breaking** for `rt` code that relied on either.
+- `net::read_line` / `read_exact` (and their async forms) return `Err` past
+  16 MiB, on all three engines (STD-17.9).
+- The state rewind of a hot swap with `migrate` is documented as accepted
+  behaviour (HR-1.9).
+
 ### Security
 - `ravum-daemon --listen` accepts loopback addresses only, and every connection
   starts with `{"cmd":"auth","token":…}`, using the token of the `listening`
@@ -32,6 +42,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- An incremental check could miss `E-TYP-RECURSIVE` (endless generic
+  instantiation) when an unchanged body took part in the cycle.
 - `ravum-daemon` starts `rustc` outside its current directory, so a project's
   `rust-toolchain(.toml)` no longer chooses the compiler.
 - LSP rename refuses a new name already used in an edited file (duplicate,
@@ -51,7 +63,6 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   The `somme` example of the types specification is corrected (TYP-13.4).
 - Profile `rt` accepted builtins that can panic or allocate: integer `abs`,
   `math::sum_i64` and `Arena::remove` are now `E-EFF-PROFILE` (EFF-4.12).
-  Unbounded recursion under `rt` is unchanged.
 - The checker no longer takes exponential time or memory on doubling tuple
   types, wide struct chains under `clone()`, or crafted `match` arms. Types of
   more than 1000 components are refused (`E-TYP-SIZE`, TYP-1.8); a `match`
