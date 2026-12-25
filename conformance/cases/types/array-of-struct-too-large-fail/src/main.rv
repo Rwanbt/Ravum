@@ -1,0 +1,9 @@
+struct Sample {
+    left: i64,
+    right: i64,
+}
+
+fn main() {
+    let samples = [Sample { left: 0, right: 0 }; 1000000000];
+    drop(samples);
+}

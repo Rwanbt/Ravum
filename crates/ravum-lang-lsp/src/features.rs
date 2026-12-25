@@ -15,8 +15,10 @@
 
 use ravum_lang_sema::builtins;
 use ravum_lang_sema::facts::{CheckedProgram, Resolution, VariantKind};
+use ravum_lang_syntax::lexer::lex;
 use ravum_lang_syntax::span::Span;
-use ravum_lang_syntax::NodeId;
+use ravum_lang_syntax::token::Punct;
+use ravum_lang_syntax::{NodeId, TokenKind};
 use serde_json::{json, Value};
 
 use crate::analysis::Analysis;
@@ -525,7 +527,50 @@ pub fn rename(
     if edits.is_empty() {
         return Ok(None);
     }
+    let current = symbol_span(analysis, file, offset)
+        .and_then(|span| analysis.sources().file(span.file).map(|s| (s, span)))
+        .map(|(source, span)| &source.text[span.start as usize..span.end as usize]);
+    if current != Some(new_name) && name_in_use(analysis, edits.keys(), new_name) {
+        return Err(format!(
+            "`{new_name}` is already used in a file this rename edits: the result would \
+             duplicate, shadow or capture a name"
+        ));
+    }
     Ok(Some(json!({ "changes": edits })))
+}
+
+/// Deliberately conservative: without a per-binding resolution map, any other
+/// use of the name in an edited file may change what a reference means. Member
+/// accesses (`x.name`) are a separate namespace.
+fn name_in_use<'a>(
+    analysis: &Analysis,
+    edited: impl Iterator<Item = &'a String>,
+    name: &str,
+) -> bool {
+    let prelude = [
+        builtins::PRELUDE_VALUES,
+        builtins::PRELUDE_TYPES,
+        builtins::PRELUDE_MODULES,
+    ];
+    if prelude.iter().any(|names| names.contains(&name)) {
+        return true;
+    }
+    let edited: std::collections::BTreeSet<&String> = edited.collect();
+    analysis.sources().files().iter().any(|source| {
+        let in_scope = document_path(analysis, &source.path)
+            .is_some_and(|path| edited.contains(&path_to_uri(&path)));
+        if !in_scope {
+            return false;
+        }
+        let (tokens, _) = lex(source.id, &source.text, false);
+        let mut after_dot = false;
+        tokens.iter().any(|token| {
+            let found =
+                !after_dot && matches!(&token.kind, TokenKind::Ident(ident) if ident == name);
+            after_dot = matches!(token.kind, TokenKind::Punct(Punct::Dot));
+            found
+        })
+    })
 }
 
 pub fn completion(analysis: &Analysis) -> Value {

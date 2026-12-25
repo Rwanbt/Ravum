@@ -59,6 +59,7 @@ pub mod revision;
 pub mod rustc_driver;
 pub mod snapshot;
 pub mod sysinfo;
+mod toolchain;
 pub mod transport_auth;
 
 pub use auto_gc::{AutoGcDecision, AutoGcJournalEntry, AutoGcPolicy, AutoGcStats};

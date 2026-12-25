@@ -8,6 +8,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ravum_lang_ir::interp::{run_with_host_seeded, Output, RunOutcome, StdHost, DEFAULT_STEPS};
@@ -54,7 +55,10 @@ pub struct Package(PathBuf);
 
 impl Package {
     pub fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("rv-{tag}-{}", std::process::id()));
+        // Two tests of one binary may use the same tag at the same time.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("rv-{tag}-{}-{unique}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(

@@ -573,6 +573,37 @@ fn rename_rewrites_declaration_and_uses() {
 }
 
 #[test]
+fn rename_to_a_name_already_in_use_is_refused() {
+    let package = TempPackage::new("rename-taken", SOURCE);
+    let mut client = LspClient::start();
+    client.initialize(package.dir());
+    client.open(&package.main_uri(), SOURCE);
+    let _ = client.wait_notification("textDocument/publishDiagnostics");
+
+    // Duplicate item, capture by a local, capture of a local, prelude name.
+    for (cursor, name) in [
+        ("add(1, 2)", "main"),
+        ("add(1, 2)", "total"),
+        ("total.to_string", "add"),
+        ("total.to_string", "Some"),
+    ] {
+        let response = client.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": package.main_uri() },
+                "position": position_of(SOURCE, cursor),
+                "newName": name,
+            }),
+        );
+        assert!(
+            response.get("error").is_some(),
+            "renaming `{cursor}` to `{name}` must be refused: {response}"
+        );
+    }
+    client.shutdown_and_exit();
+}
+
+#[test]
 fn navigation_from_the_declaration_name_works() {
     let package = TempPackage::new("decl", SOURCE);
     let mut client = LspClient::start();

@@ -2776,7 +2776,8 @@ pub(crate) mod exec {
                         return 0;
                     }
                     ctx.fuel -= 1;
-                    let Some(r) = relay_of(ctx) else {
+                    // Not `relay_of`: it would read the sink borrowed above.
+                    let Some(r) = relay.clone() else {
                         ctx.code = super::CODE_HOST_FAULT;
                         return 0;
                     };
@@ -3026,21 +3027,21 @@ pub(crate) mod exec {
     pub const TASK_YIELD: u32 = 1;
     pub const TASK_LEAVE: u32 = 2;
 
-    /// The scheduler state, for the fiber holding the turn. Never kept across
-    /// a switch.
+    /// The scheduler state, for the fiber holding the turn. The result borrows
+    /// `ctx`, so it cannot be kept across a switch.
     ///
     /// SAFETY: see `switch`.
-    fn fibers<'a>(ctx: &Ctx) -> Option<&'a mut Fibers> {
+    fn fibers(ctx: &mut Ctx) -> Option<&mut Fibers> {
         unsafe { (*(ctx.out as *mut OutputSink)).fibers.as_mut() }
     }
 
     /// The queues of the thread this fiber is, or runs on.
-    fn queues<'a>(ctx: &Ctx, relay: &Relay) -> Option<&'a mut Vec<VecDeque<Task>>> {
+    fn queues<'a>(ctx: &'a mut Ctx, relay: &Relay) -> Option<&'a mut Vec<VecDeque<Task>>> {
         let thread = relay.thread_of(ctx.fiber);
         fibers(ctx).map(|f| f.tasks.entry(thread).or_default())
     }
 
-    fn queued(ctx: &Ctx, relay: &Relay) -> usize {
+    fn queued(ctx: &mut Ctx, relay: &Relay) -> usize {
         queues(ctx, relay)
             .and_then(|q| q.last())
             .map_or(0, |q| q.len())
@@ -3068,9 +3069,10 @@ pub(crate) mod exec {
                 }
             };
             task.fiber = Some(id);
+            let fuel = ctx.fuel;
             if let Some(f) = fibers(ctx) {
                 f.yielded = false;
-                f.fuel = ctx.fuel;
+                f.fuel = fuel;
             }
             match relay.hand(ctx.fiber, id) {
                 Ok(()) => {}
@@ -3085,9 +3087,10 @@ pub(crate) mod exec {
                     return false;
                 }
             }
-            if let Some(f) = fibers(ctx) {
-                ctx.fuel = f.fuel;
-                if std::mem::take(&mut f.yielded) {
+            let ended = fibers(ctx).map(|f| (f.fuel, std::mem::take(&mut f.yielded)));
+            if let Some((fuel, yielded)) = ended {
+                ctx.fuel = fuel;
+                if yielded {
                     if let Some(q) = queues(ctx, relay).and_then(|q| q.last_mut()) {
                         q.push_back(task);
                     }
@@ -3096,8 +3099,9 @@ pub(crate) mod exec {
                 }
             }
         }
+        let thread = relay.thread_of(ctx.fiber);
         if let Some(f) = fibers(ctx) {
-            f.clock.end_round(relay.thread_of(ctx.fiber), progressed);
+            f.clock.end_round(thread, progressed);
         }
         true
     }
@@ -3150,8 +3154,9 @@ pub(crate) mod exec {
     pub const TIMEOUT_LEAVE: u32 = 1;
     pub const TIMEOUT_CANCELLED: u32 = 2;
 
-    fn deadlines<'a>(ctx: &Ctx) -> Option<(&'a mut Deadlines, u64)> {
-        fibers(ctx).map(|f| (f.deadlines.entry(ctx.fiber).or_default(), f.clock.now))
+    fn deadlines(ctx: &mut Ctx) -> Option<(&mut Deadlines, u64)> {
+        let fiber = ctx.fiber;
+        fibers(ctx).map(|f| (f.deadlines.entry(fiber).or_default(), f.clock.now))
     }
 
     /// Give the turn to the next task, or run a round as the executor.
@@ -3160,14 +3165,15 @@ pub(crate) mod exec {
         let role = fibers(ctx).and_then(|f| f.roles.get(&me).copied());
         match role {
             Some((Some(executor), 0)) => {
+                let fuel = ctx.fuel;
                 if let Some(f) = fibers(ctx) {
                     f.yielded = true;
-                    f.fuel = ctx.fuel;
+                    f.fuel = fuel;
                 }
                 if relay.hand(me, executor).is_err() {
                     ctx.code = super::CODE_RELAY;
-                } else if let Some(f) = fibers(ctx) {
-                    ctx.fuel = f.fuel;
+                } else if let Some(fuel) = fibers(ctx).map(|f| f.fuel) {
+                    ctx.fuel = fuel;
                 }
             }
             _ => {
@@ -3185,9 +3191,10 @@ pub(crate) mod exec {
             return;
         }
         let waiting = on_io || d.any();
+        let thread = relay.thread_of(ctx.fiber);
         if let Some(f) = fibers(ctx) {
             if waiting {
-                f.clock.waiting.insert(relay.thread_of(ctx.fiber));
+                f.clock.waiting.insert(thread);
             }
         }
         task_yield(ctx, relay);

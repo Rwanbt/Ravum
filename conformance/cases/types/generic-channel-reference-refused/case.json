@@ -1,0 +1,8 @@
+{
+  "id": "types/generic-channel-reference-refused",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-CONC-NOT-TRANSFERABLE"
+  ],
+  "notes": "STD-18.1: a generic function cannot send a reference, including through a second generic."
+}

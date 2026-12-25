@@ -62,7 +62,7 @@ pub fn spawn_calibration(rustc: &Path, samples: usize) -> Vec<u64> {
     let mut out = Vec::with_capacity(samples);
     for _ in 0..samples {
         let started = Instant::now();
-        let _ = std::process::Command::new(rustc)
+        let _ = crate::toolchain::rustc_process(rustc)
             .arg("-vV")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

@@ -14,7 +14,7 @@ use crate::error::{DaemonError, Result};
 use crate::revision::CancelToken;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -188,7 +188,7 @@ impl RustcDriver {
         if let Some(parent) = options.incremental_dir.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut command = Command::new(&self.rustc);
+        let mut command = crate::toolchain::rustc_process(&self.rustc);
         command
             .args(args)
             .stdin(Stdio::null())
@@ -300,6 +300,7 @@ mod extern_tests {
     use super::*;
     use crate::revision::CancelToken;
     use std::path::PathBuf;
+    use std::process::Command;
 
     fn context(crate_name: &str) -> BuildContext {
         BuildContext {

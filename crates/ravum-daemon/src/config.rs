@@ -10,7 +10,6 @@ use crate::hash::push_field;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Version of the daemon's on-disk cache/snapshot formats. Changing any stored
 /// schema requires bumping this constant so old entries are misses, not
@@ -83,7 +82,7 @@ impl ToolchainInfo {
     /// removed so the identity cannot be silently distorted by the caller's
     /// shell (same INV-11 discipline as `ravum-rust-adapter`).
     pub fn query(rustc: &Path) -> Result<Self> {
-        let output = Command::new(rustc)
+        let output = crate::toolchain::rustc_process(rustc)
             .arg("-vV")
             .env_remove("RUSTFLAGS")
             .env_remove("RUSTC_WRAPPER")

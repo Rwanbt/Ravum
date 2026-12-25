@@ -106,7 +106,11 @@ fn rv_http_body_length(headers: &[(String, String)]) -> Result<Option<usize>, Er
     if rv_http_find(headers, "transfer-encoding").is_some() {
         return Err(Error::new("http: Transfer-Encoding is not supported"));
     }
-    let Some(text) = rv_http_find(headers, "content-length") else { return Ok(None); };
+    let mut lengths = headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case("content-length"));
+    let Some((_, text)) = lengths.next() else { return Ok(None); };
+    if lengths.next().is_some() {
+        return Err(Error::new("http: duplicate Content-Length"));
+    }
     let length = text.parse::<usize>().map_err(|_| Error::new("http: invalid Content-Length"))?;
     if length > RV_HTTP_MAX_BODY {
         return Err(Error::new("http: body too large"));

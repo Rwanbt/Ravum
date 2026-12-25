@@ -25,7 +25,8 @@ impl Relativizer {
                 .map(|dir| dir.join(base))
                 .unwrap_or_else(|_| base.to_path_buf())
         };
-        bases.push(absolute);
+        // `dir.join("")` ends with a separator: drop it.
+        bases.push(absolute.components().collect());
         if let Ok(canonical) = std::fs::canonicalize(base) {
             bases.push(canonical);
         }
@@ -127,6 +128,13 @@ mod tests {
     fn a_verbatim_windows_prefix_is_also_recognised() {
         let shown = spellings(Path::new(r"\\?\C:\work\app"));
         assert_eq!(shown, [r"\\?\C:\work\app", r"C:\work\app"]);
+    }
+
+    #[test]
+    fn a_file_in_the_current_directory_keeps_its_name() {
+        let r = Relativizer::new(Path::new(""));
+        let file = std::env::current_dir().unwrap().join("u.rv");
+        assert_eq!(r.apply(&file.display().to_string()), "u.rv");
     }
 
     #[test]

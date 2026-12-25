@@ -192,7 +192,7 @@ struct TypeChecker<'p, 'w, 'f> {
     /// A `break` targets the innermost loop being checked.
     broke: bool,
     /// Every `thread::channel()` call with its type, checked after inference.
-    channels: Vec<(Span, Type)>,
+    channels: Vec<(Span, Option<NodeId>, Type)>,
     /// Every call of a generic function or method, checked after inference.
     instances: Vec<instances::Instance>,
     /// > 0 while checking a nested value position (argument, field, assignment

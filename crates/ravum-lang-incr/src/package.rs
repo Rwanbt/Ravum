@@ -444,8 +444,9 @@ pub fn check_package_with_facts(
             })
         })
     };
-    if !reused.is_empty() && (outside(&result) || static_changed(&df)) {
-        full = Some("package-wide stop or changed `&'static str` status".into());
+    let generic_transfer = !df.generic_transfer_fns.is_empty();
+    if !reused.is_empty() && (outside(&result) || static_changed(&df) || generic_transfer) {
+        full = Some("package-wide stop, changed `&'static str` status or a generic channel".into());
         reused.clear();
         if let Some(program) = back
             .take()
@@ -512,6 +513,10 @@ pub fn check_package_with_facts(
                 .and_then(|id| prev_fns.and_then(|m| m.get(id)))
             {
                 state.fns.insert(*id, old.clone());
+                continue;
+            }
+            // Never reused: its requirement must be seen at every check.
+            if df.generic_transfer_fns.contains(id) {
                 continue;
             }
             let Some(direct) = df.direct_effects.get(id) else {

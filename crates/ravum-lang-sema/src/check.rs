@@ -142,6 +142,7 @@ fn later_phases_on_valid_functions(
             call_graph,
             fn_used_imports: checked.facts.fn_used_imports.clone(),
             static_str_fns: checked.facts.static_str_fns.clone(),
+            generic_transfer_fns: checked.facts.generic_transfer_fns.clone(),
         };
         (bag, df)
     }))
@@ -178,6 +179,7 @@ pub struct DriverFacts {
     >,
     pub fn_used_imports: std::collections::BTreeMap<ravum_lang_syntax::ast::NodeId, Vec<String>>,
     pub static_str_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
+    pub generic_transfer_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
 }
 
 /// T13 step 2: check `program` without re-checking the bodies in `reuse`
@@ -372,6 +374,7 @@ fn check_core_raw(
     driver.call_graph = call_graph.clone();
     driver.fn_used_imports = checked.facts.fn_used_imports.clone();
     driver.static_str_fns = checked.facts.static_str_fns.clone();
+    driver.generic_transfer_fns = checked.facts.generic_transfer_fns.clone();
     driver.direct_effects = checked.facts.direct_effects.clone();
 
     let started = Instant::now();

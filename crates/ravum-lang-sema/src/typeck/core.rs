@@ -1143,7 +1143,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             self.report_type_size(expr.span);
             ty = Type::Error;
         }
-        if matches!(ty, Type::Array { .. }) && ty.min_bytes() > MAX_ARRAY_BYTES {
+        if matches!(ty, Type::Array { .. }) && self.min_bytes_of(&ty) > MAX_ARRAY_BYTES {
             self.error("E-TYP-ARRAY-REPEAT", expr.span, resolve::array_too_large());
             ty = Type::Error;
         }

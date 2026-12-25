@@ -1,0 +1,26 @@
+use std::sync;
+
+struct Outbox<T> {
+    sender: Sender<T>,
+}
+
+impl<T> Outbox<T> {
+    fn publish(&self, value: T) {
+        let sent = sync::send(&self.sender, value);
+        drop(sent);
+    }
+}
+
+async fn one() -> i64 {
+    1
+}
+
+fn wrap<T>(value: T) {
+    let channel: Channel<T> = sync::channel();
+    let outbox = Outbox { sender: sync::sender(&channel) };
+    outbox.publish(value);
+}
+
+fn main() {
+    wrap(one());
+}

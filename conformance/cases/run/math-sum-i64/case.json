@@ -1,0 +1,6 @@
+{
+  "id": "run/math-sum-i64",
+  "mode": "run-pass",
+  "stdout_contains": "18446744073709551614\n0\n",
+  "notes": "STD-6.9: the sum is exact beyond the i64 range and an empty vector gives 0."
+}

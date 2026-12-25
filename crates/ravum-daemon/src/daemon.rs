@@ -99,7 +99,9 @@ struct Inner {
 impl Daemon {
     /// Opens a daemon over `config.work_dir`, creating its private layout and
     /// querying the toolchain identity once.
-    pub fn open(config: DaemonConfig) -> Result<Self> {
+    pub fn open(mut config: DaemonConfig) -> Result<Self> {
+        // `rustc` does not start in the current directory.
+        config.work_dir = std::path::absolute(&config.work_dir)?;
         let work_dir = config.work_dir.clone();
         for sub in [
             "snapshots",
