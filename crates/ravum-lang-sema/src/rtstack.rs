@@ -42,11 +42,21 @@ struct Body {
 
 /// Check the functions reachable from `entry`, or every function without one.
 pub fn check_rt_stack(checked: &CheckedProgram, diags: &mut DiagnosticBag, entry: Option<NodeId>) {
+    match entry {
+        Some(entry) => check_from(checked, diags, &[entry]),
+        None => check_from(checked, diags, &[]),
+    }
+}
+
+/// The same checks from several roots at once, each cycle reported once; no
+/// root means every function.
+pub(crate) fn check_from(checked: &CheckedProgram, diags: &mut DiagnosticBag, roots: &[NodeId]) {
     let mut fns = BTreeMap::new();
     collect(&checked.program.root, &mut fns);
-    let roots: Vec<NodeId> = match entry {
-        Some(entry) => vec![entry],
-        None => fns.keys().copied().collect(),
+    let roots: Vec<NodeId> = if roots.is_empty() {
+        fns.keys().copied().collect()
+    } else {
+        roots.to_vec()
     };
     let mut pass = Pass {
         checked,

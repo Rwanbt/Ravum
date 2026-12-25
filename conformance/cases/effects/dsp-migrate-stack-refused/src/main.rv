@@ -1,0 +1,18 @@
+struct State { gain: f32 }
+
+struct Old { gain: f32 }
+
+fn init() -> State effects() {
+    State { gain: 1.0 }
+}
+
+fn migrate(old: Old) -> State {
+    let history: [f32; 100000] = [old.gain; 100000];
+    State { gain: history[0] }
+}
+
+fn process_sample(state: &mut State, input: f32) -> f32 effects() {
+    input
+}
+
+fn main() -> () effects() {}
