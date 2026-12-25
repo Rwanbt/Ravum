@@ -23,7 +23,7 @@
 //! * **Migration (HR-1.7).** The new state is computed from the snapshot
 //!   taken at a safepoint. Samples processed between that snapshot and the
 //!   adoption update the old state only, so adopting the migrated state takes
-//!   it back to the snapshot.
+//!   it back to the snapshot (accepted, DEC-1225-3, HR-1.9).
 //! * **Host calls.** `HostCall` is an editor-side entry for hot-swappable UI
 //!   view/update functions. It may allocate, print and emit UI commands. Each
 //!   call gets a fresh `OutputSink`; a non-value outcome restores
