@@ -29,3 +29,17 @@ Le responsable a ensuite accepté le rapport et ajouté :
 La limite d'état de 64 Kio de l'ABI DSP 3 (RFC-DSP-ABI-2 DSP3-3, `ACCEPTED`)
 n'est pas modifiée : une ligne à retard de 3 s à 48 kHz passe la vérification,
 mais `ravum-patch-host` refuse de la charger.
+
+Le responsable a ensuite décidé :
+
+| ID | Décision | Suite |
+|---|---|---|
+| DEC-1225-14 | La limite d'état de `ravum-patch-host` (ABI DSP 3) passe de 64 Kio à 4 Mio, à condition que la copie, l'allocation, la migration et la destruction de l'état n'aient pas lieu dans le rappel audio | Code, amendement daté de RFC-DSP-ABI-2 DSP3-3, DSP-1.9 |
+
+La vérification a trouvé une copie proportionnelle à l'état dans le rappel
+audio : la prise d'instantané d'une migration à chaud (`OpaqueRunner::process`).
+Aucune correction sans copie ne conserve le comportement (l'ancienne version
+continue pendant la migration). Elle reste donc limitée à 64 Kio : au-delà, la
+migration à chaud est refusée (`StateTooLargeForLiveMigration`) ; le
+remplacement à schéma égal et la migration hors rappel (`Block3Host`,
+`OpaqueBlock`) acceptent 4 Mio.

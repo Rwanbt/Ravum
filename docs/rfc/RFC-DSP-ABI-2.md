@@ -65,6 +65,13 @@ et le schéma sont **déclarés par le module** et vérifiés avant tout appel.
 | DSP3-9 | Le code `unsafe` nouveau (lecture du layout, appel à travers `*mut u8`) est confiné dans `ravum-patch-host` et le wrapper généré (DSP-1.3), listé dans `docs/ffi/UNSAFE-INVENTORY.md` et ajouté au dossier `docs/audit/UNSAFE-AUDIT-DOSSIER.md`. | MUST |
 | DSP3-10 | `process_sample(&mut State, f32) -> f32` reste la forme source ; le wrapper généré boucle sur `frames` (pas de taille de bloc fixe). | MUST |
 
+> **Amendement du 2026-12-25 (DEC-1225-14, décision du responsable).** Dans
+> DSP3-3, la taille maximale est désormais de **4 Mio** (4 194 304 octets) ;
+> l'alignement reste 64. Le texte ci-dessus est conservé tel que ratifié.
+> Complément à DSP3-5 : la migration **à chaud** copie l'état courant dans le
+> rappel audio ; elle est refusée pour un état courant de plus de 64 Kio
+> (`RejectReason::StateTooLargeForLiveMigration`).
+
 ### 2.3 Exemple
 
 ```rv
