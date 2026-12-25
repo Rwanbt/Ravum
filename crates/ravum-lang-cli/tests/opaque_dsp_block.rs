@@ -292,42 +292,64 @@ fn migrate(old: OldState) -> State effects() {{
     });
 }
 
-/// DEC-1225-14: a state over 64 KiB swaps live when its schema is unchanged
-/// (nothing is copied), and is refused a live migration, which would copy it in
-/// the callback.
+/// A block holding `len` samples; with `migrate`, one that migrates from it.
+fn large(len: usize, gain: &str) -> String {
+    // `rt` wants a literal index, not `len - 1`.
+    format!(
+        "struct State {{ line: [f32; {len}] }}\n\
+         fn init() -> State effects() {{ return State {{ line: [0.5; {len}] }}; }}\n\
+         fn process_sample(state: &mut State, input: f32) -> f32 effects() {{\n    \
+         return state.line[{}] * {gain};\n}}\nfn main() -> () effects() {{}}\n",
+        len - 1
+    )
+}
+
+fn grown(len: usize, migrate: bool) -> String {
+    let from = format!(
+        "struct Old {{ line: [f32; {len}] }}\n\
+         fn migrate(old: Old) -> State {{ return State {{ line: old.line, n: 1u32 }}; }}\n"
+    );
+    format!(
+        "{}struct State {{ line: [f32; {len}], n: u32 }}\n\
+         fn init() -> State effects() {{ return State {{ line: [0.5; {len}], n: 0u32 }}; }}\n\
+         fn process_sample(state: &mut State, input: f32) -> f32 effects() {{ return input; }}\n\
+         fn main() -> () effects() {{}}\n",
+        if migrate { from } else { String::new() }
+    )
+}
+
+/// DEC-1225-14: up to 64 KiB (16 384 samples) a live migration copies the state
+/// in the callback; one sample more and it is refused.
 #[test]
-fn a_large_state_swaps_live_but_is_not_snapshotted_on_the_audio_thread() {
-    let large = |gain: &str, extra: &str| {
-        format!(
-            "struct State {{ line: [f32; 20000]{extra} }}\n\
-             fn init() -> State effects() {{ return State {{ line: [0.5; 20000]{} }}; }}\n\
-             fn process_sample(state: &mut State, input: f32) -> f32 effects() {{\n    \
-             return state.line[19999] * {gain};\n}}\nfn main() -> () effects() {{}}\n",
-            if extra.is_empty() { "" } else { ", n: 0u32" }
-        )
-    };
-    let first = build("opaque-large-first", &large("1.0", ""));
-    let second = build("opaque-large-second", &large("2.0", ""));
-    let wider = build(
-        "opaque-large-wider",
-        &format!(
-            "struct Old {{ line: [f32; 20000] }}\n\
-             fn migrate(old: Old) -> State {{ return State {{ line: old.line, n: 1u32 }}; }}\n{}",
-            large("1.0", ", n: u32")
-        ),
+fn a_live_migration_is_accepted_at_64_kib_and_refused_one_sample_past_it() {
+    let first = build("opaque-bound-at", &large(16_384, "1.0"));
+    let next = build("opaque-bound-at-next", &grown(16_384, true));
+    let (mut editor, _runner) = OpaqueBlock::start(load(&first)).unwrap().split();
+    assert_eq!(
+        update(&mut editor, &next),
+        Ok(OpaqueUpdate::WaitingForBlock)
     );
+
+    // A state over 64 KiB swaps live when its schema is unchanged: nothing is
+    // copied.
+    let first = build("opaque-bound-past", &large(16_385, "1.0"));
+    let same = build("opaque-bound-past-same", &large(16_385, "2.0"));
+    let next = build("opaque-bound-past-next", &grown(16_385, true));
+    let unmigrated = build("opaque-bound-past-none", &grown(16_385, false));
     let (mut editor, mut runner) = OpaqueBlock::start(load(&first)).unwrap().split();
+    assert_eq!(update(&mut editor, &same), Ok(OpaqueUpdate::Published));
     assert_eq!(
-        update(&mut editor, &second).unwrap(),
-        OpaqueUpdate::Published
-    );
-    assert_eq!(
-        update(&mut editor, &wider),
+        update(&mut editor, &next),
         Err(RejectReason::StateTooLargeForLiveMigration {
-            size: 80_000,
+            size: 65_540,
             max: 65_536
         })
     );
+    // Without a matching `migrate`, the schema is the reason, whatever the size.
+    assert!(matches!(
+        update(&mut editor, &unmigrated),
+        Err(RejectReason::StateSchemaChanged { .. })
+    ));
     let mut output = [0.0; FRAMES];
     reset_thread_counter();
     runner.process(&[0.0; FRAMES], &mut output);

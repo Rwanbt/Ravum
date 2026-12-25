@@ -98,6 +98,15 @@ fn compatible_replacement_keeps_initialized_state() {
 }
 
 #[test]
+fn a_state_of_exactly_four_mib_loads_and_runs() {
+    let largest = load(&fixture("largest", 3, 4_194_304, 'a', 1)).unwrap();
+    let mut block = OpaqueBlock::start(largest).unwrap();
+    let mut output = [0.0; 2];
+    assert_eq!(block.process(&[1.0, 1.0], &mut output), 2);
+    assert_eq!(output, [3.0, 4.0]);
+}
+
+#[test]
 fn oversized_state_and_cross_abi_loads_are_refused() {
     let opaque = fixture("too-large", 3, 4_194_308, 'a', 1);
     assert!(matches!(

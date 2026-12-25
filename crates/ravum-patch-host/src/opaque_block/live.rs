@@ -113,6 +113,13 @@ impl OpaqueEditor {
         // The runner copies the state into the snapshot: bounded, or refused.
         let size = active.module.layout.size;
         if size > DSP3_MAX_LIVE_SNAPSHOT_BYTES {
+            // A candidate that could not migrate anyway says so instead.
+            if candidate.migrate_from.as_deref() != Some(active.module.schema()) {
+                return Err(RejectReason::StateSchemaChanged {
+                    expected: active.module.schema.clone(),
+                    found: candidate.schema.clone(),
+                });
+            }
             return Err(RejectReason::StateTooLargeForLiveMigration {
                 size,
                 max: DSP3_MAX_LIVE_SNAPSHOT_BYTES,

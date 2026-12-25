@@ -104,6 +104,10 @@ fn process_sample(state: &mut State, input: f32) -> f32 effects() {
 - **DSP3-T6** non-régression : tous les modules ABI 2 existants (fixtures,
   `tests/dsp_block.rs`) passent inchangés.
 
+> Depuis le 2026-12-25 (DEC-1225-14), la borne de DSP3-T5 n'est plus 64 KiB :
+> voir l'amendement après la table de DSP3-3 (4 Mio, migration à chaud jusqu'à
+> 64 Kio).
+
 ## 4. Alternatives écartées
 
 - **Garder `{ z1, z2 }` et ajouter des variantes fixes** (`DspState4`, …) :
