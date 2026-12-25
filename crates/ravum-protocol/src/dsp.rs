@@ -60,6 +60,9 @@ pub const DSP3_SIGNATURE: &str = "block:f32->f32+state:opaque:v3";
 /// DSP3-3: largest state an ABI 3 host accepts, and largest alignment.
 pub const DSP3_MAX_STATE_BYTES: u32 = 64 * 1024;
 pub const DSP3_MAX_STATE_ALIGN: u32 = 64;
+/// Stack `ravum_state_init` and `ravum_state_migrate` may use (DSP-1.8,
+/// EFF-4.15): the host calls them on a thread with at least this much free.
+pub const DSP_SETUP_STACK_BYTES: usize = 4 * 1024 * 1024;
 
 /// Exported symbol giving the module's state schema digest (RFC-E11-DSP-BLOCK
 /// DSP-1.4): a NUL-terminated lowercase hexadecimal SHA-256.

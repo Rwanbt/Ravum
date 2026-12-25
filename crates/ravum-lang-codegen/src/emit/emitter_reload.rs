@@ -368,11 +368,12 @@ pub mod rv_dsp_abi {{
     #[no_mangle]
     pub unsafe extern "C" fn ravum_state_migrate(old: *const u8, new: *mut u8) {{
         MIGRATED.with(|status| status.set(false));
-        // SAFETY: the host checked the origin digest and supplies two separate aligned allocations.
-        let old = unsafe {{ old.cast::<{old_type}>().read() }};
-        if let Ok(state) = std::panic::catch_unwind(|| {migrate}(old)) {{
-            // SAFETY: the new allocation has the validated layout for State.
-            unsafe {{ new.cast::<{state}>().write(state); }}
+        // Written in place: a `State` passed through `catch_unwind` would need
+        // further copies of it on the stack (EFF-4.15).
+        // SAFETY: the host checked the origin digest and supplies two separate aligned
+        // allocations, the new one with the validated layout for State.
+        let in_place = || unsafe {{ new.cast::<{state}>().write({migrate}(old.cast::<{old_type}>().read())) }};
+        if std::panic::catch_unwind(in_place).is_ok() {{
             MIGRATED.with(|status| status.set(true));
         }}
     }}

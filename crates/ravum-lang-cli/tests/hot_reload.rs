@@ -145,6 +145,18 @@ fn twenty_compatible_edits_lose_no_event() {
     assert_eq!(session.finish(), "{10000;}");
 }
 
+/// HR-2.4: a line at the limit is an event; one byte more ends the stream.
+#[test]
+fn an_event_line_past_the_limit_closes_the_input() {
+    let mut session = Session::start("long-line", COUNTER);
+    let line = "a".repeat(16 * 1024 * 1024);
+    session.events(1, &line);
+    // The host may stop reading before the newline.
+    let _ = writeln!(session.input.as_mut().unwrap(), "{line}a");
+    session.wait_for("line longer than 16777216 bytes");
+    assert_eq!(session.finish(), "{1;}");
+}
+
 /// A changed `State` without `migrate` is refused; the old module keeps counting.
 #[test]
 fn a_state_schema_change_is_refused() {

@@ -17,9 +17,13 @@ gate n'est changé par cette note.
 
 Encore ouvert :
 
-- profil `rt` : récursion refusée et pile bornée (DEC-1225-1) ; restent la
-  terminaison des boucles, à la charge de l'hôte, et `init`/`migrate` d'un bloc
-  DSP, non vérifiés sous `rt` ;
+- profil `rt` : récursion refusée et pile bornée (DEC-1225-1), y compris
+  `init`/`migrate` d'un bloc DSP, bornés à 4 Mio (DEC-1225-7) ; restent la
+  terminaison des boucles, à la charge de l'hôte, et la limite d'état de 64 Kio
+  de l'ABI DSP 3, inférieure à une ligne à retard de 3 s ;
+- lectures d'entrée standard et de fichier bornées (DEC-1225-6, STD-2.10,
+  STD-3.7) ; `watch --backend jit` ne vérifie pas `rt` et s'en remet à ses
+  gardes d'exécution ;
 - délais réseau configurables reportés à une version ultérieure ; taille de ligne
   bornée (DEC-1225-2, STD-17.9) ;
 - `must_audit.py` à `c08800e` : 8 énoncés MUST testables sans FeatureId

@@ -224,5 +224,5 @@ processus s'arrête (comportement de Rust), elle n'est pas rattrapée. Le profil
 | appel de l'ancien module sur la copie pendant le fondu | ancien module gardé par `Arc` dans le fondu ; tampon de sortie intermédiaire sur la pile, borné par `MAX_FADE_FRAMES` |
 
 Limites : `Block3Host` est possédé par un seul thread (`&mut self`), sans
-publication sans verrou (le fondu existe : `replace_with_fade`) ; un autre digest n'est accepté que par migration (DSP3-5), faite sur le thread appelant ; une panique dans `migrate` traverse `extern "C"` et arrête le processus. Tests : `crates/ravum-lang-cli/tests/dsp3_block.rs`.
+publication sans verrou (le fondu existe : `replace_with_fade`) ; un autre digest n'est accepté que par migration (DSP3-5), demandée par le thread appelant. `ravum_state_init` et `ravum_state_migrate` s'exécutent sur un fil créé et joint par l'hôte, avec la pile que DSP-1.8 leur promet (les tampons vivent au-delà de ce fil) ; une panique dans `migrate` traverse `extern "C"` et arrête le processus. Tests : `crates/ravum-lang-cli/tests/dsp3_block.rs`.
 Non audité par un tiers (D4/R13).

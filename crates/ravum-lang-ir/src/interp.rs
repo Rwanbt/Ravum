@@ -9,6 +9,14 @@ use crate::ir::*;
 use crate::scheduler::{CancelOnDrop, Refusal, Relay};
 use std::sync::Mutex;
 
+/// The publication runtime's bounded reads, word for word (STD-2.10, STD-3.7).
+mod bounded_read {
+    include!("../../ravum-lang-codegen/src/bounded_read.rs");
+}
+use bounded_read::{
+    rv_bounded_file, rv_bounded_line, RV_FILE_MAX_READ, RV_STDIN_END, RV_STDIN_MAX_LINE,
+};
+
 /// A runtime value.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Val {
@@ -2122,7 +2130,7 @@ impl StdHost {
             ("std::env::var", [HostVal::Str(k)]) => std::env::var(k)
                 .map(HostVal::Str)
                 .map_err(|e| format!("cannot read environment variable `{k}`: {e}")),
-            ("std::fs::read_to_string", [HostVal::Str(p)]) => std::fs::read_to_string(p)
+            ("std::fs::read_to_string", [HostVal::Str(p)]) => rv_bounded_file(p, RV_FILE_MAX_READ)
                 .map(HostVal::Str)
                 .map_err(|e| format!("cannot read file `{p}`: {e}")),
             ("std::fs::write_string", [HostVal::Str(p), HostVal::Str(t)]) => std::fs::write(p, t)
@@ -2132,17 +2140,9 @@ impl StdHost {
                 Ok(HostVal::Bool(std::path::Path::new(p).exists()))
             }
             ("std::io::read_line", []) => {
-                let mut line = String::new();
-                match std::io::stdin().read_line(&mut line) {
-                    Ok(_) => {
-                        if line.ends_with('\n') {
-                            line.pop();
-                            if line.ends_with('\r') {
-                                line.pop();
-                            }
-                        }
-                        Ok(HostVal::Str(line))
-                    }
+                match rv_bounded_line(std::io::stdin().lock(), RV_STDIN_MAX_LINE) {
+                    Ok(Some(line)) => Ok(HostVal::Str(line)),
+                    Ok(None) => Err(RV_STDIN_END.to_string()),
                     Err(e) => Err(format!("cannot read standard input: {e}")),
                 }
             }

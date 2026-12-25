@@ -201,6 +201,48 @@ fn schema_changes_and_abi_mixes_are_refused() {
 /// built for the native host (ABI 3, `cdylib`), played bit for bit like the
 /// Rust reference, then edited (gain 2.0 -> 1.0) and swapped with a
 /// 256-frame crossfade, still bit for bit and without allocation.
+/// A block whose `init` and `migrate` each hold 1 MB of temporaries, near their
+/// 4 MiB stack estimate (EFF-4.15).
+fn deep_setup(state: &str, items: &str) -> String {
+    format!(
+        "struct State {{ {state} }}\n{items}\n\
+         fn process_sample(state: &mut State, input: f32) -> f32 effects() {{\n    \
+         return input * state.y;\n}}\nfn main() -> () effects() {{\n}}\n"
+    )
+}
+
+#[test]
+fn the_host_gives_init_and_migrate_their_stack_from_a_small_thread() {
+    let dir = scratch("stack");
+    let first = deep_setup(
+        "y: f32",
+        "fn init() -> State effects() {\n    let a: [f32; 250000] = [0.5; 250000];\n    \
+         return State { y: a[249999] };\n}",
+    );
+    let second = deep_setup(
+        "y: f32, n: u32",
+        "struct Old { y: f32 }\n\
+         fn init() -> State effects() {\n    return State { y: 1.0, n: 0 };\n}\n\
+         fn migrate(old: Old) -> State {\n    let a: [f32; 250000] = [old.y; 250000];\n    \
+         return State { y: a[249999], n: 1 };\n}",
+    );
+    let first = prepare_block3(&build(&dir, "deep1", &first)).unwrap();
+    let second = prepare_block3(&build(&dir, "deep2", &second)).unwrap();
+    // A thread far too small for either entry: the host brings its own.
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let mut host = Block3Host::new(first).unwrap();
+            drop(host.replace(second).expect("migrated"));
+            let mut out = [0.0f32; 2];
+            host.process(&[1.0, 2.0], &mut out);
+            assert_eq!(out, [0.5, 1.0]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn the_dsp_gain_iir_example_block_plays_and_crossfades_on_the_native_host() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
