@@ -607,7 +607,12 @@ pub(crate) fn compile_funcs(
             for inst in f.blocks.iter().flat_map(|b| &b.insts) {
                 if let Inst::Spawn { func, .. } | Inst::TaskSpawn { func, .. } = inst {
                     fiber_refs.entry(*func).or_insert_with(|| {
-                        module.declare_func_in_func(fiber_entries[func], b.func)
+                        let r = module.declare_func_in_func(fiber_entries[func], b.func);
+                        // Its address is taken as 64 bits: two JIT allocations
+                        // may lie more than 2 GiB apart, which a colocated
+                        // (32-bit relative) reference cannot express (panic).
+                        b.func.dfg.ext_funcs[r].colocated = false;
+                        r
                     });
                 }
             }

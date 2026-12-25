@@ -1,0 +1,47 @@
+name: asan
+
+# AddressSanitizer on the IR and JIT tests (DEC-1225-10).
+#
+# Not a per-PR gate: nightly schedule, on demand, and on pull requests that
+# touch the JIT, the IR or this file. Cranelift's output is not instrumented:
+# this observes the host side (runtime functions, hot swap, fibers) on this
+# corpus and commit, never a proof of memory safety.
+#
+# `detect_stack_use_after_return=0`: fake frames live on the heap, while the
+# JIT's stack guard is the address of a local of the calling thread.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+  pull_request:
+    paths:
+      - "crates/ravum-lang-jit/**"
+      - "crates/ravum-lang-ir/**"
+      - ".github/workflows/asan.yml"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  asan:
+    name: AddressSanitizer (Linux, IR and JIT tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: -Zsanitizer=address
+      RUSTDOCFLAGS: -Zsanitizer=address
+      ASAN_OPTIONS: detect_stack_use_after_return=0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install a dated nightly (for -Zsanitizer=address)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-22
+      - name: Run the tests under AddressSanitizer
+        run: >
+          cargo +nightly-2026-12-22 test --locked -p ravum-lang-ir -p ravum-lang-jit
+          --target x86_64-unknown-linux-gnu --no-fail-fast
