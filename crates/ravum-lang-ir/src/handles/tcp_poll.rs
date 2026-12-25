@@ -66,19 +66,16 @@ impl Handles {
                     }
                     state.connect = Some(rx);
                 }
+                if state
+                    .deadline
+                    .flatten()
+                    .is_some_and(|end| std::time::Instant::now() >= end)
+                {
+                    let late = self.connected(addr, Err(super::rv_timed_out()))?;
+                    return Ok(Ready(late.map(stream)));
+                }
                 match state.connect.as_ref().unwrap().try_recv() {
                     Ok(r) => Ok(Ready(self.connected(addr, r)?.map(stream))),
-                    Err(TryRecvError::Empty)
-                        if state
-                            .deadline
-                            .flatten()
-                            .is_some_and(|end| std::time::Instant::now() >= end) =>
-                    {
-                        Ok(Ready(
-                            self.connected(addr, Err(super::rv_timed_out()))?
-                                .map(stream),
-                        ))
-                    }
                     Err(TryRecvError::Empty) => Ok(Pending),
                     Err(TryRecvError::Disconnected) => {
                         Err(Fault("connection helper stopped".into()))

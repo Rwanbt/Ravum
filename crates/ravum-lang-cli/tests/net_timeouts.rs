@@ -73,6 +73,95 @@ fn timeouts_are_the_same_err_on_three_engines_and_under_replay() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// STD-17.10: the limit bounds an operation that never has to wait, too: a
+/// peer that floods, then (writes) a peer that never reads.
+#[test]
+fn a_socket_that_stays_ready_still_expires() {
+    use std::io::Write;
+    let flood = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let flood_port = flood.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for socket in flood.incoming() {
+            let mut socket = socket.unwrap();
+            std::thread::spawn(move || while socket.write_all(&[b'x'; 65536]).is_ok() {});
+        }
+    });
+    // Never accepted: the system takes what its buffers hold, then no more.
+    let deaf = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let deaf_port = deaf.local_addr().unwrap().port();
+    let source = format!(
+        r#"use std::io;
+use std::net;
+use std::task;
+
+fn report(r: Result<String, Error>) -> () effects(io) {{
+    match r {{
+        Ok(_) => io::println("completed past the limit"),
+        Err(e) => io::println(e.message.as_str()),
+    }}
+}}
+
+fn sent(r: Result<(), Error>) -> () effects(io) {{
+    match r {{
+        Ok(_) => io::println("completed past the limit"),
+        Err(e) => io::println(e.message.as_str()),
+    }}
+}}
+
+fn client(port: &str, millis: u64) -> Result<TcpStream, Error> effects(net, alloc) {{
+    let mut c: TcpStream = net::connect(port)?;
+    net::set_timeout(&mut c, millis)?;
+    Ok(c)
+}}
+
+async fn later(big: String) -> Result<(), Error> effects(io, net, async, alloc) {{
+    let mut a: TcpStream = client("127.0.0.1:{flood_port}", 1u64)?;
+    report(net::read_exact_async(&mut a, 16777216).await);
+    report(net::read_exact_async(&mut a, 1).await);
+    let mut b: TcpStream = client("127.0.0.1:{deaf_port}", 50u64)?;
+    sent(net::write_str_async(&mut b, big.as_str()).await);
+    Ok(())
+}}
+
+fn main() -> Result<(), Error> effects(io, net, async, alloc) {{
+    let mut big: String = String::from("0123456789abcdef");
+    for i in 0..22 {{
+        let copy: String = big.clone();
+        big.push_str(copy.as_str());
+    }}
+    let mut a: TcpStream = client("127.0.0.1:{flood_port}", 1u64)?;
+    report(net::read_exact(&mut a, 16777216));
+    let mut b: TcpStream = client("127.0.0.1:{deaf_port}", 50u64)?;
+    sent(net::write_str(&mut b, big.as_str()));
+    task::block_on(later(big))
+}}
+"#
+    );
+    let expected = "cannot read from the connection: timed out\n\
+cannot write to the connection: timed out\n\
+cannot read from the connection: timed out\n\
+cannot read from the connection: the connection is unusable after a timeout\n\
+cannot write to the connection: timed out\n";
+    let dir = package("flood", &source);
+    assert_eq!(run(&dir, &[]), expected, "publication");
+
+    let ir = compile_source(&source).unwrap();
+    let mut host = StdHost::new(vec![]);
+    let (r, out) = run_with_host(&ir, "main", DEFAULT_STEPS, &mut host);
+    assert!(r.render().starts_with("value"), "{}", r.render());
+    assert_eq!(out.stdout, expected, "interpreter");
+
+    let mut host = StdHost::new(vec![]);
+    let (rj, out) = ravum_lang_jit::compile(&ir).unwrap().run_with_host(
+        "main",
+        ravum_lang_jit::DEFAULT_FUEL,
+        &mut host,
+    );
+    assert_eq!(rj.render(), r.render(), "{}", out.stderr);
+    assert_eq!(out.stdout, expected, "JIT");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The fixed limit of `http::get`: 30 s of real time, hence not in the default run.
 #[test]
 #[ignore = "waits 30 s"]

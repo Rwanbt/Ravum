@@ -1915,6 +1915,12 @@ impl std::future::Future for RvConnect {
         context: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
         let this = self.get_mut();
+        if this.deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            return std::task::Poll::Ready(Err(rv_net_error(
+                &format!("cannot connect to `{}`", this.addr),
+                rv_timed_out(),
+            )));
+        }
         let done = match this.slot.lock() {
             Ok(mut guard) => guard.take(),
             Err(poisoned) => poisoned.into_inner().take(),
@@ -1925,12 +1931,6 @@ impl std::future::Future for RvConnect {
                 &format!("cannot connect to `{}`", this.addr),
                 error,
             ))),
-            None if this.deadline.is_some_and(|end| std::time::Instant::now() >= end) => {
-                std::task::Poll::Ready(Err(rv_net_error(
-                    &format!("cannot connect to `{}`", this.addr),
-                    rv_timed_out(),
-                )))
-            }
             None => rv_io_wait(context),
         }
     }

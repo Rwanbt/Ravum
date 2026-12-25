@@ -90,14 +90,18 @@ impl RvSocket {
         rv_timed_out()
     }
 
-    /// The time left for the next blocking system call.
+    /// Refuses a call past the deadline; the time left if it may block.
     fn arm(&mut self) -> std::io::Result<Option<std::time::Duration>> {
         self.usable()?;
-        let Some(end) = self.end().filter(|_| !self.polling) else {
+        let Some(end) = self.end() else {
             return Ok(None);
         };
+        // Checked in polling mode too: a peer that keeps the socket ready
+        // never yields a `WouldBlock`.
         match end.checked_duration_since(std::time::Instant::now()) {
-            Some(left) if !left.is_zero() => Ok(Some(left.max(std::time::Duration::from_millis(1)))),
+            Some(left) if !left.is_zero() => {
+                Ok((!self.polling).then(|| left.max(std::time::Duration::from_millis(1))))
+            }
             _ => Err(self.expire()),
         }
     }
