@@ -25,6 +25,7 @@
 use super::{scan, signal, source_snapshot, stop_requested, watch_root, POLL_INTERVAL};
 use crate::pipeline::{self, BuildOptions};
 use crate::util;
+use ravum_lang_codegen::bounded_read::{rv_bounded_line, RV_STDIN_MAX_LINE};
 use ravum_lang_sema::Profile;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -344,15 +345,19 @@ pub(crate) fn run(path: &Path, release: bool) -> i32 {
 
     let (events, inbox) = mpsc::channel::<Option<String>>();
     std::thread::spawn(move || {
-        let stdin = std::io::stdin();
-        for line in stdin.lock().lines() {
-            match line {
-                Ok(line) => {
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            match rv_bounded_line(&mut stdin, RV_STDIN_MAX_LINE) {
+                Ok(Some(line)) => {
                     if events.send(Some(line)).is_err() {
                         return;
                     }
                 }
-                Err(_) => break,
+                Ok(None) => break,
+                Err(error) => {
+                    note(&format!("cannot read standard input: {error}"));
+                    break;
+                }
             }
         }
         let _ = events.send(None);
