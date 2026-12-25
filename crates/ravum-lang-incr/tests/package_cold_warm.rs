@@ -461,3 +461,63 @@ fn changing_check_profile_forces_a_complete_check() {
         cold.checked.as_ref().map(|c| norm_facts(&c.facts))
     );
 }
+
+/// TYP-11.8 reads the links of every body: a reused one must not hide an
+/// endless instantiation that an edit closes elsewhere.
+#[test]
+fn an_edit_closing_a_generic_recursion_is_seen_through_unchanged_bodies() {
+    use ravum_lang_incr::driver::{check_cold, check_incremental};
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+
+    let parse = |text: &str| {
+        let mut sources = SourceMap::new();
+        let file = sources.add("src/lib.rv", text);
+        (parse_file(file, text).program, sources)
+    };
+    let codes = |diags: &[ravum_lang_sema::syntax::Diagnostic]| {
+        diags.iter().map(|d| d.code.clone()).collect::<Vec<_>>()
+    };
+    let before =
+        "fn f<T>(x: T, n: i64) -> i64 { if n > 0 { return h(Some(x), n - 1); } return n; }\n\
+                  fn h<T>(x: T, n: i64) -> i64 { return g(x, n); }\n\
+                  fn g<T>(x: T, n: i64) -> i64 { return n; }\n";
+    let after = before.replace("{ return n; }\n", "{ return f(x, n); }\n");
+
+    let (program, sources) = parse(before);
+    let (first, state, _) = check_package(None, &program, &sources, &options());
+    assert!(
+        first.checked.is_some(),
+        "{:?}",
+        codes(first.diags.as_slice())
+    );
+    let (program, sources) = parse(&after);
+    let (warm, _, _) = check_package(Some(&state), &program, &sources, &options());
+    assert!(codes(warm.diags.as_slice()).contains(&"E-TYP-RECURSIVE".to_string()));
+
+    let (_, cache, _) = check_incremental(None, before);
+    let (diags, _, _) = check_incremental(Some(&cache), &after);
+    assert_eq!(codes(&diags), codes(&check_cold(&after)));
+    assert!(codes(&diags).contains(&"E-TYP-RECURSIVE".to_string()));
+}
+
+/// EFF-4.13: the incremental path (also the language server's) reports a
+/// recursion that an edit introduces under `rt`.
+#[test]
+fn an_edit_introducing_recursion_is_refused_incrementally_under_rt() {
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+    let parse = |text: &str| {
+        let mut sources = SourceMap::new();
+        let file = sources.add("src/lib.rv", text);
+        (parse_file(file, text).program, sources)
+    };
+    let mut rt = options();
+    rt.profile = Profile::Rt;
+    let before = "fn a(x: i64) -> i64 { return b(x); }\nfn b(x: i64) -> i64 { return x; }\n";
+    let after = before.replace("{ return x; }", "{ return a(x); }");
+    let (program, sources) = parse(before);
+    let (first, state, _) = check_package(None, &program, &sources, &rt);
+    assert!(first.checked.is_some());
+    let (program, sources) = parse(&after);
+    let (warm, _, _) = check_package(Some(&state), &program, &sources, &rt);
+    assert!(warm.diags.iter().any(|d| d.code == "E-RT-RECURSION"));
+}

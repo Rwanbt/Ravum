@@ -1,0 +1,7 @@
+fn down(n: u32) -> u32 effects() {
+    return down(n.wrapping_add(1u32)).wrapping_add(1u32);
+}
+
+fn main() -> () effects() {
+    let x = down(0u32);
+}

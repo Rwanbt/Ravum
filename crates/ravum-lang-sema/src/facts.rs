@@ -530,6 +530,9 @@ pub struct Facts {
     /// (STD-18.1). What their callers may pass depends on every body, so an
     /// incremental driver checks everything when there is one.
     pub generic_transfer_fns: BTreeSet<NodeId>,
+    /// Functions whose calls pass their own type parameters on. TYP-11.8 reads
+    /// these links from every body, so a driver never reuses such a body.
+    pub generic_link_fns: BTreeSet<NodeId>,
     /// Imports each checked function body used (`module index:display`).
     pub fn_used_imports: BTreeMap<NodeId, Vec<String>>,
     /// Function item id → user functions it calls (the effects phase's
@@ -757,6 +760,7 @@ impl Facts {
             direct_effects: _,
             fn_used_imports: _,
             generic_transfer_fns: _,
+            generic_link_fns: _,
             call_graph: _,
             expr_types,
             type_nodes,
@@ -885,6 +889,7 @@ impl Facts {
             direct_effects: _,
             fn_used_imports: _,
             generic_transfer_fns: _,
+            generic_link_fns: _,
             call_graph: _,
             expr_types,
             type_nodes,

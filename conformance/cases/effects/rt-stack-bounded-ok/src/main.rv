@@ -1,0 +1,15 @@
+fn halve(buffer: &mut [f32; 4096]) effects() {
+    for i in 0usize..4096usize {
+        buffer[i] = buffer[i] * 0.5f32;
+    }
+}
+
+fn hold<T>(x: T) -> T effects() {
+    x
+}
+
+fn main() -> () effects() {
+    let mut buffer = [0.0f32; 4096];
+    halve(&mut buffer);
+    let one = hold(1.0f32);
+}

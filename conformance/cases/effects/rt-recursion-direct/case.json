@@ -1,0 +1,13 @@
+{
+  "id": "effects/rt-recursion-direct",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt",
+    "--rt-entry",
+    "down"
+  ],
+  "expect_codes": [
+    "E-RT-RECURSION"
+  ]
+}

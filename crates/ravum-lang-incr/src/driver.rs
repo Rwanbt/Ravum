@@ -37,6 +37,8 @@ struct FnCache {
     used_imports: Vec<String>,
     /// In `static_str_fns`: a body-derived fact other functions depend on.
     static_str: bool,
+    /// The body passes its type parameters on (TYP-11.8): never reused.
+    generic_link: bool,
 }
 
 /// What the next incremental check reuses.
@@ -149,7 +151,7 @@ pub fn check_incremental(
                     }
                     let Some(c) = prev.fns.get(key) else { continue };
                     // Spawn targets must be present in the global effects pass.
-                    if c.direct.contains(Effect::Thread) {
+                    if c.direct.contains(Effect::Thread) || c.generic_link {
                         continue;
                     }
                     let edges: Option<Vec<NodeId>> =
@@ -290,6 +292,7 @@ pub fn check_incremental(
                 callees,
                 used_imports: df.fn_used_imports.get(id).cloned().unwrap_or_default(),
                 static_str: df.static_str_fns.contains(id),
+                generic_link: df.generic_link_fns.contains(id),
             },
         );
     }
