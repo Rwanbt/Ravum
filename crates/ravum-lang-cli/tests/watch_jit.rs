@@ -195,6 +195,57 @@ fn watch_jit_drives_a_dsp_block_and_refuses_a_state_schema_change() {
     assert!(child.wait().unwrap().success());
 }
 
+/// DEC-1225-10: what `check --dsp-block` refuses is a warning in `watch`, on
+/// the first load and on an incremental edit; the version runs anyway.
+#[test]
+fn watch_jit_warns_about_what_check_dsp_block_would_refuse() {
+    let clean = "struct State {\n    z1: f32,\n    z2: f32,\n}\n\nfn down(n: i64) -> i64 effects() {\n    return n;\n}\n\nfn process_sample(state: &mut State, input: f32) -> f32 effects() {\n    state.z1 = input * 0.5;\n    return state.z1 + (down(0) as f32);\n}\n";
+    let dir = package("dsp_warn", clean);
+    // A library root, as a DSP block has no `main`.
+    let file = dir.join("src/lib.rv");
+    std::fs::rename(dir.join("src/main.rv"), &file).unwrap();
+    let (mut child, rx) = spawn(&[
+        "watch",
+        "--backend",
+        "jit",
+        "--max-rebuilds",
+        "2",
+        dir.to_str().unwrap(),
+    ]);
+    until(&rx, "process_sample: 4096 samples");
+    std::thread::sleep(Duration::from_millis(30));
+    edit(
+        &file,
+        "return n;",
+        "if n > 0 {\n        return down(n - 1);\n    }\n    return n;",
+    );
+    // Nothing was said about the clean first version.
+    let lines = until(&rx, "E-RT-RECURSION");
+    assert!(
+        !lines[..lines.len() - 3]
+            .iter()
+            .any(|l| l.contains("warning:")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("4096 samples")),
+        "the version is active: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("will refuse it")),
+        "{lines:?}"
+    );
+    std::thread::sleep(Duration::from_millis(30));
+    edit(&file, "return down(n - 1);", "return 0;");
+    let lines = until(&rx, "4096 samples");
+    assert!(child.wait().unwrap().success());
+    let rest: Vec<String> = rx.iter().collect();
+    assert!(
+        !rest.iter().any(|l| l.contains("warning:")),
+        "{lines:?} {rest:?}"
+    );
+}
+
 #[test]
 fn watch_jit_refuses_an_incompatible_entry_change() {
     let dir = package("entry", PROGRAM);
