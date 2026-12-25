@@ -40,7 +40,7 @@ fn engines(source: &str, seed: u64, budget: u64) -> (RunOutcome, String) {
     let (r, out) = run_with_host_seeded(&ir, "main", budget, &mut host(), seed);
     let jit = ravum_lang_jit::compile(&ir).unwrap();
     let (rj, outj) = jit.run_with_host_seeded("main", budget, &mut host(), seed);
-    assert_eq!(rj.render(), r.render(), "jit, seed {seed}");
+    assert_eq!(rj.render(), r.render(), "jit, seed {seed}: {}", outj.stderr);
     assert_eq!(outj.stdout, out.stdout, "jit, seed {seed}");
     (r, out.stdout)
 }

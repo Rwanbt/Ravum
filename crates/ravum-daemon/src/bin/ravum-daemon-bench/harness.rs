@@ -415,6 +415,7 @@ pub fn open_daemon(work_root: &Path, max_jobs: usize) -> Result<Daemon, String> 
         analysis_timeout_ms: 120_000,
         toolchain_override: None,
         auto_gc: ravum_daemon::AutoGcPolicy::default(),
+        require_sandbox: false,
     })
     .map_err(|error| format!("cannot open daemon: {error}"))
 }

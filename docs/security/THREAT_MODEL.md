@@ -91,12 +91,35 @@ sur Linux ; les tests à liens symboliques sont Unix seulement.
 | Drapeaux `rustc` | liste d'autorisation stricte (lints, `cfg`, quelques `-C`, triplet `--target`), sur TCP, stdio et l'API | `flags.rs` |
 | Mode stdio | pas de jeton : le processus parent est le seul client | binaire |
 
-**Non couvert : le code analysé.** `include!`, `include_str!`, `include_bytes!`,
-`env!` et `#[path]` de `rustc` lisent tout ce que le processus du daemon peut
-lire, et les diagnostics peuvent le restituer. Qui possède le jeton (ou l'entrée
-standard) doit être considéré comme pouvant lire ces fichiers et variables. Le
-daemon n'est pas un bac à sable. Le jeton circule en clair sur la boucle locale
-et sur la sortie standard : ne pas la journaliser dans un fichier partagé.
+**Isolation du compilateur (DEC-1225-9).** Le code analysé est non fiable :
+`include!`, `include_str!`, `include_bytes!`, `env!` et `#[path]` sont résolus par
+`rustc`, et les diagnostics peuvent restituer ce qu'ils lisent.
+
+| Plateforme | Variables | Fichiers |
+|---|---|---|
+| Linux avec Landlock | liste d'autorisation | lecture : `bin` et `lib` du sysroot, `/usr/lib*`, `/lib*`, `/etc/ld.so.cache`, sources de l'unité, dossiers des externs ; écriture : sortie et cache incrémental du contexte, `/dev/null` |
+| Linux sans Landlock | liste d'autorisation | **non isolés** |
+| macOS, Windows | liste d'autorisation | **non isolés** |
+
+Variables transmises : `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_*`, `TMPDIR`, `TMP`,
+`TEMP` et, sous Windows, les variables système ; `env!` peut donc lire celles-là.
+Le champ `sandbox` de la ligne de démarrage (`ready` ou `listening`) donne l'état
+réel : `enforced`, `partial` (ABI Landlock ancienne : la troncature n'est pas
+contrôlée) ou `none` avec la raison. Par défaut le daemon démarre quand même ;
+`--require-sandbox` (`require_sandbox` dans l'API) refuse de démarrer sur `none`.
+Le repli sur `none` est décidé à l'ouverture ; une restriction qui échoue ensuite
+fait échouer l'analyse. Source : `sandbox.rs`, `tests/sandbox.rs`.
+
+**Non couvert** : le réseau et les autres ressources noyau ne sont pas restreints ;
+Landlock n'empêche pas de savoir qu'un chemin existe ; les bibliothèques système
+restent lisibles ; aucune limite de mémoire ou de disque. Un `rustc` configuré qui
+n'est pas un proxy `rustup` est lancé tel quel, et s'il lui faut d'autres fichiers
+(script enveloppe) le daemon tourne sans isolation, ce qu'il signale. Le processus
+du daemon n'est pas isolé, et un verdict mis en cache sans isolation reste servi
+depuis le même `--work-dir`. Sans isolation, qui possède le jeton (ou l'entrée
+standard) doit être considéré comme pouvant lire les fichiers du daemon. Le jeton
+circule en clair sur la boucle locale et sur la sortie standard : ne pas la
+journaliser dans un fichier partagé.
 
 ### 6.2 Projet hostile ouvert avec `ravum-lang`
 

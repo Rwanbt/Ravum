@@ -236,7 +236,10 @@ fn rv_http_send(
     } else {
         format!("{}:80", authority)
     };
+    // STD-19.9: one bound for the connection, the request and the response.
+    let end = std::time::Instant::now() + RV_HTTP_TIMEOUT;
     let mut stream = connect(&address)?;
+    rv_reader(&stream).get_mut().set_cap(end);
     let request = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         method,

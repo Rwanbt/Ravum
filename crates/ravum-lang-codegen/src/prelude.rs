@@ -237,22 +237,16 @@ pub fn rv_eprint(text: &str) {
     let _ = std::io::Write::flush(&mut std::io::stderr());
 }
 
-pub fn rv_read_line() -> Result<String, Error> {
+"##,
+    include_str!("bounded_read.rs"),
+    r##"pub fn rv_read_line() -> Result<String, Error> {
     rv_rec::call("io::read_line", &[], rv_read_line_real, rv_rec::enc_text, rv_rec::dec_text)
 }
 
 fn rv_read_line_real() -> Result<String, Error> {
-    let mut line = String::new();
-    match std::io::stdin().read_line(&mut line) {
-        Ok(_) => {
-            if line.ends_with('\n') {
-                line.pop();
-                if line.ends_with('\r') {
-                    line.pop();
-                }
-            }
-            Ok(line)
-        }
+    match rv_bounded_line(std::io::stdin().lock(), RV_STDIN_MAX_LINE) {
+        Ok(Some(line)) => Ok(line),
+        Ok(None) => Err(Error::new(RV_STDIN_END)),
         Err(error) => Err(Error::new(&format!("cannot read standard input: {}", error))),
     }
 }
@@ -291,7 +285,7 @@ pub fn rv_fs_read_to_string(path: &str) -> Result<String, Error> {
 }
 
 fn rv_fs_read_to_string_real(path: &str) -> Result<String, Error> {
-    match std::fs::read_to_string(path) {
+    match rv_bounded_file(path, RV_FILE_MAX_READ) {
         Ok(text) => Ok(text),
         Err(error) => Err(Error::new(&format!(
             "cannot read file `{}`: {}",
@@ -881,7 +875,7 @@ pub struct TcpListener {
     inner: Option<std::sync::Arc<std::net::TcpListener>>,
 }
 
-type RvSharedStream = std::sync::Arc<std::sync::Mutex<std::io::BufReader<std::net::TcpStream>>>;
+type RvSharedStream = std::sync::Arc<std::sync::Mutex<std::io::BufReader<RvSocket>>>;
 
 pub struct TcpStream {
     shared: Option<RvSharedStream>,
@@ -889,7 +883,9 @@ pub struct TcpStream {
 
 fn rv_stream(socket: std::net::TcpStream) -> TcpStream {
     TcpStream {
-        shared: Some(std::sync::Arc::new(std::sync::Mutex::new(std::io::BufReader::new(socket)))),
+        shared: Some(std::sync::Arc::new(std::sync::Mutex::new(std::io::BufReader::new(RvSocket::new(
+            socket,
+        ))))),
     }
 }
 
@@ -912,7 +908,7 @@ fn rv_listener(listener: &TcpListener) -> &std::sync::Arc<std::net::TcpListener>
 
 fn rv_reader(
     stream: &TcpStream,
-) -> std::sync::MutexGuard<'_, std::io::BufReader<std::net::TcpStream>> {
+) -> std::sync::MutexGuard<'_, std::io::BufReader<RvSocket>> {
     let shared = match &stream.shared {
         Some(shared) => shared,
         None => panic!("replay: a replayed connection has no socket"),
@@ -920,6 +916,9 @@ fn rv_reader(
     shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+"##,
+    include_str!("deadline_socket.rs"),
+    r##"
 fn rv_net_error(what: &str, error: std::io::Error) -> Error {
     Error::new(&format!("{}: {}", what, error))
 }
@@ -970,6 +969,46 @@ fn rv_net_connect_real(addr: &str) -> Result<TcpStream, Error> {
     }
 }
 
+pub fn rv_net_connect_timeout(addr: &str, millis: u64) -> Result<TcpStream, Error> {
+    let millis_text = millis.to_string();
+    rv_rec::call_blocking(
+        "net::connect_timeout",
+        &[addr, &millis_text],
+        || rv_net_connect_timeout_real(addr, millis),
+        rv_rec::enc_stream,
+        rv_rec::dec_stream,
+    )
+}
+
+fn rv_net_connect_timeout_real(addr: &str, millis: u64) -> Result<TcpStream, Error> {
+    if millis == 0 {
+        return Err(Error::new(RV_NET_ZERO_TIMEOUT));
+    }
+    match rv_connect_within(addr, std::time::Duration::from_millis(millis)) {
+        Ok(stream) => Ok(rv_stream(stream)),
+        Err(error) => Err(rv_net_error(&format!("cannot connect to `{}`", addr), error)),
+    }
+}
+
+pub fn rv_net_set_timeout(stream: &mut TcpStream, millis: u64) -> Result<(), Error> {
+    let millis_text = millis.to_string();
+    rv_rec::call(
+        "net::set_timeout",
+        &[&millis_text],
+        || {
+            if millis == 0 {
+                return Err(Error::new(RV_NET_ZERO_TIMEOUT));
+            }
+            rv_reader(stream)
+                .get_mut()
+                .set_limit(millis)
+                .map_err(|error| rv_net_error("cannot set the timeout", error))
+        },
+        rv_rec::enc_unit,
+        rv_rec::dec_unit,
+    )
+}
+
 pub fn rv_net_read_line(stream: &mut TcpStream) -> Result<Option<String>, Error> {
     rv_rec::call_blocking("net::read_line", &[], || rv_net_read_line_real(stream), rv_rec::enc_opt_text, rv_rec::dec_opt_text)
 }
@@ -978,6 +1017,9 @@ fn rv_net_read_line_real(stream: &mut TcpStream) -> Result<Option<String>, Error
     use std::io::{BufRead, Read};
     let mut bytes = Vec::new();
     let mut reader = rv_reader(stream);
+    if let Err(error) = reader.get_mut().begin() {
+        return Err(rv_net_error("cannot read from the connection", error));
+    }
     match (&mut *reader).take(RV_NET_MAX_READ as u64 + 1).read_until(b'\n', &mut bytes) {
         Ok(0) => Ok(None),
         Ok(_) if bytes.len() > RV_NET_MAX_READ && bytes.last() != Some(&b'\n') => {
@@ -1016,7 +1058,8 @@ fn rv_net_read_exact_real(stream: &mut TcpStream, count: usize) -> Result<String
         return Err(Error::new(RV_NET_COUNT_TOO_LARGE));
     }
     let mut bytes = vec![0u8; count];
-    match rv_reader(stream).read_exact(&mut bytes) {
+    let mut reader = rv_reader(stream);
+    match reader.get_mut().begin().and_then(|_| reader.read_exact(&mut bytes)) {
         Ok(()) => match String::from_utf8(bytes) {
             Ok(text) => Ok(text),
             Err(_) => Err(Error::new("received bytes are not valid UTF-8")),
@@ -1033,7 +1076,7 @@ fn rv_net_write_str_real(stream: &mut TcpStream, text: &str) -> Result<(), Error
     use std::io::Write;
     let mut reader = rv_reader(stream);
     let socket = reader.get_mut();
-    match socket.write_all(text.as_bytes()).and_then(|_| socket.flush()) {
+    match socket.begin().and_then(|_| socket.write_all(text.as_bytes())).and_then(|_| socket.flush()) {
         Ok(()) => Ok(()),
         Err(error) => Err(rv_net_error("cannot write to the connection", error)),
     }
@@ -1047,6 +1090,9 @@ fn rv_net_write_str_real(stream: &mut TcpStream, text: &str) -> Result<(), Error
 
 fn rv_http_read_request_real(stream: &mut TcpStream) -> Result<HttpRequest, Error> {
     let mut reader = rv_reader(stream);
+    if let Err(error) = reader.get_mut().begin() {
+        return Err(rv_net_error("cannot read from the connection", error));
+    }
     rv_http_parse_request(&mut *reader)
 }
 
@@ -1070,11 +1116,18 @@ pub fn rv_http_respond(
     )
 }
 
+fn rv_http_connect(addr: &str) -> Result<TcpStream, Error> {
+    match rv_connect_within(addr, RV_HTTP_TIMEOUT) {
+        Ok(stream) => Ok(rv_stream(stream)),
+        Err(error) => Err(rv_net_error(&format!("cannot connect to `{}`", addr), error)),
+    }
+}
+
 pub fn rv_http_get(url: &str) -> Result<HttpResponse, Error> {
     rv_rec::call_blocking(
         "http::get",
         &[url],
-        || rv_http_send(url, "GET", "text/plain", "", rv_net_connect_real),
+        || rv_http_send(url, "GET", "text/plain", "", rv_http_connect),
         rv_rec::enc_response,
         rv_rec::dec_response,
     )
@@ -1084,7 +1137,7 @@ pub fn rv_http_post(url: &str, content_type: &str, body: &str) -> Result<HttpRes
     rv_rec::call_blocking(
         "http::post",
         &[url, content_type, body],
-        || rv_http_send(url, "POST", content_type, body, rv_net_connect_real),
+        || rv_http_send(url, "POST", content_type, body, rv_http_connect),
         rv_rec::enc_response,
         rv_rec::dec_response,
     )
@@ -1825,6 +1878,25 @@ pub fn rv_net_connect_async(addr: &str) -> Future<Result<TcpStream, Error>> {
     rv_rec_async("net::connect_async", &[addr], || rv_net_connect_async_real(addr), rv_rec::enc_stream, rv_rec::dec_stream)
 }
 
+/// `net::connect_timeout_async`: `connect_async` that gives up at its deadline.
+pub fn rv_net_connect_timeout_async(addr: &str, millis: u64) -> Future<Result<TcpStream, Error>> {
+    let millis_text = millis.to_string();
+    rv_rec_async(
+        "net::connect_timeout_async",
+        &[addr, &millis_text],
+        || rv_net_connect_timeout_async_real(addr, millis),
+        rv_rec::enc_stream,
+        rv_rec::dec_stream,
+    )
+}
+
+fn rv_net_connect_timeout_async_real(addr: &str, millis: u64) -> Future<Result<TcpStream, Error>> {
+    if millis == 0 {
+        return Box::pin(async { Err(Error::new(RV_NET_ZERO_TIMEOUT)) });
+    }
+    rv_connect_future(addr, std::time::Instant::now().checked_add(std::time::Duration::from_millis(millis)))
+}
+
 /// ANET-1 (amended, V2): the connection is established on a short-lived helper
 /// thread, so the executor never blocks while the system connects; the future
 /// polls the helper's result. If the future is dropped first (`timeout`), the
@@ -1833,6 +1905,7 @@ pub fn rv_net_connect_async(addr: &str) -> Future<Result<TcpStream, Error>> {
 struct RvConnect {
     slot: std::sync::Arc<std::sync::Mutex<Option<std::io::Result<std::net::TcpStream>>>>,
     addr: String,
+    deadline: Option<std::time::Instant>,
 }
 
 impl std::future::Future for RvConnect {
@@ -1842,6 +1915,12 @@ impl std::future::Future for RvConnect {
         context: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
         let this = self.get_mut();
+        if this.deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+            return std::task::Poll::Ready(Err(rv_net_error(
+                &format!("cannot connect to `{}`", this.addr),
+                rv_timed_out(),
+            )));
+        }
         let done = match this.slot.lock() {
             Ok(mut guard) => guard.take(),
             Err(poisoned) => poisoned.into_inner().take(),
@@ -1903,18 +1982,22 @@ fn rv_on_helper(
 pub fn rv_http_get_async(url: &str) -> Future<Result<HttpResponse, Error>> {
     rv_rec_async("http::get_async", &[url], || {
         let url = url.to_string();
-        rv_on_helper(move || rv_http_send(&url, "GET", "text/plain", "", rv_net_connect_real))
+        rv_on_helper(move || rv_http_send(&url, "GET", "text/plain", "", rv_http_connect))
     }, rv_rec::enc_response, rv_rec::dec_response)
 }
 
 pub fn rv_http_post_async(url: &str, content_type: &str, body: &str) -> Future<Result<HttpResponse, Error>> {
     rv_rec_async("http::post_async", &[url, content_type, body], || {
         let (url, content_type, body) = (url.to_string(), content_type.to_string(), body.to_string());
-        rv_on_helper(move || rv_http_send(&url, "POST", &content_type, &body, rv_net_connect_real))
+        rv_on_helper(move || rv_http_send(&url, "POST", &content_type, &body, rv_http_connect))
     }, rv_rec::enc_response, rv_rec::dec_response)
 }
 
 fn rv_net_connect_async_real(addr: &str) -> Future<Result<TcpStream, Error>> {
+    rv_connect_future(addr, None)
+}
+
+fn rv_connect_future(addr: &str, deadline: Option<std::time::Instant>) -> Future<Result<TcpStream, Error>> {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let helper_slot = slot.clone();
     let target = addr.to_string();
@@ -1928,7 +2011,7 @@ fn rv_net_connect_async_real(addr: &str) -> Future<Result<TcpStream, Error>> {
             }
         });
     match spawned {
-        Ok(_) => Box::pin(RvConnect { slot, addr: addr.to_string() }),
+        Ok(_) => Box::pin(RvConnect { slot, addr: addr.to_string(), deadline }),
         Err(error) => {
             let error = rv_net_error("cannot start the connection helper", error);
             Box::pin(async move { Err(error) })
@@ -1940,7 +2023,8 @@ fn rv_poll_stream<T>(
     shared: &RvSharedStream,
     context: &mut std::task::Context<'_>,
     operation: &str,
-    poll: impl FnOnce(&mut std::io::BufReader<std::net::TcpStream>, &mut std::task::Context<'_>)
+    deadline: &mut Option<Option<std::time::Instant>>,
+    poll: impl FnOnce(&mut std::io::BufReader<RvSocket>, &mut std::task::Context<'_>)
         -> std::task::Poll<Result<T, Error>>,
 ) -> std::task::Poll<Result<T, Error>> {
     let mut reader = match shared.try_lock() {
@@ -1948,17 +2032,19 @@ fn rv_poll_stream<T>(
         Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return rv_io_wait(context),
     };
-    if let Err(error) = reader.get_ref().set_nonblocking(true) {
+    let socket = reader.get_mut();
+    if let Err(error) = socket.resume(deadline).and_then(|_| socket.set_polling(true)) {
         return std::task::Poll::Ready(Err(rv_net_error(operation, error)));
     }
     let result = poll(&mut reader, context);
-    if let Err(error) = reader.get_ref().set_nonblocking(false) {
+    if let Err(error) = reader.get_mut().set_polling(false) {
         return std::task::Poll::Ready(Err(rv_net_error("cannot restore blocking mode", error)));
     }
     result
 }
 
 struct RvReadLine {
+    deadline: Option<Option<std::time::Instant>>,
     shared: RvSharedStream,
     partial: Vec<u8>,
     http: bool,
@@ -1977,7 +2063,7 @@ impl std::future::Future for RvReadLine {
         let partial = &mut this.partial;
         let http = this.http;
         let max = if http { RV_HTTP_MAX_LINE as usize } else { RV_NET_MAX_READ };
-        rv_poll_stream(shared, context, "cannot read from the connection", |reader, context| {
+        rv_poll_stream(shared, context, "cannot read from the connection", &mut this.deadline, |reader, context| {
             loop {
                 let (used, finished) = match reader.fill_buf() {
                     Ok(buffer) if buffer.is_empty() => (0, true),
@@ -2017,10 +2103,11 @@ pub fn rv_net_read_line_async(stream: &mut TcpStream) -> Future<Result<Option<St
 }
 
 fn rv_net_read_line_async_real(stream: &mut TcpStream) -> Future<Result<Option<String>, Error>> {
-    Box::pin(RvReadLine { shared: rv_shared(stream), partial: Vec::new(), http: false })
+    Box::pin(RvReadLine { deadline: None, shared: rv_shared(stream), partial: Vec::new(), http: false })
 }
 
 struct RvReadExact {
+    deadline: Option<Option<std::time::Instant>>,
     shared: RvSharedStream,
     partial: Vec<u8>,
     count: usize,
@@ -2041,7 +2128,7 @@ impl std::future::Future for RvReadExact {
         if this.partial.len() == this.count {
             return Poll::Ready(Ok(std::mem::take(&mut this.partial)));
         }
-        rv_poll_stream(&this.shared, context, operation, |reader, context| {
+        rv_poll_stream(&this.shared, context, operation, &mut this.deadline, |reader, context| {
             let mut buffer = [0u8; 8192];
             let count = buffer.len().min(this.count - this.partial.len());
             match reader.read(&mut buffer[..count]) {
@@ -2077,6 +2164,7 @@ fn rv_net_read_exact_async_real(stream: &mut TcpStream, count: usize) -> Future<
         return Box::pin(async { Err(Error::new(RV_NET_COUNT_TOO_LARGE)) });
     }
     let read = RvReadExact {
+        deadline: None,
         shared: rv_shared(stream), count, partial: Vec::new(),
         operation: "cannot read from the connection",
     };
@@ -2092,7 +2180,9 @@ pub fn rv_http_read_request_async(stream: &mut TcpStream) -> Future<Result<HttpR
 fn rv_http_read_request_async_real(stream: &mut TcpStream) -> Future<Result<HttpRequest, Error>> {
     let shared = rv_shared(stream);
     Box::pin(async move {
-        let next_line = || RvReadLine { shared: shared.clone(), partial: Vec::new(), http: true };
+        // One limit for the whole request, started by the first poll.
+        let deadline = Some(shared.lock().unwrap_or_else(|p| p.into_inner()).get_ref().end_from_now());
+        let next_line = || RvReadLine { deadline, shared: shared.clone(), partial: Vec::new(), http: true };
         let line = next_line().await?.ok_or_else(|| Error::new("http: connection closed before a request"))?;
         let (method, path) = rv_http_request_line(&line)?;
         let mut headers = Vec::new();
@@ -2104,13 +2194,14 @@ fn rv_http_read_request_async_real(stream: &mut TcpStream) -> Future<Result<Http
             rv_http_push_header(&mut headers, &line)?;
         }
         let count = rv_http_body_length(&headers)?.unwrap_or(0);
-        let bytes = RvReadExact { shared, count, partial: Vec::new(), operation: "cannot read the body" }.await?;
+        let bytes = RvReadExact { deadline, shared, count, partial: Vec::new(), operation: "cannot read the body" }.await?;
         let body = rv_http_body_text(bytes)?;
         Ok(HttpRequest { method, path, headers, body })
     })
 }
 
 struct RvWrite {
+    deadline: Option<Option<std::time::Instant>>,
     shared: RvSharedStream,
     data: Vec<u8>,
     written: usize,
@@ -2124,7 +2215,7 @@ impl std::future::Future for RvWrite {
     ) -> std::task::Poll<Self::Output> {
         use std::io::Write;
         let this = self.get_mut();
-        rv_poll_stream(&this.shared, context, "cannot write to the connection", |reader, context| {
+        rv_poll_stream(&this.shared, context, "cannot write to the connection", &mut this.deadline, |reader, context| {
             let socket = reader.get_mut();
             if this.written == this.data.len() {
                 return match socket.flush() {
@@ -2189,6 +2280,7 @@ fn rv_http_respond_async_real(
 ) -> Future<Result<(), Error>> {
     match rv_http_response_text(status, content_type, body) {
         Ok(text) => Box::pin(RvWrite {
+            deadline: None,
             shared: rv_shared(stream),
             data: text.into_bytes(),
             written: 0,
@@ -2204,6 +2296,7 @@ pub fn rv_net_write_str_async(stream: &mut TcpStream, text: &str) -> Future<Resu
 
 fn rv_net_write_str_async_real(stream: &mut TcpStream, text: &str) -> Future<Result<(), Error>> {
     Box::pin(RvWrite {
+        deadline: None,
         shared: rv_shared(stream),
         data: text.as_bytes().to_vec(),
         written: 0,

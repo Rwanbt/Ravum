@@ -59,6 +59,7 @@ arête retour).
 | HR-2.1 | L'état traverse un remplacement sous sa **forme canonique** : une ligne de texte, champs dans l'ordre du schéma, produite par l'ancien module et relue par le nouveau. Les flottants y sont écrits par leurs bits : la relecture est exacte. | MUST |
 | HR-2.2 | Chaque module est un processus séparé ; aucun pointeur ni disposition mémoire n'est partagé entre deux modules, et l'hôte n'exécute aucun code `unsafe` ni chargement dynamique pour un remplacement. | MUST |
 | HR-2.3 | Chaque ligne de l'entrée standard de l'hôte est un événement, passé à `step` comme `line`. Quand l'entrée se ferme, l'hôte écrit `reload: final state <forme canonique>` sur sa sortie d'erreur et s'arrête avec le code 0. Les messages de l'hôte vont sur la sortie d'erreur ; la sortie standard est celle du programme. | MUST |
+| HR-2.4 | Une ligne d'événement a au plus 16 777 216 octets (STD-2.10). Au-delà, ou si elle n'est pas en UTF-8, l'hôte le signale sur sa sortie d'erreur et traite l'entrée comme fermée. | MUST |
 
 ## 3. Bloc DSP (RFC-E11-DSP-BLOCK)
 
@@ -83,7 +84,7 @@ fn process_sample(state: &mut State, input: f32) -> f32 effects() {
 | DSP-1.3 | Le seul `unsafe` du bloc est le module généré `rv_dsp_abi`, sous un `#[allow(unsafe_code)]` local dans un fichier `#![deny(unsafe_code)]` ; il est décrit dans `docs/ffi/SAFETY.md` §8 et n'est jamais écrit par l'utilisateur. | MUST |
 | DSP-1.4 | Le bloc exporte `ravum_state_schema`, le digest HR-1.1 de son état. Un hôte construit avec `ExpectedAbi::dsp_with_state_schema()` refuse un module dont le digest diffère (`RejectReason::StateSchemaChanged`) ou qui n'en exporte pas (`MissingExport`), sans l'appeler ; l'ancien bloc continue. | MUST |
 | DSP-1.5 | Le bloc appelle `process_sample` une fois par échantillon, dans l'ordre, pour toute taille de bloc donnée par l'hôte ; l'état est relu de l'hôte au début du bloc et lui est rendu à la fin. | MUST |
-| DSP-1.8 | **Contrat de l'hôte** (DEC-1225-1). `rt` refuse la récursion et borne la pile de `process_sample` à 256 Kio (EFF-4.13, EFF-4.14), mais **ne garantit pas la terminaison** : l'hôte borne ou surveille le temps d'un appel et fournit au moins 256 Kio de pile libre. `init` et `migrate` ne sont pas vérifiés sous `rt` ; l'hôte les appelle hors du fil audio. | MUST |
+| DSP-1.8 | **Contrat de l'hôte** (DEC-1225-1). `rt` refuse la récursion et borne la pile de `process_sample` à 256 Kio (EFF-4.13, EFF-4.14), mais **ne garantit pas la terminaison** : l'hôte borne ou surveille le temps d'un appel et fournit au moins 256 Kio de pile libre. `init` et `migrate` (EFF-4.15) s'appellent hors du fil audio (`ravum_state_init` au chargement, `ravum_state_migrate` au remplacement), sur un fil avec **au moins 4 Mio de pile libre** ; un fil Rust ordinaire n'en a que 2. `ravum-patch-host` les exécute sur un fil qu'il crée pour cela. L'hôte refuse toujours un état de plus de 64 Kio (RFC-DSP-ABI-2 DSP3-3). | MUST |
 
 ## 4. Écarts avec la RFC
 

@@ -9,6 +9,14 @@ use crate::ir::*;
 use crate::scheduler::{CancelOnDrop, Refusal, Relay};
 use std::sync::Mutex;
 
+/// The publication runtime's bounded reads, word for word (STD-2.10, STD-3.7).
+mod bounded_read {
+    include!("../../ravum-lang-codegen/src/bounded_read.rs");
+}
+use bounded_read::{
+    rv_bounded_file, rv_bounded_line, RV_FILE_MAX_READ, RV_STDIN_END, RV_STDIN_MAX_LINE,
+};
+
 /// A runtime value.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Val {
@@ -1932,6 +1940,14 @@ impl StdHost {
         }
     }
 
+    /// Run a module linked before network timeouts.
+    pub fn legacy_v6(args: Vec<String>) -> Self {
+        Self {
+            table: crate::ir::std_host_table_v6(),
+            ..Self::new(args)
+        }
+    }
+
     /// Run a module linked before pollable sockets.
     pub fn legacy_v5(args: Vec<String>) -> Self {
         Self {
@@ -2060,6 +2076,12 @@ impl StdHost {
                 h.accept(*l).map(|r| r.map(k(Opaque::TcpStream)))
             }
             ("std::net::connect", [Str(a)]) => h.connect(a).map(|r| r.map(k(Opaque::TcpStream))),
+            ("std::net::connect_timeout", [Str(a), U64(n)]) => h
+                .connect_timeout(a, *n)
+                .map(|r| r.map(k(Opaque::TcpStream))),
+            ("std::net::set_timeout", [Handle(Opaque::TcpStream, s), U64(n)]) => {
+                h.set_timeout(*s, *n).map(|r| r.map(|()| HostVal::Unit))
+            }
             ("std::net::read_line_ready", [Handle(Opaque::TcpStream, s)]) => {
                 h.read_line_ready(*s).map(|r| r.map(Bool))
             }
@@ -2122,7 +2144,7 @@ impl StdHost {
             ("std::env::var", [HostVal::Str(k)]) => std::env::var(k)
                 .map(HostVal::Str)
                 .map_err(|e| format!("cannot read environment variable `{k}`: {e}")),
-            ("std::fs::read_to_string", [HostVal::Str(p)]) => std::fs::read_to_string(p)
+            ("std::fs::read_to_string", [HostVal::Str(p)]) => rv_bounded_file(p, RV_FILE_MAX_READ)
                 .map(HostVal::Str)
                 .map_err(|e| format!("cannot read file `{p}`: {e}")),
             ("std::fs::write_string", [HostVal::Str(p), HostVal::Str(t)]) => std::fs::write(p, t)
@@ -2132,17 +2154,9 @@ impl StdHost {
                 Ok(HostVal::Bool(std::path::Path::new(p).exists()))
             }
             ("std::io::read_line", []) => {
-                let mut line = String::new();
-                match std::io::stdin().read_line(&mut line) {
-                    Ok(_) => {
-                        if line.ends_with('\n') {
-                            line.pop();
-                            if line.ends_with('\r') {
-                                line.pop();
-                            }
-                        }
-                        Ok(HostVal::Str(line))
-                    }
+                match rv_bounded_line(std::io::stdin().lock(), RV_STDIN_MAX_LINE) {
+                    Ok(Some(line)) => Ok(HostVal::Str(line)),
+                    Ok(None) => Err(RV_STDIN_END.to_string()),
                     Err(e) => Err(format!("cannot read standard input: {e}")),
                 }
             }
