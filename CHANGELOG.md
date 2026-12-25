@@ -14,6 +14,13 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   **Breaking** for `rt` code that relied on either.
 - `net::read_line` / `read_exact` (and their async forms) return `Err` past
   16 MiB, on all three engines (STD-17.9).
+- DSP `init` and `migrate` are checked for recursion and the 256 KiB stack
+  bound (`E-RT-RECURSION`, `E-RT-STACK`, EFF-4.15). **Breaking**: an `init`
+  returning a literal with an `f32` array passes only up to about 10 900
+  samples.
+- `io::read_line` returns `Err` past a 16 MiB line, and `fs::read_to_string`
+  past a 256 MiB file, on all three engines (STD-2.10, STD-3.7).
+  `watch --reload` ends its event stream on such a line (HR-2.4).
 - The state rewind of a hot swap with `migrate` is documented as accepted
   behaviour (HR-1.9).
 
