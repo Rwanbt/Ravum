@@ -136,6 +136,7 @@ fn later_phases_on_valid_functions(
             let reachable =
                 rt_entry.map(|entry| crate::effects::reachable_from(&call_graph, entry));
             crate::traps::check_rt_traps(&checked, &mut bag, reachable.as_ref());
+            crate::rtstack::check_rt_stack(&checked, &mut bag, rt_entry);
         }
         let df = DriverFacts {
             direct_effects: checked.facts.direct_effects.clone(),
@@ -143,6 +144,7 @@ fn later_phases_on_valid_functions(
             fn_used_imports: checked.facts.fn_used_imports.clone(),
             static_str_fns: checked.facts.static_str_fns.clone(),
             generic_transfer_fns: checked.facts.generic_transfer_fns.clone(),
+            generic_link_fns: checked.facts.generic_link_fns.clone(),
         };
         (bag, df)
     }))
@@ -180,6 +182,7 @@ pub struct DriverFacts {
     pub fn_used_imports: std::collections::BTreeMap<ravum_lang_syntax::ast::NodeId, Vec<String>>,
     pub static_str_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
     pub generic_transfer_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
+    pub generic_link_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
 }
 
 /// T13 step 2: check `program` without re-checking the bodies in `reuse`
@@ -275,6 +278,11 @@ fn check_core_raw(
     }
 
     let mut world = World::build(&program);
+    // The `rt` passes read every body: nothing is reused there.
+    let reuse = match options.profile {
+        crate::facts::Profile::Rt => Default::default(),
+        _ => reuse,
+    };
     let mut facts = Facts {
         reuse_bodies: reuse,
         ..Facts::default()
@@ -375,6 +383,7 @@ fn check_core_raw(
     driver.fn_used_imports = checked.facts.fn_used_imports.clone();
     driver.static_str_fns = checked.facts.static_str_fns.clone();
     driver.generic_transfer_fns = checked.facts.generic_transfer_fns.clone();
+    driver.generic_link_fns = checked.facts.generic_link_fns.clone();
     driver.direct_effects = checked.facts.direct_effects.clone();
 
     let started = Instant::now();
@@ -390,6 +399,7 @@ fn check_core_raw(
     if options.profile == crate::facts::Profile::Rt {
         let reachable = rt_entry.map(|entry| crate::effects::reachable_from(&call_graph, entry));
         crate::traps::check_rt_traps(&checked, &mut diags, reachable.as_ref());
+        crate::rtstack::check_rt_stack(&checked, &mut diags, rt_entry);
     }
 
     diags.sort();

@@ -33,6 +33,7 @@ fn main() -> () effects() { ... }   // exigé comme pour tout binaire ; non appe
 | HR-1.6 | `State` et les types qu'il contient sont des structs ou des enums utilisateur **non génériques**, composés de scalaires, `String`, `Vec`, `Option`, `Result`, tuples et tableaux de taille fixe (`E-HR-STATE-TYPE`). Une référence ou une ressource (`TcpListener`, `TcpStream`, `JoinHandle`, canaux, `CHandle`, requêtes HTTP) est refusée (`E-HR-STATE-RESOURCE`). | MUST |
 | HR-1.7 | `fn migrate(old: T) -> State`, optionnelle, prend un autre type utilisateur `T`. Le module qui la déclare est accepté quand le schéma de `T` égale le schéma courant : l'état courant est lu comme un `T` et converti. Une panique dans `migrate` refuse le module. | MUST |
 | HR-1.8 | `init`, `step` et `migrate` ont exactement les signatures ci-dessus (`E-HR-ENTRY`). `ravum-lang check --reload` vérifie ce contrat sans construire. | MUST |
+| HR-1.9 | **Retour en arrière accepté** (DEC-1225-3). Quand le remplacement à chaud du JIT (`watch --backend jit`) passe par `migrate`, le nouvel état est calculé à partir d'une copie prise à un point sûr, pendant que l'ancienne version continue. À l'adoption, l'état revient à cette copie : toutes les mises à jour d'état faites par les appels traités entre la copie et l'adoption sont **perdues** (compteurs, phases, mémoires de filtre…), et leur nombre n'est pas borné. Les résultats déjà rendus par ces appels ne sont ni annulés ni rejoués. Sans `migrate` (schéma inchangé), et pour le remplacement entre deux `step` (HR-1.2), rien n'est perdu. | MUST |
 
 ## 2. Transport de l'état
 
@@ -65,6 +66,7 @@ fn process_sample(state: &mut State, input: f32) -> f32 effects() {
 | DSP-1.3 | Le seul `unsafe` du bloc est le module généré `rv_dsp_abi`, sous un `#[allow(unsafe_code)]` local dans un fichier `#![deny(unsafe_code)]` ; il est décrit dans `docs/ffi/SAFETY.md` §8 et n'est jamais écrit par l'utilisateur. | MUST |
 | DSP-1.4 | Le bloc exporte `ravum_state_schema`, le digest HR-1.1 de son état. Un hôte construit avec `ExpectedAbi::dsp_with_state_schema()` refuse un module dont le digest diffère (`RejectReason::StateSchemaChanged`) ou qui n'en exporte pas (`MissingExport`), sans l'appeler ; l'ancien bloc continue. | MUST |
 | DSP-1.5 | Le bloc appelle `process_sample` une fois par échantillon, dans l'ordre, pour toute taille de bloc donnée par l'hôte ; l'état est relu de l'hôte au début du bloc et lui est rendu à la fin. | MUST |
+| DSP-1.8 | **Contrat de l'hôte** (DEC-1225-1). `rt` refuse la récursion et borne la pile de `process_sample` à 256 Kio (EFF-4.13, EFF-4.14), mais **ne garantit pas la terminaison** : l'hôte borne ou surveille le temps d'un appel et fournit au moins 256 Kio de pile libre. `init` et `migrate` ne sont pas vérifiés sous `rt` ; l'hôte les appelle hors du fil audio. | MUST |
 
 ## 4. Écarts avec la RFC
 

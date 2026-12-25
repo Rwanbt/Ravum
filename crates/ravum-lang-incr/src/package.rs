@@ -47,6 +47,8 @@ struct FnCache {
     callees: Vec<NodeId>,
     used_imports: Vec<String>,
     static_str: bool,
+    /// The body passes its type parameters on (TYP-11.8): never reused.
+    generic_link: bool,
     identifiers: Option<BTreeSet<String>>,
     /// Per file the function's facts refer to, the largest node id referred
     /// to there (T13: reuse inside an edited file needs it in the prefix).
@@ -391,7 +393,7 @@ pub fn check_package_with_facts(
                     let Some(c) = p.fns.get(id) else { continue };
                     // The effects pass validates spawn targets before reused
                     // body facts are merged. Recheck potential spawners.
-                    if c.direct.contains(Effect::Thread) {
+                    if c.direct.contains(Effect::Thread) || c.generic_link {
                         continue;
                     }
                     if !c
@@ -541,6 +543,7 @@ pub fn check_package_with_facts(
                     callees: df.call_graph.get(id).cloned().unwrap_or_default(),
                     used_imports: df.fn_used_imports.get(id).cloned().unwrap_or_default(),
                     static_str: df.static_str_fns.contains(id),
+                    generic_link: df.generic_link_fns.contains(id),
                     refs: refs_of(&c.facts, range_of(*id, &ids)),
                 }),
             );

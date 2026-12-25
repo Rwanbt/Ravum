@@ -4,7 +4,7 @@ use super::*;
 pub(crate) type Slot = (NodeId, usize);
 
 /// Prelude types whose generated Rust holds no value of their argument.
-const INDIRECT: [NodeId; 5] = [
+pub(crate) const INDIRECT: [NodeId; 5] = [
     builtins::PRELUDE_HANDLE_DEF,
     builtins::PRELUDE_CHANNEL_DEF,
     builtins::PRELUDE_SENDER_DEF,

@@ -25,7 +25,7 @@
 | Élément | État |
 |---|---|
 | Charte P0-A…P0-I | Documentée, validation humaine en attente |
-| ADR-000 à ADR-041 | 42 textes ; **001, 003, 010, 017 `ACCEPTED`** par le responsable, les autres `PROPOSED` ([registre](../adr/README.md)). ADR-003 n'est pas entièrement tenu : en profil `rt`, une récursion non bornée est acceptée et peut planter |
+| ADR-000 à ADR-041 | 42 textes ; **001, 003, 010, 017 `ACCEPTED`** par le responsable, les autres `PROPOSED` ([registre](../adr/README.md)). En profil `rt`, la récursion est refusée et la pile bornée depuis DEC-1225-1 |
 | Consolidation v0.3 | Revue multi-IA ; **REVIEW CANDIDATE**, non ratifiée |
 | Intégration `dev` | **MVP-0a, 0b et 0c présents sur `dev`** le 9 novembre 2026 (`6b0ac7b`) via une chaîne d'intégration propre : 114 commits produit rejoués, outillage d'agents local exclu, arbres vérifiés identiques hors outillage — [intégration](../mvp/INTEGRATION-0abc.md) |
 | MVP-0d / Lot A — incrémentalité | **Implémenté et testé** : activation Cargo résolue (`cargo metadata`), `context_id` v2 (features, crate types, build script, kind), `--cfg feature` transmis à rustc, chemins normalisés (déterminisme du `.rmeta`) ; **replis conservateurs maintenus** pour build scripts et dépendances optionnelles — [MVP-0d-incremental](../mvp/MVP-0d-incremental.md) |

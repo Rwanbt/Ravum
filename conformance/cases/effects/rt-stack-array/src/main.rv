@@ -1,0 +1,4 @@
+fn main() -> () effects() {
+    let samples = [0.0f32; 8000000];
+    let first = samples[0];
+}

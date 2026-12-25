@@ -975,10 +975,14 @@ pub fn rv_net_read_line(stream: &mut TcpStream) -> Result<Option<String>, Error>
 }
 
 fn rv_net_read_line_real(stream: &mut TcpStream) -> Result<Option<String>, Error> {
-    use std::io::BufRead;
+    use std::io::{BufRead, Read};
     let mut bytes = Vec::new();
-    match rv_reader(stream).read_until(b'\n', &mut bytes) {
+    let mut reader = rv_reader(stream);
+    match (&mut *reader).take(RV_NET_MAX_READ as u64 + 1).read_until(b'\n', &mut bytes) {
         Ok(0) => Ok(None),
+        Ok(_) if bytes.len() > RV_NET_MAX_READ && bytes.last() != Some(&b'\n') => {
+            Err(Error::new(RV_NET_LINE_TOO_LONG))
+        }
         Ok(_) => {
             if bytes.last() == Some(&b'\n') {
                 bytes.pop();
@@ -1008,6 +1012,9 @@ pub fn rv_net_read_exact(stream: &mut TcpStream, count: usize) -> Result<String,
 
 fn rv_net_read_exact_real(stream: &mut TcpStream, count: usize) -> Result<String, Error> {
     use std::io::Read;
+    if count > RV_NET_MAX_READ {
+        return Err(Error::new(RV_NET_COUNT_TOO_LARGE));
+    }
     let mut bytes = vec![0u8; count];
     match rv_reader(stream).read_exact(&mut bytes) {
         Ok(()) => match String::from_utf8(bytes) {
@@ -1969,17 +1976,18 @@ impl std::future::Future for RvReadLine {
         let shared = &this.shared;
         let partial = &mut this.partial;
         let http = this.http;
+        let max = if http { RV_HTTP_MAX_LINE as usize } else { RV_NET_MAX_READ };
         rv_poll_stream(shared, context, "cannot read from the connection", |reader, context| {
             loop {
                 let (used, finished) = match reader.fill_buf() {
                     Ok(buffer) if buffer.is_empty() => (0, true),
                     Ok(buffer) => {
-                        let limit = if http { RV_HTTP_MAX_LINE as usize + 1 - partial.len() } else { buffer.len() };
+                        let limit = max + 1 - partial.len();
                         let buffer = &buffer[..buffer.len().min(limit)];
                         let newline = buffer.iter().position(|b| *b == b'\n');
                         let used = newline.map_or(buffer.len(), |index| index + 1);
                         partial.extend_from_slice(&buffer[..used]);
-                        (used, newline.is_some() || (http && partial.len() > RV_HTTP_MAX_LINE as usize))
+                        (used, newline.is_some() || partial.len() > max)
                     }
                     Err(error) if rv_would_block(&error) => return rv_io_wait(context),
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -1992,6 +2000,8 @@ impl std::future::Future for RvReadLine {
                         rv_http_line_text(bytes)
                     } else if bytes.is_empty() {
                         Ok(None)
+                    } else if bytes.len() > max && bytes.last() != Some(&b'\n') {
+                        Err(Error::new(RV_NET_LINE_TOO_LONG))
                     } else {
                         rv_line_text(bytes)
                     });
@@ -2063,6 +2073,9 @@ pub fn rv_net_read_exact_async(stream: &mut TcpStream, count: usize) -> Future<R
 }
 
 fn rv_net_read_exact_async_real(stream: &mut TcpStream, count: usize) -> Future<Result<String, Error>> {
+    if count > RV_NET_MAX_READ {
+        return Box::pin(async { Err(Error::new(RV_NET_COUNT_TOO_LARGE)) });
+    }
     let read = RvReadExact {
         shared: rv_shared(stream), count, partial: Vec::new(),
         operation: "cannot read from the connection",

@@ -1,0 +1,11 @@
+{
+  "id": "effects/rt-stack-array",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt"
+  ],
+  "expect_codes": [
+    "E-RT-STACK"
+  ]
+}

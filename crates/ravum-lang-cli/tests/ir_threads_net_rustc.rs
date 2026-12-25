@@ -213,3 +213,77 @@ fn a_panic_in_a_thread_ends_a_program_waiting_on_a_socket() {
         assert_eq!(r.render(), "panic: worker failed");
     }
 }
+
+/// STD-17.9 (DEC-1225-2): lines and counts past 16 MiB are an `Err`, the same
+/// in the three engines, synchronous or not.
+#[test]
+fn a_line_or_count_past_the_network_limit_is_an_error_everywhere() {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Publication, interpreter, JIT; four connections each.
+    let peer = std::thread::spawn(move || {
+        for _ in 0..3 {
+            for size in [LIMIT, LIMIT + 1, LIMIT, LIMIT + 1] {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut line = vec![b'a'; size];
+                line.push(b'\n');
+                // The reader closes as soon as it has refused the line.
+                let _ = s.write_all(&line);
+            }
+        }
+    });
+    let source = r#"use std::io;
+use std::net;
+use std::task;
+
+fn show(line: Result<Option<String>, Error>) -> () effects(io, alloc) {
+    match line {
+        Ok(Some(text)) => io::println(text.len().to_string().as_str()),
+        Ok(None) => io::println("eof"),
+        Err(e) => io::println(e.message.as_str()),
+    }
+}
+
+fn count(text: Result<String, Error>) -> () effects(io, alloc) {
+    match text {
+        Ok(_) => io::println("read"),
+        Err(e) => io::println(e.message.as_str()),
+    }
+}
+
+async fn later(mut s: TcpStream) -> () effects(io, net, async, alloc) {
+    show(net::read_line_async(&mut s).await);
+    count(net::read_exact_async(&mut s, 16777217usize).await);
+}
+
+fn main() -> Result<(), Error> effects(io, net, async, alloc) {
+    for i in 0..4 {
+        let mut s: TcpStream = net::connect("127.0.0.1:PORT")?;
+        if i < 2 {
+            show(net::read_line(&mut s));
+            count(net::read_exact(&mut s, 18446744073709551615usize));
+        } else {
+            task::block_on(later(s));
+        }
+    }
+    Ok(())
+}
+"#
+    .replace("PORT", &port.to_string());
+    let (code, stdout, stderr) = publication("limit", &source);
+    assert_eq!(code, 0, "{stderr}");
+    let line = "16777216\nnet: read count larger than 16777216 bytes\n";
+    let long = "net: line longer than 16777216 bytes\nnet: read count larger than 16777216 bytes\n";
+    assert_eq!(stdout, format!("{line}{long}{line}{long}"));
+    let ir = compile_source(&source).unwrap();
+    let host = || StdHost::new(vec!["netthr".into()]);
+    let (r, out) = run_with_host_seeded(&ir, "main", DEFAULT_STEPS, &mut host(), 0);
+    assert!(matches!(r, RunOutcome::Value(_)), "{}", r.render());
+    assert_eq!(out.stdout, stdout);
+    let jit = ravum_lang_jit::compile(&ir).unwrap();
+    let (r, out) = jit.run_with_host_seeded("main", DEFAULT_STEPS, &mut host(), 0);
+    assert!(matches!(r, RunOutcome::Value(_)), "{}", r.render());
+    assert_eq!(out.stdout, stdout);
+    peer.join().unwrap();
+}

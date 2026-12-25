@@ -41,6 +41,7 @@ impl TypeChecker<'_, '_, '_> {
                 params_of(&arg, &mut params);
                 let grows = !matches!(arg, Type::Param { .. });
                 for i in params.into_iter().filter(|i| *i < VAR_BASE) {
+                    self.facts.generic_link_fns.insert(call.caller);
                     let (from, to) = ((call.caller, i), (call.callee, j));
                     edges.entry(from).or_default().insert((to, grows));
                     if grows {

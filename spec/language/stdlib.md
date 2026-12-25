@@ -690,6 +690,7 @@ pub fn read_exact_async(stream: &mut TcpStream, count: usize) -> Future<Result<S
 | STD-17.6 | `read_exact(s, n)` et `read_exact_async(s, n).await` lisent exactement `n` octets ; une fin de flux avant `n` octets rend `Err`. | MUST |
 | STD-17.7 | `write_str` écrit tous les octets UTF-8 puis vide le tampon, ou rend `Err`. | MUST |
 | STD-17.8 | Les formes synchrones sont **bloquantes**. `task::timeout` peut borner une opération asynchrone. Il n’y a ni TLS, ni UDP, ni octets bruts en 1.0. | MUST |
+| STD-17.9 | **Taille maximale** (DEC-1225-2) : `read_line` et `read_line_async` acceptent une ligne d'au plus 16 777 216 octets (16 Mio), `\n` final non compté ; `read_exact` et `read_exact_async` un `count` d'au plus 16 777 216. Au-delà : `Err`, sans allocation de la taille demandée, identique sur la publication, l'interpréteur et le JIT. Après une ligne trop longue, la position de lecture de la connexion n'est plus spécifiée : la fermer. Les délais configurables sont reportés à une version ultérieure. | MUST |
 
 ```rv
 // POSITIF — échange sur la boucle locale, un seul processus

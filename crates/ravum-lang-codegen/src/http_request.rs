@@ -6,6 +6,12 @@ pub struct HttpRequest {
     body: String,
 }
 
+/// STD-17.9 (DEC-1225-2): the longest line `net::read_line` accepts, its
+/// `\n` not counted, and the largest count `net::read_exact` reads.
+pub const RV_NET_MAX_READ: usize = 16 * 1024 * 1024;
+pub const RV_NET_LINE_TOO_LONG: &str = "net: line longer than 16777216 bytes";
+pub const RV_NET_COUNT_TOO_LARGE: &str = "net: read count larger than 16777216 bytes";
+
 const RV_HTTP_MAX_LINE: u64 = 8 * 1024;
 const RV_HTTP_MAX_HEADERS: usize = 100;
 const RV_HTTP_MAX_BODY: usize = 16 * 1024 * 1024;

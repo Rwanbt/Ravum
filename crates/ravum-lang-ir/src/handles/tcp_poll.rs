@@ -94,6 +94,8 @@ impl Handles {
                             if buf.is_empty() {
                                 break;
                             }
+                            let room = http::RV_NET_MAX_READ + 1 - state.partial.len();
+                            let buf = &buf[..buf.len().min(room)];
                             let newline = buf.iter().position(|b| *b == b'\n');
                             let used = newline.map_or(buf.len(), |i| i + 1);
                             state.partial.extend_from_slice(&buf[..used]);
@@ -101,6 +103,9 @@ impl Handles {
                             traffic.consumed += used as u128;
                             if newline.is_some() {
                                 break;
+                            }
+                            if state.partial.len() > http::RV_NET_MAX_READ {
+                                return Ok(Ready(Err(http::RV_NET_LINE_TOO_LONG.into())));
                             }
                         }
                         let mut bytes = std::mem::take(&mut state.partial);
@@ -128,6 +133,10 @@ impl Handles {
             ("std::net::read_exact_async", [Handle(Opaque::TcpStream, h), HostVal::U64(n)]) => {
                 let count =
                     usize::try_from(*n).map_err(|_| Fault("read count outside usize".into()))?;
+                if count > http::RV_NET_MAX_READ {
+                    self.index(Opaque::TcpStream, *h)?;
+                    return Ok(Ready(Err(http::RV_NET_COUNT_TOO_LARGE.into())));
+                }
                 self.poll_stream(
                     *h,
                     "cannot read from the connection",

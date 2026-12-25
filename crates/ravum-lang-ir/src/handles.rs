@@ -607,6 +607,7 @@ impl Handles {
             if chunk.is_empty() {
                 break;
             }
+            let chunk = &chunk[..chunk.len().min(http::RV_NET_MAX_READ + 1 - bytes.len())];
             match chunk.iter().position(|&b| b == b'\n') {
                 Some(n) => {
                     bytes.extend_from_slice(&chunk[..=n]);
@@ -619,6 +620,9 @@ impl Handles {
                     bytes.extend_from_slice(chunk);
                     reader.consume(n);
                     traffic.consumed += n as u128;
+                    if bytes.len() > http::RV_NET_MAX_READ {
+                        return Ok(Err(http::RV_NET_LINE_TOO_LONG.into()));
+                    }
                 }
             }
         }
@@ -653,6 +657,9 @@ impl Handles {
     pub fn read_exact(&mut self, stream: u64, count: u64) -> Answer<String> {
         let i = self.index(Opaque::TcpStream, stream)?;
         let count = usize::try_from(count).map_err(|_| Fault("read size".into()))?;
+        if count > http::RV_NET_MAX_READ {
+            return Ok(Err(http::RV_NET_COUNT_TOO_LARGE.into()));
+        }
         let mut bytes = Vec::with_capacity(count.min(1 << 20));
         while bytes.len() < count {
             if let Err(e) = self.guard_wait(i, "net::read_exact")? {
