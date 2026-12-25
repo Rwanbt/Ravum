@@ -292,6 +292,52 @@ fn migrate(old: OldState) -> State effects() {{
     });
 }
 
+/// DEC-1225-14: a state over 64 KiB swaps live when its schema is unchanged
+/// (nothing is copied), and is refused a live migration, which would copy it in
+/// the callback.
+#[test]
+fn a_large_state_swaps_live_but_is_not_snapshotted_on_the_audio_thread() {
+    let large = |gain: &str, extra: &str| {
+        format!(
+            "struct State {{ line: [f32; 20000]{extra} }}\n\
+             fn init() -> State effects() {{ return State {{ line: [0.5; 20000]{} }}; }}\n\
+             fn process_sample(state: &mut State, input: f32) -> f32 effects() {{\n    \
+             return state.line[19999] * {gain};\n}}\nfn main() -> () effects() {{}}\n",
+            if extra.is_empty() { "" } else { ", n: 0u32" }
+        )
+    };
+    let first = build("opaque-large-first", &large("1.0", ""));
+    let second = build("opaque-large-second", &large("2.0", ""));
+    let wider = build(
+        "opaque-large-wider",
+        &format!(
+            "struct Old {{ line: [f32; 20000] }}\n\
+             fn migrate(old: Old) -> State {{ return State {{ line: old.line, n: 1u32 }}; }}\n{}",
+            large("1.0", ", n: u32")
+        ),
+    );
+    let (mut editor, mut runner) = OpaqueBlock::start(load(&first)).unwrap().split();
+    assert_eq!(
+        update(&mut editor, &second).unwrap(),
+        OpaqueUpdate::Published
+    );
+    assert_eq!(
+        update(&mut editor, &wider),
+        Err(RejectReason::StateTooLargeForLiveMigration {
+            size: 80_000,
+            max: 65_536
+        })
+    );
+    let mut output = [0.0; FRAMES];
+    reset_thread_counter();
+    runner.process(&[0.0; FRAMES], &mut output);
+    assert_eq!(
+        (allocations_on_this_thread(), deallocations_on_this_thread()),
+        (0, 0)
+    );
+    assert_eq!(output, [1.0; FRAMES]);
+}
+
 #[test]
 fn same_digest_implies_the_same_c_layout_for_generated_states() {
     for count in [1, 2, 5, 9] {

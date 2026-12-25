@@ -243,6 +243,63 @@ fn the_host_gives_init_and_migrate_their_stack_from_a_small_thread() {
         .unwrap();
 }
 
+/// A shift register of three seconds at 48 kHz (576 000 bytes of state). `rt`
+/// refuses a ring index, so each sample walks the whole line.
+fn delay_line(fields: &str, init: &str, gain: &str, extra: &str) -> String {
+    format!(
+        "struct State {{ line: [f32; 144000]{fields} }}\n{extra}\n\
+         fn init() -> State effects() {{\n    return State {{ {init} }};\n}}\n\
+         fn process_sample(state: &mut State, input: f32) -> f32 effects() {{\n    \
+         let mut carry: f32 = input;\n    \
+         for i in 0usize..144000usize {{\n        let next: f32 = state.line[i];\n        \
+         state.line[i] = carry;\n        carry = next;\n    }}\n    \
+         return carry{gain};\n}}\nfn main() -> () effects() {{\n}}\n"
+    )
+}
+
+#[test]
+fn a_three_second_delay_line_loads_processes_migrates_and_survives_a_failed_migration() {
+    let dir = scratch("three-seconds");
+    let first = delay_line("", "line: [0.5; 144000]", "", "");
+    let second = delay_line(
+        ", gain: f32",
+        "line: [0.0; 144000], gain: 1.0",
+        " * state.gain",
+        "struct Old { line: [f32; 144000] }\n\
+         fn migrate(old: Old) -> State {\n    return State { line: old.line, gain: 2.0 };\n}",
+    );
+    let failing = delay_line(
+        ", gain: f32, n: u32",
+        "line: [0.0; 144000], gain: 1.0, n: 0",
+        "",
+        "struct Old { line: [f32; 144000], gain: f32 }\n\
+         fn migrate(old: Old) -> State {\n    assert(false);\n    \
+         return State { line: old.line, gain: old.gain, n: 1 };\n}",
+    );
+    let [first, second, failing] = [("line1", first), ("line2", second), ("line3", failing)]
+        .map(|(name, source)| prepare_block3(&build(&dir, name, &source)).expect("loads"));
+    assert_eq!(
+        first.layout,
+        StateLayout {
+            size: 576_000,
+            align: 4
+        }
+    );
+    let mut host = Block3Host::new(first).unwrap();
+    let mut out = [0.0f32; 4];
+    host.process(&[1.0; 4], &mut out);
+    assert_eq!(out, [0.5; 4]);
+    drop(host.replace(second).expect("migrated"));
+    host.process(&[1.0; 4], &mut out);
+    assert_eq!(out, [1.0; 4], "the line was carried, the gain added");
+    assert_eq!(
+        host.replace(failing).err(),
+        Some(RejectReason::StateMigrationFailed)
+    );
+    host.process(&[1.0; 4], &mut out);
+    assert_eq!(out, [1.0; 4], "the old block and state are still there");
+}
+
 #[test]
 fn the_dsp_gain_iir_example_block_plays_and_crossfades_on_the_native_host() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
