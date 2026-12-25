@@ -157,6 +157,20 @@ fn an_event_line_past_the_limit_closes_the_input() {
     assert_eq!(session.finish(), "{1;}");
 }
 
+/// HR-2.4: a line that is not UTF-8 is reported and ends the stream; the event
+/// after it is not delivered.
+#[test]
+fn an_event_line_that_is_not_utf8_closes_the_input() {
+    let mut session = Session::start("not-utf8", COUNTER);
+    session.events(1, "tick");
+    let input = session.input.as_mut().unwrap();
+    // The host may stop reading before the last line.
+    let _ = input.write_all(b"\xff\ntick\n");
+    let _ = input.flush();
+    session.wait_for("UTF-8");
+    assert_eq!(session.finish(), "{1;}");
+}
+
 /// A changed `State` without `migrate` is refused; the old module keeps counting.
 #[test]
 fn a_state_schema_change_is_refused() {

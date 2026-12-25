@@ -1,0 +1,14 @@
+{
+  "id": "effects/ui-refused-in-rt-entry",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt",
+    "--rt-entry",
+    "process"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "STD-22.5 / INV-05: a ui instruction reachable from a real-time entry point is refused."
+}

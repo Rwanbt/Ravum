@@ -1,0 +1,10 @@
+use std::ui;
+
+fn main() -> () effects(ui, alloc) {
+    let old = ui::node(1);
+    drop(ui::retire(old));
+    let fresh = ui::node(1);
+    ui::emit_begin(fresh);
+    ui::emit_end(fresh);
+    ui::emit_begin(old);
+}
