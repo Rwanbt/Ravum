@@ -251,13 +251,15 @@ fn dsp_init_and_migrate_may_not_recurse_or_overflow_the_stack() {
         dsp(&module(4, "0.0", &migrate("spin(old.g)"))).map(|_| ()),
         recursion
     );
-    // Result, literal and array value, each counted twice: 24 bytes per sample.
-    assert!(dsp(&module(10_000, "0.0", "")).is_ok());
-    assert_eq!(dsp(&module(11_000, "0.0", "")).map(|_| ()), stack);
+    // Result, literal and array value, each counted twice: 24 bytes per sample,
+    // so three seconds at 48 kHz fit in 4 MiB (EFF-4.15) and more does not.
+    assert!(dsp(&module(144_000, "0.0", "")).is_ok());
+    assert_eq!(dsp(&module(175_000, "0.0", "")).map(|_| ()), stack);
     let held = format!(
         "{PROCESS} fn init() -> State {{ return huge(); }} fn huge() -> State {{ return huge2(); }}
         fn huge2() -> State {{ return State {{ gain: [0.0; 100000] }}; }}"
     );
+    // Each frame of the chain holds the state.
     assert_eq!(dsp(&block("gain: [f32; 100000]", &held)).map(|_| ()), stack);
     // Only recursion and the stack: `migrate` may still allocate or panic.
     let free = "struct Old { g: f32 }

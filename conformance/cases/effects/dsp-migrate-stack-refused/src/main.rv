@@ -7,7 +7,7 @@ fn init() -> State effects() {
 }
 
 fn migrate(old: Old) -> State {
-    let history: [f32; 100000] = [old.gain; 100000];
+    let history: [f32; 300000] = [old.gain; 300000];
     State { gain: history[0] }
 }
 

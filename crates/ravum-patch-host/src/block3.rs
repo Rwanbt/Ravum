@@ -49,6 +49,19 @@ impl ExpectedAbi {
     }
 }
 
+/// Run `init` or `migrate` with the stack DSP-1.8 promises them: the caller's
+/// thread may have less (Rust threads get 2 MiB by default). Twice the promise
+/// leaves room for this crate's own frames. `false` when no thread starts.
+fn with_setup_stack(call: impl FnOnce() + Send) -> bool {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ravum-dsp-setup".to_string())
+            .stack_size(2 * ravum_protocol::dsp::DSP_SETUP_STACK_BYTES)
+            .spawn_scoped(scope, call)
+            .is_ok_and(|thread| thread.join().is_ok())
+    })
+}
+
 /// One loaded ABI 3 module.
 pub struct Block3Module {
     process: Block3Fn,
@@ -204,8 +217,14 @@ impl Block3Module {
 
     pub(crate) fn initialize(&self) -> Result<StateBuffer, RejectReason> {
         let state = StateBuffer::allocate(self.layout)?;
-        // SAFETY: the fresh buffer matches the validated module layout.
-        unsafe { (self.init)(state.ptr.as_ptr()) };
+        let (init, target) = (self.init, state.ptr.as_ptr() as usize);
+        // SAFETY: the fresh buffer matches the validated module layout, and
+        // outlives the joined thread.
+        if !with_setup_stack(move || unsafe { init(target as *mut u8) }) {
+            return Err(RejectReason::LoadFailed {
+                detail: "cannot run `ravum_state_init` on its own thread".into(),
+            });
+        }
         Ok(state)
     }
 
@@ -229,13 +248,16 @@ impl Block3Module {
                 symbol: ravum_protocol::dsp::DSP_STATE_MIGRATE_STATUS_EXPORT.into(),
             })?;
         let next = StateBuffer::allocate(self.layout)?;
-        // SAFETY: source schema was matched, buffers do not overlap, and
-        // the status is read on the same editor thread as the migration.
-        unsafe {
-            migrate(previous.ptr.as_ptr(), next.ptr.as_ptr());
-            if status() != 1 {
-                return Err(RejectReason::StateMigrationFailed);
-            }
+        let (old, new) = (previous.ptr.as_ptr() as usize, next.ptr.as_ptr() as usize);
+        let mut migrated = false;
+        // SAFETY: source schema was matched, buffers do not overlap and outlive
+        // the joined thread, and the status is read on the thread that migrated.
+        let ran = with_setup_stack(|| unsafe {
+            migrate(old as *const u8, new as *mut u8);
+            migrated = status() == 1;
+        });
+        if !(ran && migrated) {
+            return Err(RejectReason::StateMigrationFailed);
         }
         Ok(next)
     }

@@ -23,6 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RT_STACK_LIMIT: u64 = 256 * 1024;
 /// Return address, saved registers and scalar temporaries of one frame.
 const FRAME_OVERHEAD: u64 = 256;
+/// The same bound for DSP `init` and `migrate` (EFF-4.15, DEC-1225-7): they
+/// run off the audio thread, on a thread the host sizes for them.
+pub const DSP_SETUP_STACK_LIMIT: u64 = 4 * 1024 * 1024;
 /// A back end may keep a second copy of each value it builds.
 const COPY_FACTOR: u64 = 2;
 /// Bounds on the walk itself: beyond them the bound is unknown, so refused.
@@ -43,14 +46,19 @@ struct Body {
 /// Check the functions reachable from `entry`, or every function without one.
 pub fn check_rt_stack(checked: &CheckedProgram, diags: &mut DiagnosticBag, entry: Option<NodeId>) {
     match entry {
-        Some(entry) => check_from(checked, diags, &[entry]),
-        None => check_from(checked, diags, &[]),
+        Some(entry) => check_from(checked, diags, &[entry], RT_STACK_LIMIT),
+        None => check_from(checked, diags, &[], RT_STACK_LIMIT),
     }
 }
 
 /// The same checks from several roots at once, each cycle reported once; no
 /// root means every function.
-pub(crate) fn check_from(checked: &CheckedProgram, diags: &mut DiagnosticBag, roots: &[NodeId]) {
+pub(crate) fn check_from(
+    checked: &CheckedProgram,
+    diags: &mut DiagnosticBag,
+    roots: &[NodeId],
+    limit: u64,
+) {
     let mut fns = BTreeMap::new();
     collect(&checked.program.root, &mut fns);
     let roots: Vec<NodeId> = if roots.is_empty() {
@@ -61,6 +69,7 @@ pub(crate) fn check_from(checked: &CheckedProgram, diags: &mut DiagnosticBag, ro
     let mut pass = Pass {
         checked,
         diags,
+        limit,
         fns,
         bodies: BTreeMap::new(),
         recursive: BTreeMap::new(),
@@ -90,6 +99,8 @@ fn collect<'a>(module: &'a Module, out: &mut BTreeMap<NodeId, &'a FnItem>) {
 struct Pass<'a, 'd> {
     checked: &'a CheckedProgram,
     diags: &'d mut DiagnosticBag,
+    /// Bytes a root and its callees may need.
+    limit: u64,
     fns: BTreeMap<NodeId, &'a FnItem>,
     bodies: BTreeMap<NodeId, Body>,
     /// Per user type: does it hold itself?
@@ -261,11 +272,17 @@ impl<'a> Pass<'a, '_> {
             }
             let span = self.fns.get(&root).map_or(Span::dummy(), |f| f.span);
             match self.bound(root, Vec::new(), 0) {
-                Some(bytes) if bytes <= RT_STACK_LIMIT => {}
+                Some(bytes) if bytes <= self.limit => {}
                 Some(bytes) => {
+                    let rule = if self.limit == RT_STACK_LIMIT {
+                        "EFF-4.14"
+                    } else {
+                        "EFF-4.15"
+                    };
                     let message = format!(
-                        "profile `rt` bounds the stack to {RT_STACK_LIMIT} bytes; `{}` and its \
-                         callees may need {bytes} (EFF-4.14)",
+                        "profile `rt` bounds the stack to {} bytes; `{}` and its callees may \
+                         need {bytes} ({rule})",
+                        self.limit,
                         self.name(root)
                     );
                     self.refuse("E-RT-STACK", span, message);

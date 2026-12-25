@@ -562,7 +562,8 @@ pub fn dsp_contract(checked: &CheckedProgram) -> Result<DspContract, Vec<Diagnos
         .collect();
     if !off_audio.is_empty() {
         let mut stack = DiagnosticBag::new();
-        crate::rtstack::check_from(checked, &mut stack, &off_audio);
+        let limit = crate::rtstack::DSP_SETUP_STACK_LIMIT;
+        crate::rtstack::check_from(checked, &mut stack, &off_audio, limit);
         diags.extend(stack.into_vec());
     }
     let process = match process_item {
