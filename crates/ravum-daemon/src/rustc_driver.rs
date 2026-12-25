@@ -4,7 +4,8 @@
 //! Public interface only: `--emit=metadata`, `--error-format=json`,
 //! `-C incremental=<persistent dir>`. No `rustc_private`, no
 //! `RUSTC_BOOTSTRAP`, no `RUSTFLAGS`/wrapper inheritance (the child environment
-//! is scrubbed so a verdict is attributable to the declared context).
+//! is an allow-list so a verdict is attributable to the declared context), and
+//! on Linux the child's filesystem access is restricted (`sandbox`).
 //!
 //! Cancellation is real: a superseding revision sets a flag, the driver polls
 //! it and kills the child process instead of ignoring the answer afterwards.
@@ -12,6 +13,7 @@
 use crate::config::{validate_extern_name, BuildContext};
 use crate::error::{DaemonError, Result};
 use crate::revision::CancelToken;
+use crate::sandbox::Isolation;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,6 +22,9 @@ use std::time::{Duration, Instant};
 
 /// Inputs of one compiler invocation.
 pub struct DriverOptions<'a> {
+    /// Directory holding the sources of the unit; the only one the compiler
+    /// needs to read besides its toolchain and externs.
+    pub unit_dir: &'a Path,
     /// Absolute path of the crate root inside the stable compile unit.
     pub root_path: &'a Path,
     /// Directory receiving `std::rc` metadata output.
@@ -56,12 +61,21 @@ pub struct CompiledExtern {
 
 pub struct RustcDriver {
     rustc: PathBuf,
+    isolation: Option<Isolation>,
 }
 
 impl RustcDriver {
     pub fn new(rustc: impl Into<PathBuf>) -> Self {
         Self {
             rustc: rustc.into(),
+            isolation: None,
+        }
+    }
+
+    pub(crate) fn isolated(rustc: impl Into<PathBuf>, isolation: Option<Isolation>) -> Self {
+        Self {
+            isolation,
+            ..Self::new(rustc)
         }
     }
 
@@ -164,7 +178,7 @@ impl RustcDriver {
     /// be spawned or reaped; a compiler failure is a successful invocation with
     /// `success == false` (the diagnostics are the result).
     pub fn run(&self, options: &DriverOptions<'_>, token: &CancelToken) -> Result<DriverOutput> {
-        self.execute(self.args(options), options, token)
+        self.execute(self.args(options), &[], options, token)
     }
 
     /// Runs one dependent compilation with fresh extern interface artifacts.
@@ -175,31 +189,45 @@ impl RustcDriver {
         token: &CancelToken,
     ) -> Result<DriverOutput> {
         let args = self.args_with_externs(options, externs)?;
-        self.execute(args, options, token)
+        let extern_dirs: Vec<&Path> = externs
+            .iter()
+            .filter_map(|extern_input| extern_input.rmeta.parent())
+            .collect();
+        self.execute(args, &extern_dirs, options, token)
     }
 
     fn execute(
         &self,
         args: Vec<String>,
+        extern_dirs: &[&Path],
         options: &DriverOptions<'_>,
         token: &CancelToken,
     ) -> Result<DriverOutput> {
         std::fs::create_dir_all(options.out_dir)?;
-        if let Some(parent) = options.incremental_dir.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut command = crate::toolchain::rustc_process(&self.rustc);
+        std::fs::create_dir_all(options.incremental_dir)?;
+        let program = self
+            .isolation
+            .as_ref()
+            .map_or(self.rustc.as_path(), Isolation::rustc);
+        let mut command = crate::toolchain::rustc_process(program);
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env_remove("RUSTFLAGS")
-            .env_remove("RUSTC_WRAPPER")
-            .env_remove("RUSTC_WORKSPACE_WRAPPER")
-            .env_remove("RUSTC_BOOTSTRAP");
+            .stderr(Stdio::piped());
         let started = Instant::now();
-        let mut child = command.spawn().map_err(|e| {
+        let spawned = match &self.isolation {
+            Some(isolation) => {
+                let mut read = vec![options.unit_dir];
+                read.extend_from_slice(extern_dirs);
+                let write = [options.out_dir, options.incremental_dir];
+                isolation
+                    .spawn(command, &read, &write)
+                    .map(|(child, _)| child)
+            }
+            None => command.spawn(),
+        };
+        let mut child = spawned.map_err(|e| {
             DaemonError::driver(format!("cannot spawn {}: {e}", self.rustc.display()))
         })?;
         let stdout = child
@@ -318,6 +346,7 @@ mod extern_tests {
         context: &'a BuildContext,
     ) -> DriverOptions<'a> {
         DriverOptions {
+            unit_dir: root.parent().unwrap_or(root),
             root_path: root,
             out_dir,
             incremental_dir: incremental,
