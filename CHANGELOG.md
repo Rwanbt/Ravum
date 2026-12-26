@@ -7,6 +7,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Security
+- `ravum-daemon` refuses a request line longer than 16 MiB (DEC-1226-2).
+
 ### Added
 - Experimental, off by default (RFC-JIT-HEAP-STATE, `PROPOSED`):
   `HotEngine::start_experimental_heap_state` lets a JIT `HostCall` `State`
