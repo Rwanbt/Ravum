@@ -862,6 +862,23 @@ impl Facts {
         }
     }
 
+    /// Move every source span the body facts hold (T13: facts reused across
+    /// an edit that only moved text).
+    pub fn relocate_spans(&mut self, to: impl Fn(Span) -> Span) {
+        for r in self.resolutions.values_mut() {
+            if let Resolution::Local { decl, .. } = r {
+                *decl = to(*decl);
+            }
+        }
+        for p in self.own.place.values_mut() {
+            p.binding = to(p.binding);
+        }
+        self.own.bindings = std::mem::take(&mut self.own.bindings)
+            .into_iter()
+            .map(|((decl, name), id)| ((to(decl), name), id))
+            .collect();
+    }
+
     pub fn merge_reused(&mut self, old: &Facts, keep: impl Fn(NodeId) -> bool) {
         fn copy<V: Clone>(
             new: &mut BTreeMap<NodeId, V>,
@@ -1245,6 +1262,37 @@ mod tests {
             actual.own.binding_identity[&1],
             actual.own.binding_identity[&2]
         );
+    }
+
+    #[test]
+    fn relocating_spans_moves_every_span_the_body_facts_hold() {
+        let at = |start| Span {
+            file: 1,
+            start,
+            end: start + 1,
+        };
+        let mut facts = Facts::default();
+        facts.resolutions.insert(
+            1,
+            Resolution::Local {
+                name: "x".to_string(),
+                decl: at(0),
+                mutable: false,
+            },
+        );
+        facts.resolutions.insert(2, Resolution::Module);
+        facts.own.place.insert(
+            1,
+            OwnPlace {
+                binding: at(0),
+                steps: Vec::new(),
+            },
+        );
+        let id = facts.own.intern_binding(at(0), "x");
+        facts.relocate_spans(|s| at(s.start + 5));
+        assert!(matches!(facts.resolutions[&1], Resolution::Local { decl, .. } if decl == at(5)));
+        assert_eq!(facts.own.place[&1].binding, at(5));
+        assert_eq!(facts.own.bindings.get(&(at(5), "x".to_string())), Some(&id));
     }
 
     #[test]

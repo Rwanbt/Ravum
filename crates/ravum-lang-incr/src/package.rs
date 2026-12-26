@@ -3,18 +3,28 @@
 //!
 //! The loader reuses the parse of a file whose text (and `FileId`) did not
 //! change, so every `NodeId` of that file is the same as in the previous
-//! check. A function body of such a file is not checked again when:
-//! * the previous check of it is cached;
+//! check. A function body is not checked again when:
+//! * the previous check of it is cached and its ids are stable (below);
 //! * every item its facts refer to (call targets, resolved items, user types)
-//!   lies in an unchanged file — ids in an edited file may have shifted;
+//!   is a prelude type or has a stable id;
 //! * none of its identifiers names an item of an edited file whose
-//!   interface changed, appeared or disappeared (name-based, conservative).
+//!   interface changed, appeared or disappeared, nor an item whose signature
+//!   or definition leads to such a name (name-based, conservative).
 //!
 //! Its facts are copied from the previous check ([`Facts::merge_reused`]):
 //! the result is a complete `CheckedProgram`, usable by every consumer
 //! (codegen, JIT, LSP). `tests/package_cold_warm.rs` checks, over generated
 //! multi-file packages and many edits, that the diagnostics **and the
 //! facts** equal those of a full check.
+//!
+//! Ids are stable in an unchanged file, in an edited file whose tokens are
+//! the same (comments and layout only: the spans of the reused facts are
+//! moved, and a body with a diagnostic there is checked again), and, in any
+//! other edited file, up to the last item before the first changed byte.
+//!
+//! "The previous check" is the last one that succeeded: a rejected version
+//! leaves it in place, so correcting the source costs what differs from the
+//! last accepted one.
 //!
 //! Fail-closed: a full check when there is no previous complete check, when
 //! a fingerprint cannot be planned or a structural item (`use`, `mod`)
@@ -31,10 +41,11 @@ use ravum_lang_sema::facts::{
 use ravum_lang_sema::syntax::ast::{Item, ItemKind, NodeId, Program};
 use ravum_lang_sema::syntax::diag::{Diagnostic, Severity};
 use ravum_lang_sema::syntax::source::SourceMap;
-use ravum_lang_sema::syntax::Span;
+use ravum_lang_sema::syntax::token::{Token, TokenKind};
+use ravum_lang_sema::syntax::{lexer, Span};
 use ravum_lang_sema::{CheckOptions, CheckResult, CheckedProgram, Type};
 
-use crate::{fingerprint_source, FileFingerprints, ItemClass};
+use crate::{fingerprint_source, FileFingerprints, ItemClass, ItemInfo};
 
 fn file_of(id: NodeId) -> u32 {
     (id >> 32) as u32
@@ -55,13 +66,13 @@ struct FnCache {
     refs: BTreeMap<u32, NodeId>,
 }
 
-/// What the next check of the same package reuses.
+/// What the next check of the same package reuses: the last successful one.
 pub struct PackageState {
     texts: BTreeMap<u32, String>,
     fingerprints: BTreeMap<u32, Arc<FileFingerprints>>,
     /// The previous complete facts, when this state keeps them
-    /// ([`check_package`]); [`check_package_with_facts`] leaves them to the
-    /// caller.
+    /// ([`check_package`], or after a rejected check);
+    /// [`check_package_with_facts`] otherwise leaves them to the caller.
     facts: Option<Facts>,
     /// Identity of the completed check, also held by its facts.
     snapshot: Option<Arc<()>>,
@@ -162,11 +173,47 @@ fn refs_of(f: &Facts, (lo, hi): (NodeId, NodeId)) -> BTreeMap<u32, NodeId> {
         let m = if file == file_of(hi) { hi } else { NodeId::MAX };
         out.insert(file, m);
     }
-    for id in ids {
+    // Prelude types have fixed ids outside every file: they never move.
+    for id in ids.into_iter().filter(|id| file_of(*id) != u32::MAX) {
         let e = out.entry(file_of(id)).or_insert(id);
         *e = (*e).max(id);
     }
     out
+}
+
+/// The significant tokens of a file (no comments).
+fn tokens(file: u32, text: &str) -> Vec<Token> {
+    let (mut t, _) = lexer::lex(file, text, false);
+    t.retain(|t| !matches!(t.kind, TokenKind::Comment(_)));
+    t
+}
+
+/// An edited file holding the same tokens as before: where its spans went.
+struct Moved {
+    old: Vec<Token>,
+    new: Vec<Token>,
+}
+
+impl Moved {
+    fn between(file: u32, old: &str, new: &str) -> Option<Moved> {
+        let (old, new) = (tokens(file, old), tokens(file, new));
+        let same = old.len() == new.len() && old.iter().zip(&new).all(|(a, b)| a.kind == b.kind);
+        same.then_some(Moved { old, new })
+    }
+
+    fn span(&self, s: Span) -> Span {
+        let first = self.old.partition_point(|t| t.span.start < s.start);
+        let last = self.old.partition_point(|t| t.span.end < s.end);
+        match (self.old.get(first), self.old.get(last)) {
+            (Some(a), Some(b)) if a.span.start == s.start && b.span.end == s.end => Span {
+                file: s.file,
+                start: self.new[first].span.start,
+                end: self.new[last].span.end,
+            },
+            // Facts hold token-aligned spans; anything else is not moved.
+            _ => s,
+        }
+    }
 }
 
 fn type_ids(t: &Type, out: &mut BTreeSet<NodeId>) {
@@ -206,6 +253,10 @@ fn changed_names(
     for (k, n) in &new.items {
         match old_items.get(k) {
             Some(o) if o.interface == n.interface => {}
+            Some(o) if !o.variants.is_empty() || !n.variants.is_empty() => {
+                out.insert(n.name.clone());
+                out.extend(o.variants.iter().chain(&n.variants).cloned());
+            }
             Some(o) if o.class == ItemClass::Structural || n.class == ItemClass::Structural => {
                 return None
             }
@@ -214,6 +265,7 @@ fn changed_names(
                     return None;
                 }
                 out.insert(n.name.clone());
+                out.extend(n.variants.iter().cloned());
             }
         }
     }
@@ -223,9 +275,33 @@ fn changed_names(
                 return None;
             }
             out.insert(o.name.clone());
+            out.extend(o.variants.iter().cloned());
         }
     }
     Some(out)
+}
+
+/// Add to `names`, to the fixpoint, every item of the package whose signature
+/// or definition mentions one of them: a body reaches a changed type through
+/// an item it names (`g() -> S`, `S { t: T }`) without writing that type.
+fn propagate(names: &mut BTreeSet<String>, files: &BTreeMap<u32, Arc<FileFingerprints>>) {
+    // Identifier -> the items whose signature or definition mentions it.
+    let mut users: BTreeMap<&str, Vec<&ItemInfo>> = BTreeMap::new();
+    for item in files.values().flat_map(|f| f.items.values()) {
+        for r in &item.type_refs {
+            users.entry(r).or_default().push(item);
+        }
+    }
+    let mut pending: Vec<String> = names.iter().cloned().collect();
+    while let Some(name) = pending.pop() {
+        for item in users.get(name.as_str()).into_iter().flatten() {
+            for n in std::iter::once(&item.name).chain(&item.variants) {
+                if names.insert(n.clone()) {
+                    pending.push(n.clone());
+                }
+            }
+        }
+    }
 }
 
 /// Sorted, disjoint union of inclusive node ranges.
@@ -263,7 +339,9 @@ pub fn check_package(
     let old = prev.and_then(|p| p.facts.clone());
     let (result, mut state, stats, _) =
         check_package_with_facts(prev, old, program.clone(), sources, options);
-    state.facts = result.checked.as_ref().map(|c| c.facts.clone());
+    if let Some(c) = &result.checked {
+        state.facts = Some(c.facts.clone());
+    }
     (result, state, stats)
 }
 
@@ -280,10 +358,15 @@ pub fn check_package_with_facts(
     sources: &SourceMap,
     options: &CheckOptions,
 ) -> (CheckResult, PackageState, PackageStats, Option<Program>) {
-    let prev_facts = prev_facts.filter(|facts| {
+    let matches = |facts: &Facts| {
         prev.and_then(|p| p.snapshot.as_ref())
             .is_some_and(|id| Arc::ptr_eq(id, &facts.snapshot_identity()))
-    });
+    };
+    // After a rejected check the state itself holds the facts.
+    let prev_facts = prev_facts
+        .filter(matches)
+        .or_else(|| prev.and_then(|p| p.facts.clone()).filter(matches));
+    let mut moved: BTreeMap<u32, Moved> = BTreeMap::new();
     let mut fns = Vec::new();
     let mut ids = BTreeMap::new();
     let mut all_items = Vec::new();
@@ -329,7 +412,7 @@ pub fn check_package_with_facts(
             // Trap checking runs before the cached body facts are merged.
             full = Some("real-time trap check requires fresh body facts".into());
         }
-        Some(p) if p.snapshot.is_none() => full = Some("previous check had errors".into()),
+        Some(p) if p.snapshot.is_none() => full = Some("no successful previous check".into()),
         Some(_) if prev_facts.is_none() => full = Some("previous facts unavailable".into()),
         Some(p) => {
             let unchanged: BTreeSet<u32> = texts
@@ -353,6 +436,7 @@ pub fn check_package_with_facts(
                     names.extend(fp.items.values().map(|i| i.name.clone()));
                 }
             }
+            propagate(&mut names, &fingerprints);
             // T13: in an edited file, the nodes of the items that end before
             // the first changed byte keep their ids and spans (the parser
             // numbers in reading order): `bound[f]` is the largest such
@@ -363,6 +447,10 @@ pub fn check_package_with_facts(
                     continue;
                 }
                 let Some(old) = p.texts.get(f) else { continue };
+                if let Some(m) = Moved::between(*f, old, t) {
+                    moved.insert(*f, m);
+                    continue;
+                }
                 let prefix = old
                     .bytes()
                     .zip(t.bytes())
@@ -381,7 +469,9 @@ pub fn check_package_with_facts(
             }
             let stable = |id: NodeId| {
                 let f = file_of(id);
-                unchanged.contains(&f) || bound.get(&f).is_some_and(|b| id <= *b)
+                unchanged.contains(&f)
+                    || moved.contains_key(&f)
+                    || bound.get(&f).is_some_and(|b| id <= *b)
             };
             if !plannable {
                 full = Some("an edited file cannot be planned".into());
@@ -396,16 +486,25 @@ pub fn check_package_with_facts(
                     if c.direct.contains(Effect::Thread) || c.generic_link {
                         continue;
                     }
-                    if !c
-                        .refs
-                        .iter()
-                        .all(|(f, m)| unchanged.contains(f) || bound.get(f).is_some_and(|b| m <= b))
-                        || !c.callees.iter().all(|x| stable(*x))
+                    if !c.refs.iter().all(|(f, m)| {
+                        unchanged.contains(f)
+                            || moved.contains_key(f)
+                            || bound.get(f).is_some_and(|b| m <= b)
+                    }) || !c.callees.iter().all(|x| stable(*x))
                     {
                         continue;
                     }
-                    // The stable-prefix check guarantees the old body
-                    // text, including its identifier set, did not change.
+                    // Its diagnostics are not relocated.
+                    if c.diags.iter().any(|d| {
+                        moved.contains_key(&d.span.file)
+                            || d.notes
+                                .iter()
+                                .any(|n| n.span.is_some_and(|s| moved.contains_key(&s.file)))
+                    }) {
+                        continue;
+                    }
+                    // The stable-id check guarantees the old body
+                    // tokens, including its identifier set, did not change.
                     let Some(idents) = &c.identifiers else {
                         continue;
                     };
@@ -484,10 +583,13 @@ pub fn check_package_with_facts(
 
     // Complete the facts with the reused bodies'.
     let mut checked: Option<CheckedProgram> = result.checked;
-    if let (Some(c), Some(p)) = (checked.as_mut(), prev) {
+    let mut prev_facts = prev_facts;
+    if let Some(c) = checked.as_mut() {
         if !reused.is_empty() {
-            let _ = p;
-            let old = prev_facts.expect("reuse implies previous facts");
+            let mut old = prev_facts.take().expect("reuse implies previous facts");
+            if !moved.is_empty() {
+                old.relocate_spans(|s| moved.get(&s.file).map_or(s, |m| m.span(s)));
+            }
             let ranges = merged_ranges(reused.iter().map(|id| range_of(*id, &ids)));
             c.facts.merge_reused_owned(old, &ranges);
         }
@@ -498,6 +600,37 @@ pub fn check_package_with_facts(
         .iter()
         .filter(|id| prev.is_some_and(|p| p.texts.get(&file_of(**id)) != texts.get(&file_of(**id))))
         .count();
+
+    let stats = PackageStats {
+        checked_bodies: fns.len() - reused.len(),
+        reused_bodies: reused.len(),
+        reused_in_edited_files,
+        full,
+    };
+
+    // A rejected version leaves the last successful one in place.
+    if checked.is_none() {
+        if let (Some(p), Some(facts)) = (
+            prev.filter(|p| {
+                p.options.profile == options.profile && p.options.edition == options.edition
+            }),
+            prev_facts,
+        ) {
+            let kept = PackageState {
+                texts: p.texts.clone(),
+                fingerprints: p.fingerprints.clone(),
+                facts: Some(facts),
+                snapshot: p.snapshot.clone(),
+                options: p.options.clone(),
+                fns: p.fns.clone(),
+            };
+            let result = CheckResult {
+                checked,
+                diags: bag,
+            };
+            return (result, kept, stats, back);
+        }
+    }
 
     // The next state.
     let mut state = PackageState {
@@ -549,12 +682,6 @@ pub fn check_package_with_facts(
             );
         }
     }
-    let stats = PackageStats {
-        checked_bodies: fns.len() - reused.len(),
-        reused_bodies: reused.len(),
-        reused_in_edited_files,
-        full,
-    };
     (
         CheckResult {
             checked,
