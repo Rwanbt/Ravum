@@ -1,0 +1,8 @@
+{
+  "id": "types/ui-node-id-order",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-CMP"
+  ],
+  "notes": "STD-22.1: NodeId is opaque and comparable only with == and !=."
+}

@@ -30,6 +30,9 @@ jobs:
       - name: Rule -> case traceability (strict, exemptions checked)
         run: python3 tools/features_coverage.py --strict
 
+      - name: MUST statement -> FeatureId (no testable MUST left unmapped)
+        run: python3 tools/must_audit.py --strict
+
       - name: Diagnostics registry (emitted and promised directions)
         run: python3 tools/registry_audit.py
 
