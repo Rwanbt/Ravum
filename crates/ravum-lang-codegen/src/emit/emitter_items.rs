@@ -451,11 +451,60 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    /// Whether a value of the item `id` can hold a tuple wider than the arity
+    /// up to which `std` implements its traits.
+    fn holds_wide_tuple(&self, id: NodeId) -> bool {
+        let mut seen = vec![id];
+        let mut pending = self.member_types(id);
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Type::Tuple(items) if items.len() > 12 => return true,
+                Type::Tuple(items) => pending.extend(items),
+                Type::Nominal { def, args, .. } => {
+                    pending.extend(args);
+                    if !seen.contains(def) {
+                        seen.push(*def);
+                        pending.extend(self.member_types(*def));
+                    }
+                }
+                Type::Array { elem, .. }
+                | Type::Vec(elem)
+                | Type::Option(elem)
+                | Type::Slice(elem) => pending.push(elem),
+                Type::Result(a, b) => pending.extend([&**a, &**b]),
+                Type::Ref { inner, .. } => pending.push(inner),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Types of the fields and variant payloads of a struct or enum.
+    pub(super) fn member_types(&self, id: NodeId) -> Vec<&Type> {
+        let facts = &self.checked.facts;
+        let mut types: Vec<&Type> = Vec::new();
+        if let Some(info) = facts.structs.get(&id) {
+            types.extend(info.fields.iter().map(|f| &f.ty));
+        }
+        if let Some(info) = facts.enums.get(&id) {
+            for variant in &info.variants {
+                types.extend(&variant.tuple_types);
+                types.extend(variant.fields.iter().map(|f| &f.ty));
+            }
+        }
+        types
+    }
+
     pub(super) fn derive_attribute(&self, id: NodeId) -> String {
         // OWN-6.14: runtime resources implement none of these, and the checker
         // refuses every operation that would need them.
         let mut derives = if ravum_lang_sema::holds_resource(id, self.facts()) {
             Vec::new()
+        } else if self.holds_wide_tuple(id) {
+            // `std` stops these two at arity 12, the language does not (TYP-4.1).
+            // Ravum compares and prints no aggregate (TYP-7.3), so nothing
+            // generated needs them.
+            vec!["Clone"]
         } else {
             vec!["Debug", "Clone", "PartialEq"]
         };
