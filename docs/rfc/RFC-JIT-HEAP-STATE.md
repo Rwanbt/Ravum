@@ -40,6 +40,9 @@ no flag: it cannot enable the prototype.
   included, plus the kept heap must stay under `HEAP_LIMIT` (256 MiB), else the
   call faults and is rolled back. `RAVUM_GC_STRESS=1` therefore exercises no
   in-call collection of these calls.
+- **Peak memory**: after a migration the runner's previous version keeps the
+  old heap until the next adoption, on top of the live heap, the per-call copy
+  and a pending snapshot: bounded, but possibly several times `HEAP_LIMIT`.
 - Conservative scan: a scalar that looks like a live handle keeps that object.
 - HR-1.9 is unchanged: calls made between the snapshot and the adoption of a
   migrated state are lost, heap contents included.

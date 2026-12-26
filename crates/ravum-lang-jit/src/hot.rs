@@ -13,7 +13,9 @@
 //! * **Real-time side ([`RtRunner`]).** `poll` is called at a safepoint (a
 //!   block boundary): it takes the pending version, if any, with one atomic
 //!   swap. No compilation, no allocation, no deallocation, no lock, no
-//!   blocking happens on that thread: the version it leaves goes to a
+//!   blocking happens on that thread (real-time entries only: an experimental
+//!   heap-state `HostCall` runner clones its heap and takes a lock in `poll`):
+//!   the version it leaves goes to a
 //!   `retired` slot that the editor side frees (`HotEngine::collect`). If the
 //!   retired slot is still full, the swap simply waits for the next boundary.
 //! * **Rollback (HR-1.5, real-time entries only).** The runner keeps the
@@ -1178,7 +1180,8 @@ impl Drop for HotEngine {
 
 impl RtRunner {
     /// Safepoint: adopt the pending version if there is one. Wait-free, no
-    /// allocation. Returns whether the version changed.
+    /// allocation, except for an experimental heap-state `HostCall` runner,
+    /// which clones its heap under a lock. Returns whether the version changed.
     pub fn poll(&mut self) -> bool {
         self.poll_event().adopted
     }
