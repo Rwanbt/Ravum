@@ -7,7 +7,11 @@ garde son `deny` et un seul module audité peut porter `allow(unsafe_code)`.
 
 from __future__ import annotations
 
+import contextlib
+import io
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -83,6 +87,45 @@ class AuditTest(unittest.TestCase):
         del broken["crates/ravum-lang-lsp/src/lib.rs"]
         problems = unsafe_audit.audit(broken)
         self.assertTrue(any("lsp/src/lib.rs" in problem for problem in problems))
+
+class RegistryTest(unittest.TestCase):
+    LISTED = "| `crates/x/src/a.rs` | 1 | 0 | 0 |\n"
+    ONE = "// unsafe in a comment\n/* unsafe /* nested */ unsafe */\nconst S: &str = r#\"unsafe\"#;\nfn f() { unsafe { g() } }\n"
+
+    def test_the_repository_matches_its_registry(self):
+        inventory = (REPO / unsafe_audit.INVENTORY).read_text(encoding="utf-8")
+        self.assertEqual(unsafe_audit.audit_registry(unsafe_audit.every_source(REPO), inventory), [])
+
+    def test_a_listed_site_passes_and_text_is_ignored(self):
+        self.assertEqual(unsafe_audit.audit_registry({"crates/x/src/a.rs": self.ONE}, self.LISTED), [])
+
+    def test_a_new_unlisted_unsafe_fails_in_any_crate(self):
+        for crate in ("ravum-lang-jit", "ravum-lang-ir", "ravum-lang-incr", "ravum-lang-audio", "ravum-patch-host"):
+            path = f"crates/{crate}/src/new.rs"
+            problems = unsafe_audit.audit_registry({path: "fn f(p: *const u8) { let _ = unsafe { *p }; }\n"}, "")
+            self.assertTrue(any(path in problem for problem in problems), crate)
+
+    def test_an_extra_site_a_new_allow_or_a_stale_row_fails(self):
+        for content in (self.ONE + "unsafe fn h() {}\n", "#[allow(dead_code, unsafe_code)]\n" + self.ONE, "fn f() {}\n"):
+            self.assertTrue(unsafe_audit.audit_registry({"crates/x/src/a.rs": content}, self.LISTED), content)
+
+    def test_a_dropped_crate_lock_fails(self):
+        path = "crates/ravum-lang-incr/src/lib.rs"
+        problems = unsafe_audit.audit_registry({path: "//! #![forbid(unsafe_code)]\n"}, "")
+        self.assertTrue(any("expected crate attribute" in problem for problem in problems))
+
+    def test_main_fails_on_a_new_unsafe_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(REPO / "crates", root / "crates", ignore=shutil.ignore_patterns("target"))
+            for name in ("bench", "fixtures"):
+                shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns("target"))
+            (root / "docs/ffi").mkdir(parents=True)
+            shutil.copy(REPO / unsafe_audit.INVENTORY, root / unsafe_audit.INVENTORY)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(unsafe_audit.main(["--root", directory]), 0)
+                (root / "crates/ravum-lang-jit/src/sneaky.rs").write_text("unsafe fn f() {}\n", encoding="utf-8")
+                self.assertEqual(unsafe_audit.main(["--root", directory]), 1)
 
 
 if __name__ == "__main__":
