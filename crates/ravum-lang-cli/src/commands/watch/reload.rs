@@ -14,7 +14,8 @@
 //! * HR-1.3 — a module whose state schema digest differs from the current one
 //!   is refused, unless its `migrate` takes exactly the current schema
 //!   (HR-1.7); the old module keeps running;
-//! * HR-1.4 — a build failure (diagnostics, contract, rustc) changes nothing;
+//! * HR-1.4 — a build failure (diagnostics, contract, rustc) changes nothing,
+//!   and a build whose sources changed meanwhile is never activated;
 //! * HR-1.5 — a panic in `step` leaves the state of before the call (the
 //!   module restores it) and the event is replayed on the previous module.
 //!
@@ -193,8 +194,23 @@ impl Host {
         })
     }
 
-    /// A new build: accept it only if its state schema is compatible.
-    fn try_swap(&mut self, path: &Path, release: bool) {
+    /// Remove the module copies nothing can run any more.
+    fn prune(&self) {
+        let keep = [
+            Some(&self.current.binary),
+            self.previous.as_ref().map(|(binary, _)| binary),
+            self.probation.as_ref().map(|module| &module.binary),
+        ];
+        for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            if !keep.contains(&Some(&entry.path())) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// A new build: accept it only if its state schema is compatible, and only
+    /// if `fresh` says the sources did not change while it was built.
+    fn try_swap(&mut self, path: &Path, release: bool, fresh: impl FnOnce() -> bool) {
         let binary = match build(path, release, &self.dir, self.counter) {
             Ok(binary) => binary,
             Err(message) => {
@@ -205,6 +221,10 @@ impl Host {
             }
         };
         self.counter += 1;
+        if !fresh() {
+            note("sources changed during the build; discarding that result");
+            return;
+        }
         let mut next = match Module::spawn(&self.root, &binary) {
             Ok(module) => module,
             Err(message) => {
@@ -391,7 +411,8 @@ pub(crate) fn run(path: &Path, release: bool) -> i32 {
         if now != snapshot {
             snapshot = now;
             note("change detected");
-            host.try_swap(path, release);
+            host.try_swap(path, release, || source_snapshot(scan(&root)) == snapshot);
+            host.prune();
             // An edit during the build is picked up on the next tick.
             snapshot = {
                 let after = source_snapshot(scan(&root));
