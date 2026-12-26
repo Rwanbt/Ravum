@@ -15,6 +15,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- `tools/unsafe_audit.py` checks every Rust file against a counted registry in
+  `UNSAFE-INVENTORY.md`; a new unlisted `unsafe` site fails CI in any crate.
+- Fixed: the language server buffered an endless header line without limit; it
+  is now refused after 8 KiB.
 - Fixed: `watch --backend jit` could attribute the `check --dsp-block` warnings
   of a just-saved edit to the version that was already active.
 - Lowering to IR no longer scans every call of the program once per function:
