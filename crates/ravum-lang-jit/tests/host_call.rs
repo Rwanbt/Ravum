@@ -247,7 +247,8 @@ fn heap_bearing_host_state_is_refused() {
     assert!(ir.state.as_ref().unwrap().has_heap_handles);
     assert!(matches!(
         HotEngine::start(&ir, "run"),
-        Err(Refusal::EntrySignature(message)) if message.contains("run-heap handle")
+        Err(e @ Refusal::HeapState(_)) if e.to_string().starts_with("E-HR-STATE-HEAP: ")
+            && e.to_string().contains("run-heap handle")
     ));
 }
 
@@ -277,7 +278,8 @@ fn an_on_demand_entry_runs_even_if_the_state_of_another_mode_holds_heap_handles(
     // The entry that keeps the state is still refused.
     assert!(matches!(
         HotEngine::start(&ir, "run"),
-        Err(Refusal::EntrySignature(message)) if message.contains("run-heap handle")
+        Err(e @ Refusal::HeapState(_)) if e.to_string().starts_with("E-HR-STATE-HEAP: ")
+            && e.to_string().contains("run-heap handle")
     ));
 }
 

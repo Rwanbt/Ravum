@@ -13,7 +13,9 @@
 //! * **Real-time side ([`RtRunner`]).** `poll` is called at a safepoint (a
 //!   block boundary): it takes the pending version, if any, with one atomic
 //!   swap. No compilation, no allocation, no deallocation, no lock, no
-//!   blocking happens on that thread: the version it leaves goes to a
+//!   blocking happens on that thread (real-time entries only: an experimental
+//!   heap-state `HostCall` runner clones its heap and takes a lock in `poll`):
+//!   the version it leaves goes to a
 //!   `retired` slot that the editor side frees (`HotEngine::collect`). If the
 //!   retired slot is still full, the swap simply waits for the next boundary.
 //! * **Rollback (HR-1.5, real-time entries only).** The runner keeps the
@@ -29,6 +31,14 @@
 //!   call gets a fresh `OutputSink`; a non-value outcome restores
 //!   the host-owned state but reports the outcome without switching versions.
 //!
+//! # Heap state (experimental, off by default)
+//!
+//! [`HotEngine::start_experimental_heap_state`] lets a `HostCall` `State`
+//! hold run-heap handles (`String`, `Vec`): see
+//! `docs/rfc/RFC-JIT-HEAP-STATE.md` (PROPOSED). The runner owns one heap
+//! next to the state words; a call runs on a copy of both and commits them
+//! together. Real-time entries refuse such a state in every case.
+//!
 //! # Entry kinds
 //!
 //! Real-time entries are `fn(f32) -> f32`, `fn(f64) -> f64` and the stateful
@@ -38,10 +48,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use cranelift_jit::JITModule;
+use ravum_lang_ir::heap::Heap;
 use ravum_lang_ir::ir::{Function, Inst, Module, StateInfo, Ty};
 
 use crate::{compile_funcs, exec, new_jit_module, Ctx, JitError, CODE_TRAP0, DEFAULT_FUEL};
@@ -95,19 +106,24 @@ impl EntryKind {
     }
 }
 
-fn require_state<'a>(ir: &'a Module, entry: &str) -> Result<&'a StateInfo, Refusal> {
+fn require_state<'a>(
+    ir: &'a Module,
+    entry: &str,
+    heap_state: bool,
+) -> Result<&'a StateInfo, Refusal> {
     let state = ir.state.as_ref().ok_or_else(|| {
         Refusal::EntrySignature(format!(
             "{entry}: a host-owned entry declares `struct State`"
         ))
     })?;
-    if state.has_heap_handles {
-        return Err(Refusal::EntrySignature(format!(
-            "{entry}: host-owned `State` contains a run-heap handle"
-        )));
+    if state.has_heap_handles && !heap_state {
+        return Err(Refusal::HeapState(entry.to_string()));
     }
     Ok(state)
 }
+
+/// Registered code of [`Refusal::HeapState`] (`diagnostics.md` §3.6.2).
+pub const E_HR_STATE_HEAP: &str = "E-HR-STATE-HEAP";
 
 /// Why an update was refused. The running version is untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +131,10 @@ pub enum Refusal {
     EntryMissing(String),
     /// The entry signature differs from the one the host was started with.
     EntrySignature(String),
+    /// The host-owned `State` of this entry holds run-heap handles
+    /// (`String`, `Vec`, ...): the heap lives for one call, so the handles
+    /// would dangle at the next one.
+    HeapState(String),
     Invalid(String),
     Codegen(String),
     /// The schema of `struct State` changed (HR-1.3) and the module has no
@@ -131,6 +151,12 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::EntryMissing(e) => write!(f, "entry `{e}` is missing"),
             Refusal::EntrySignature(e) => write!(f, "entry `{e}` changed signature"),
+            Refusal::HeapState(e) => write!(
+                f,
+                "{E_HR_STATE_HEAP}: entry `{e}`: host-owned `State` contains a run-heap \
+                 handle (`String`, `Vec`, ...), which this JIT entry cannot keep \
+                 between calls"
+            ),
             Refusal::Invalid(e) => write!(f, "invalid IR: {e}"),
             Refusal::Codegen(e) => write!(f, "code generation failed: {e}"),
             Refusal::StateSchemaChanged { old, new } => {
@@ -179,11 +205,19 @@ impl std::ops::DerefMut for Words {
     }
 }
 
-/// The state buffers (state, pre-call backup) of one state schema.
+/// The state buffers (state, pre-call backup) of one state schema, and the
+/// heap its handles name (experimental heap state only).
 #[derive(Debug)]
 pub struct StateBufs {
     state: Words,
     backup: Words,
+    heap: Option<Box<Heap>>,
+}
+
+/// Keep only what the handles in `state` reach. The words are scanned
+/// conservatively; call it only when no compiled code is running.
+fn collect_state_heap(heap: &mut Heap, state: &[u64]) {
+    heap.collect(state.iter().copied());
 }
 
 /// One immutable version of the call table.
@@ -222,6 +256,9 @@ pub struct Mailbox {
     snapshot: Box<[AtomicU64]>,
     /// Schema id of the state in `snapshot`: the one the runner really ran.
     snapshot_schema: AtomicU64,
+    /// The heap the snapshot's handles name, copied at the same safepoint
+    /// (heap state only, hence never on a real-time thread).
+    snapshot_heap: Mutex<Option<Box<Heap>>>,
     pending: AtomicPtr<Version>,
     retired: AtomicPtr<Version>,
     /// Generation the runner executes, and the one it can roll back to (0 =
@@ -299,6 +336,8 @@ pub struct HotEngine {
     mailbox: Arc<Mailbox>,
     entry: String,
     kind: EntryKind,
+    /// `State` may hold run-heap handles (experimental, `HostCall` only).
+    heap_state: bool,
     /// Schema ids by HR-1.1 digest of `struct State`; never reused.
     schemas: BTreeMap<String, u64>,
     /// Every generation the runner holds or may still adopt.
@@ -363,6 +402,9 @@ pub struct RtRunner {
     /// before each call so a failed version cannot leave it half-written.
     state: Words,
     backup: Words,
+    /// The heap named by the handles of `state` (experimental heap state;
+    /// `None` otherwise).
+    heap: Option<Box<Heap>>,
 }
 
 fn signature(f: &Function) -> (Vec<Ty>, Ty) {
@@ -379,6 +421,26 @@ impl HotEngine {
     pub fn start_if(
         ir: &Module,
         entry: &str,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<(HotEngine, RtRunner), Refusal> {
+        Self::start_with(ir, entry, false, fresh)
+    }
+
+    /// EXPERIMENTAL prototype, not a language guarantee: like
+    /// [`HotEngine::start`], but a `HostCall` entry may keep a `State` holding
+    /// `String`/`Vec` across calls and hot swaps. Every other entry kind
+    /// refuses such a state as `start` does.
+    pub fn start_experimental_heap_state(
+        ir: &Module,
+        entry: &str,
+    ) -> Result<(HotEngine, RtRunner), Refusal> {
+        Self::start_with(ir, entry, true, || true)
+    }
+
+    fn start_with(
+        ir: &Module,
+        entry: &str,
+        experimental_heap_state: bool,
         fresh: impl FnOnce() -> bool,
     ) -> Result<(HotEngine, RtRunner), Refusal> {
         let id = ir
@@ -414,13 +476,20 @@ impl HotEngine {
             migrating: None,
             entry: entry.to_string(),
             kind,
+            heap_state: experimental_heap_state && kind == EntryKind::HostCall,
             schemas: BTreeMap::new(),
             info: BTreeMap::new(),
             published: 0,
             draining: None,
         };
         let words = if kind.has_host_state() {
-            let st = require_state(ir, entry)?;
+            let st = require_state(ir, entry, engine.heap_state)?;
+            // A zeroed word is not an object: only `init` can make one.
+            if st.has_heap_handles && ir.func_id("init").is_none() {
+                return Err(Refusal::Invalid(format!(
+                    "{entry}: a heap `State` needs `fn init() -> State`"
+                )));
+            }
             (st.size as usize).div_ceil(8).max(1)
         } else {
             1
@@ -429,8 +498,9 @@ impl HotEngine {
         // Allocated here, on the editor side, never on the real-time thread.
         let mut state = Words::zeroed(words);
         let backup = Words::zeroed(words);
+        let mut heap = engine.heap_state.then(Box::<Heap>::default);
         if kind.has_host_state() {
-            engine.run_init(ir, &version, &mut state)?;
+            engine.run_init(ir, &version, &mut state, heap.as_deref_mut())?;
         }
         engine
             .mailbox
@@ -466,6 +536,7 @@ impl HotEngine {
             },
             state,
             backup,
+            heap,
         };
         Ok((engine, runner))
     }
@@ -473,7 +544,13 @@ impl HotEngine {
     /// Run `fn init() -> State` (lowered with its result address) once into
     /// the state buffer, on the editor side. Without `init`, the state is
     /// zero.
-    fn run_init(&self, ir: &Module, v: &Version, state: &mut [u64]) -> Result<(), Refusal> {
+    fn run_init(
+        &self,
+        ir: &Module,
+        v: &Version,
+        state: &mut [u64],
+        heap: Option<&mut Heap>,
+    ) -> Result<(), Refusal> {
         let Some(id) = ir.func_id("init") else {
             return Ok(());
         };
@@ -504,6 +581,9 @@ impl HotEngine {
             roots_top: 0,
             roots_end: 0,
         };
+        if heap.is_some() {
+            sink.heap.defer_collection();
+        }
         sink.attach(&mut ctx);
         exec::call1::<usize, u8>(
             v.table[slot] as *const u8,
@@ -521,6 +601,10 @@ impl HotEngine {
             if let Err(e) = sink.out.ui.finish() {
                 return Err(Refusal::Invalid(format!("init stopped: {}", e.message())));
             }
+        }
+        if let Some(heap) = heap {
+            *heap = std::mem::take(&mut sink.heap);
+            collect_state_heap(heap, state);
         }
         Ok(())
     }
@@ -611,7 +695,9 @@ impl HotEngine {
             return Err(Refusal::EntrySignature(self.entry.clone()));
         }
         if self.kind.has_host_state() {
-            let new = require_state(ir, &self.entry)?.digest.clone();
+            let new = require_state(ir, &self.entry, self.heap_state)?
+                .digest
+                .clone();
             let old = self.target_digest().unwrap_or_default();
             if new != old {
                 return self.begin_migration(ir, old, new, fresh);
@@ -670,16 +756,8 @@ impl HotEngine {
         // (DSP, UI host calls) need it handle-free; an on-demand entry
         // (`main`, `check`) never sees that buffer, even if the module
         // declares a `State` for another mode.
-        if let Some(state) = ir.state.as_ref().filter(|_| self.kind.has_host_state()) {
-            if state.has_heap_handles {
-                return Err(Refusal::EntrySignature(format!(
-                    "{}: host-owned `State` contains a run-heap handle",
-                    self.entry
-                )));
-            }
-        }
         if self.kind.has_host_state() {
-            let st = require_state(ir, &self.entry)?;
+            let st = require_state(ir, &self.entry, self.heap_state)?;
             // Structural validation already bounds the alignment; this keeps
             // the historical diagnostic text for a state wider than the host
             // buffer's 16-byte alignment.
@@ -817,7 +895,8 @@ impl HotEngine {
         self.live.insert(generation, used);
         let entry_slot = self.slots[&self.entry];
         let digest = if self.kind.has_host_state() {
-            Some(require_state(ir, &self.entry)?.digest.clone())
+            let state = require_state(ir, &self.entry, self.heap_state)?;
+            Some(state.digest.clone())
         } else {
             None
         };
@@ -879,7 +958,7 @@ impl HotEngine {
             }
             self.draining = None;
         }
-        let st = require_state(ir, &self.entry)?;
+        let st = require_state(ir, &self.entry, self.heap_state)?;
         let migrate = ir.func_id("migrate").expect("checked above");
         let migrate_fn = &ir.functions[migrate as usize];
         if migrate_fn.params != 2
@@ -926,6 +1005,12 @@ impl HotEngine {
             return Ok(());
         }
         let (mut version, ir, _) = self.migrating.take().expect("checked above");
+        let old_heap = self
+            .mailbox
+            .snapshot_heap
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         // The runner may have adopted or rolled back a version since the
         // request: `migrate` only reads the schema it was compiled for.
         let from = ir.migrate_from.as_ref().map(|m| m.digest.as_str());
@@ -972,6 +1057,14 @@ impl HotEngine {
             roots_top: 0,
             roots_end: 0,
         };
+        if self.heap_state {
+            // `migrate` reads and may move objects of a copy of the heap; the
+            // runner keeps the original until it adopts this version.
+            sink.heap = *old_heap.ok_or_else(|| {
+                Refusal::Invalid("the heap of the state snapshot is missing; retry".into())
+            })?;
+            sink.heap.defer_collection();
+        }
         sink.attach(&mut ctx);
         exec::call2::<usize, usize, u8>(
             version.table[slot] as *const u8,
@@ -997,10 +1090,16 @@ impl HotEngine {
                 )));
             }
         }
+        let heap = self.heap_state.then(|| {
+            let mut heap = Box::new(std::mem::take(&mut sink.heap));
+            collect_state_heap(&mut heap, &state);
+            heap
+        });
         drop(sink);
         version.bufs = Some(StateBufs {
             backup: Words::zeroed(words),
             state,
+            heap,
         });
         if !fresh() {
             return Err(Refusal::Invalid("source changed during migration".into()));
@@ -1081,7 +1180,8 @@ impl Drop for HotEngine {
 
 impl RtRunner {
     /// Safepoint: adopt the pending version if there is one. Wait-free, no
-    /// allocation. Returns whether the version changed.
+    /// allocation, except for an experimental heap-state `HostCall` runner,
+    /// which clones its heap under a lock. Returns whether the version changed.
     pub fn poll(&mut self) -> bool {
         self.poll_event().adopted
     }
@@ -1098,6 +1198,14 @@ impl RtRunner {
                 self.mailbox.snapshot[i].store(self.state[i], SeqCst);
             }
             self.mailbox.snapshot_len.store(n as u64, SeqCst);
+            if let Some(heap) = &self.heap {
+                // Allocates and locks: only a `HostCall` runner has a heap.
+                *self
+                    .mailbox
+                    .snapshot_heap
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(heap.clone());
+            }
             self.mailbox
                 .snapshot_schema
                 .store(self.current.schema, SeqCst);
@@ -1154,6 +1262,7 @@ impl RtRunner {
         Some(StateBufs {
             state: std::mem::replace(&mut self.state, b.state),
             backup: std::mem::replace(&mut self.backup, b.backup),
+            heap: std::mem::replace(&mut self.heap, b.heap),
         })
     }
 
@@ -1361,6 +1470,11 @@ impl RtRunner {
         let state = &mut self.state;
         let backup = &mut self.backup;
         let current = &self.current;
+        // The call works on a copy: the kept heap changes only on success.
+        if let Some(heap) = &self.heap {
+            sink.heap = Heap::clone(heap);
+            sink.heap.defer_collection();
+        }
         sink.attach(ctx);
         let attempted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             backup.copy_from_slice(state);
@@ -1392,6 +1506,9 @@ impl RtRunner {
         };
         if !matches!(outcome, ravum_lang_ir::interp::RunOutcome::Value(_)) {
             state.copy_from_slice(backup);
+        } else if let Some(heap) = &mut self.heap {
+            **heap = std::mem::take(&mut sink.heap);
+            collect_state_heap(heap, state);
         }
         let outcome = crate::with_note(outcome, &sink.out);
         (outcome, sink.out)
@@ -1426,9 +1543,20 @@ impl RtRunner {
         &self.state
     }
 
+    /// Bytes and objects the experimental heap state keeps (`None` without it).
+    pub fn state_heap_usage(&self) -> Option<(usize, usize)> {
+        self.heap.as_ref().map(|h| (h.bytes(), h.live_objects()))
+    }
+
     /// Restore a host-owned state snapshot after a rejected non-real-time
     /// transaction. The schema must be the one this runner currently holds.
+    ///
+    /// Panics with a heap state: the words alone are not a snapshot of it.
     pub fn restore_state_words(&mut self, words: &[u64]) {
+        assert!(
+            self.heap.is_none(),
+            "state words do not restore a heap state"
+        );
         assert_eq!(words.len(), self.state.len(), "state schema changed");
         self.state.copy_from_slice(words);
     }
