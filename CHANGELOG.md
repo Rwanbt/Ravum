@@ -15,6 +15,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- Fixed: tuples wider than `std` or the reload prelude handle were accepted by
+  `check` and then failed in `rustc`: 13 or more elements inside a struct or
+  enum (`build`), 7 or more elements in a reload `State` (`watch --reload`).
 - Fixed: LSP diagnostics of a file that is not open were never cleared, even
   once fixed on disk or removed from the package.
 - Incremental check of a package (`watch`, language server) re-checks less

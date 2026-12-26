@@ -49,6 +49,7 @@ impl Emitter<'_> {
         if module.id != self.checked.program.root.id {
             return Ok(());
         }
+        self.emit_wide_tuple_canon(buf, &types);
         buf.blank();
         let state = self.type_path(contract.state.def)?;
         let (old, old_schema, migrate) = match &contract.migrate {
@@ -70,6 +71,64 @@ impl Emitter<'_> {
         buf.indent -= 1;
         buf.line("}");
         Ok(())
+    }
+
+    /// The prelude implements `RvCanon` for tuples up to arity 6; wider ones
+    /// that the schema holds are implemented here, once per arity.
+    fn emit_wide_tuple_canon(&self, buf: &mut Buf, defs: &[NodeId]) {
+        let mut pending: Vec<&Type> = defs.iter().flat_map(|d| self.member_types(*d)).collect();
+        let mut arities = std::collections::BTreeSet::new();
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Type::Tuple(items) => {
+                    if items.len() > 6 {
+                        arities.insert(items.len());
+                    }
+                    pending.extend(items);
+                }
+                Type::Array { elem, .. } | Type::Vec(elem) | Type::Option(elem) => {
+                    pending.push(elem)
+                }
+                Type::Result(a, b) => pending.extend([&**a, &**b]),
+                Type::Nominal { args, .. } => pending.extend(args),
+                _ => {}
+            }
+        }
+        for arity in arities {
+            let names: Vec<String> = (0..arity).map(|i| format!("T{i}")).collect();
+            let bounds: Vec<String> = names
+                .iter()
+                .map(|n| format!("{n}: crate::RvCanon"))
+                .collect();
+            let tuple = format!("({})", names.join(", "));
+            buf.blank();
+            buf.line(&format!(
+                "impl<{}> crate::RvCanon for {tuple} {{",
+                bounds.join(", ")
+            ));
+            buf.line("fn rv_put(&self, out: &mut String) {");
+            let values: Vec<String> = (0..arity).map(|i| format!("v{i}")).collect();
+            buf.line(&format!("let ({}) = self;", values.join(", ")));
+            buf.line("out.push('(');");
+            for value in &values {
+                buf.line(&format!(
+                    "crate::RvCanon::rv_put({value}, out); out.push(';');"
+                ));
+            }
+            buf.line("out.push(')');");
+            buf.line("}");
+            buf.line("fn rv_get(input: &mut crate::RvReader) -> Result<Self, String> {");
+            buf.line("input.expect('(')?;");
+            for (value, name) in values.iter().zip(&names) {
+                buf.line(&format!(
+                    "let {value} = <{name} as crate::RvCanon>::rv_get(input)?; input.expect(';')?;"
+                ));
+            }
+            buf.line("input.expect(')')?;");
+            buf.line(&format!("Ok(({}))", values.join(", ")));
+            buf.line("}");
+            buf.line("}");
+        }
     }
 
     fn type_path(&self, def: NodeId) -> Result<String, CodegenError> {
