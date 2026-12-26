@@ -1,0 +1,48 @@
+{
+ "01_lex_string.rv": [
+  "unterminated string"
+ ],
+ "02_parse_semi.rv": [
+  "missing ; line 2",
+  "missing ; line 3"
+ ],
+ "03_parse_cascade.rv": [
+  "missing ) in signature"
+ ],
+ "04_unknown_name.rv": [
+  "misspelt callee"
+ ],
+ "05_type_mismatch.rv": [
+  "bool returned as i64"
+ ],
+ "06_use_after_move.rv": [
+  "second move of s"
+ ],
+ "07_effect_undeclared.rv": [
+  "missing effects(io) (one root cause)"
+ ],
+ "08_multi_phase.rv": [
+  "unknown name in a",
+  "type error in b"
+ ],
+ "09_top_level_masks.rv": [
+  "unknown type in struct",
+  "type error in b"
+ ],
+ "10_missing_main.rv": [
+  "no main"
+ ],
+ "11_missing_field.rv": [
+  "missing field y",
+  "unknown field z"
+ ],
+ "12_unknown_type_uses.rv": [
+  "type Foo does not exist (one root cause)"
+ ],
+ "pkg_module_error": [
+  "bool returned as i64 in module util"
+ ],
+ "pkg_bad_edition": [
+  "unsupported edition"
+ ]
+}

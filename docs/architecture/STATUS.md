@@ -1,4 +1,4 @@
-# Statut architectural — Ravum (mise à jour 2026-12-24)
+# Statut architectural — Ravum (mise à jour 2026-12-25)
 
 > **Deux lignes de travail, deux statuts — ne pas mélanger leurs chiffres.**
 >
@@ -8,10 +8,10 @@
 > 2. **Langage Core 1.0** (`crates/ravum-lang-*`) : compilateur réel, **fusionné
 >    dans `main` le 2026-11-12** (PR #101 → `dev` `a2b8db5`, puis PR #104 →
 >    `main` `94f3ac4`), cible décidée **D2 « production ready »**. Mesuré sur
->    `dev` `c08800e` (Linux x86_64, rustc 1.95.0) : conformance
->    **903 cas : 901 PASS / 0 FAIL / 2 SKIP**, `build_verified: true`, workspace
->    **2785 passés / 0 échec / 24 ignorés**, parité des trois moteurs 205/205
->    (3 refus). C'est un sous-ensemble Core 1.0 **DRAFT** : ADR-001, 003, 010 et
+>    `dev` `592b4b8` (CI Linux, rustc 1.95.0) : conformance
+>    **921 cas : 919 PASS / 0 FAIL / 2 SKIP**, `build_verified: true`, workspace
+>    **2802 passés / 0 échec / 24 ignorés** ; parité des trois moteurs 205/205
+>    (3 refus) mesurée à `c08800e`, non rejouée ([baseline](../reports/G0-BASELINE-2026-12-25.md)). C'est un sous-ensemble Core 1.0 **DRAFT** : ADR-001, 003, 010 et
 >    017 `ACCEPTED`, aucun tag, aucune release, aucun audit externe ; le
 >    Go/No-Go (T12) reste humain. Registre canonique des gates T0–T19 :
 >    [CORE-1.0-GATE-MATRIX.md](../roadmap/CORE-1.0-GATE-MATRIX.md) ; seuils de
@@ -32,7 +32,7 @@
 | MVP-0d / Lot B — overlays | **Prototype testé, partiel** : `BaseSnapshot` content-adressée, overlays privés, intégration tout ou rien, CAS de base, conflits de chemin refusés, 9 tests dont concurrence 8 threads ; stockage mesuré −92,0 % vs 8 copies complètes ; **publication Git non branchée**, campagne A/B/C/D non exécutée — [MVP-0d-overlays](../mvp/MVP-0d-overlays.md) |
 | MVP-0d / Lot C — groupement adaptatif | **Implémenté et mesuré** (trace synthétique) : fenêtre bornée 10–100 ms, croissance sur densité, rétrécissement sur rareté ; fixe 0/50/100 = 12/4/4 lots, attente 200/360/510 ms ; adaptative = 4 lots / 450 ms — [MVP-0d-batch-window](../mvp/MVP-0d-batch-window.md) |
 | MVP-0d / Lot D — projets représentatifs | **`NOT_RUN`** : aucun corpus externe exécuté pendant ce cycle — [rapport](../mvp/MVP-0d-REPORT.md) |
-| Langage Core 1.0 (`ravum-lang`) | **Intégré à `main` depuis le 2026-11-12** : lexer/parser, résolution, typage, ownership, effets, codegen Rust, IR, JIT, CLI, LSP. Mesures à `c08800e` : conformance 901 PASS / 0 FAIL / 2 SKIP, `build_verified: true` (périmètre 346/346), workspace 2785 passés / 0 échec / 24 ignorés. Sous-ensemble **DRAFT** : audit externe et Go/No-Go absents, aucun `PROVED`, aucune release. Gates : [matrice](../roadmap/CORE-1.0-GATE-MATRIX.md) §2 |
+| Langage Core 1.0 (`ravum-lang`) | **Intégré à `main` depuis le 2026-11-12** : lexer/parser, résolution, typage, ownership, effets, codegen Rust, IR, JIT, CLI, LSP. Mesures à `592b4b8` : conformance 919 PASS / 0 FAIL / 2 SKIP, `build_verified: true` (périmètre 349/349), workspace 2802 passés / 0 échec / 24 ignorés. Sous-ensemble **DRAFT** : audit externe et Go/No-Go absents, aucun `PROVED`, aucune release. Gates : [matrice](../roadmap/CORE-1.0-GATE-MATRIX.md) §2 |
 | Outil Rust MVP-0a (M1) | **Implémenté, expérimental** : boucle analyse → build → vérification → hot patch, voir [docs/mvp/architecture.md](../mvp/architecture.md) |
 | Hot swap natif (une entrée `f64 -> f64`) | **Démontré** par tests et démonstration ; migration d'état **non** implémentée |
 | MVP-0b / L0 — audit et baseline | **Fait** : 139/139 tests reproduits, démonstrations M1–M4 reproduites, risques R1–R10 publiés — [MVP-0b-audit.md](../mvp/MVP-0b-audit.md) |
@@ -82,7 +82,9 @@
 - Cible P0-A « diagnostic p95 < 50 ms sur code modifié » **non atteinte** ; cible
   « petit patch p95 < 500 ms » non re-mesurée de bout en bout.
 - Côté **langage** (`ravum-lang`), la latence est **mesurée** mais la cible P0-A
-  n'est **pas atteinte** au-delà de ~1k lignes : didChange LSP en processus p95
+  n'était **pas atteinte** au-delà de ~1k lignes le 20 décembre (mesure plus
+  récente à `1959cf1` : p95 3,9 / 23,5 / 79,7 ms,
+  [T10](../reports/T10-2026-12-23.md)) : didChange LSP en processus p95
   11,9 ms (1k lignes), 75,6 ms (5k), 753 ms (36k) ; le chemin incrémental T13 est
   plus lent que la revérification complète (×4,7 à 36k). Mesure locale, corpus
   synthétiques, sans transport LSP

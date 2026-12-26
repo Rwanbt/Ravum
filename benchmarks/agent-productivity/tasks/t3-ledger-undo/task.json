@@ -1,0 +1,14 @@
+{
+ "id": "t3-ledger-undo",
+ "category": "feature+dependent-functions",
+ "visible": [
+  {
+   "args": [
+    "dep:10",
+    "undo"
+   ],
+   "stdout": "10\n0\napplied 0\nrejected 0\n",
+   "exit": 0
+  }
+ ]
+}

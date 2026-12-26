@@ -6,6 +6,32 @@
 > (vague 3 : décisions S1–S8 et A1–A5 du responsable enregistrées ; `D2`, `D4`,
 > `D9`, `T12`, `D-2026-11-14-6` et `D-2026-11-14-7` restent ouvertes).
 
+## Registre courant des décisions ouvertes — 2026-12-25
+
+Seule liste à jour des questions qui attendent le responsable (SHA `592b4b8`).
+Les sections suivantes sont l'historique. Une décision tranchée n'est pas
+rouverte sans preuve nouvelle.
+
+Depuis (2026-12-26) : `feat/net-timeouts` est fusionnée dans `dev` (PR #375) ; les
+mesures de H-8 sont consignées dans
+[`DECISIONS-2026-12-25.md`](docs/decision/DECISIONS-2026-12-25.md). DEC-1225-12
+reste non implémentée. H-4 et H-5 : la limite d'état DSP est passée de 64 Kio à
+4 Mio (DEC-1225-14, PR #377).
+
+| ID | Problème | Décision existante | Options (pour / contre) | Mesures | Recommandation | Bloqué | Si reporté |
+|---|---|---|---|---|---|---|---|
+| H-1 (HR-1.9) | Une migration JIT perd les mises à jour faites entre la copie et l'adoption | DEC-1225-3 : accepté et documenté | a) garder (simple, perte non bornée) ; b) mode transactionnel par point sûr, journal ou rattrapage (sans perte, complexité, pause) ; c) refuser la migration sous trafic (sûr, gêne l'édition) | écart instantané→adoption d'un bloc DSP ([T16](docs/reports/T16-NATIVE-HOT-SWAP.md) §9) ; rien sous trafic applicatif | garder pour 1.0 ; juger (b) sur RFC et prototype mesurés | aucune tâche 1.0 | la perte reste, documentée |
+| H-2 (RFC GC) | [`RFC-IR-HEAP-RECLAIM`](docs/rfc/RFC-IR-HEAP-RECLAIM.md) est implémentée mais `PROPOSED` | DEC-1224-2 : la mémoire du JIT doit être libérée avant 1.0 | a) ratifier (conforme au code, balayage conservateur) ; b) ratifier après mesures de pauses et de longue durée ; c) libération par durées de vie (déterministe, tout oubli = usage après libération) | pauses et croissance longue : non mesurées | (b) | ratification ; Go/No-Go | code fusionné sans décision normative |
+| H-3 (état avec tas sous JIT) | `State` avec `String`/`Vec` refusé par le JIT à chaud | aucune ; [proposition](docs/design/HEAP-STATE-PROPOSAL-2026-11-29.md) `PROPOSED`, antérieure à la récupération du tas | A1 tas de session (naturel ; `migrate` des textes à définir) ; A2 stockage hôte explicite (contrôlable ; API `std` nouvelle) ; A3 rien de durable (sûr ; pas de liste persistante) | aucune | A1 en prototype désactivé par défaut, sur RFC | états riches sous JIT | refus actuel (fail-closed) |
+| H-4 (temps réel) | Quelles garanties annoncer sous `rt` | DEC-1225-1, 5, 7 : pas de récursion, pile bornée ; boucles à la charge de l'hôte ; DSP3-3 : état ≤ 64 Kio | a) statu quo ; b) boucles statiquement bornées et budget (plus fort, restreint le langage) ; c) état DSP plus grand (délais longs, budget mémoire hôte). Aucune garantie hard-RT dans les trois cas | [T16](docs/reports/T16-NATIVE-HOT-SWAP.md) §10 ; maximum observé, pas un WCET | (a) pour 1.0 ; (b) et (c) sur mesures | RFC de toute garantie nouvelle | limites publiées |
+| H-5 (ressources) | Pas de politique unique des limites (tas, pile, état, réseau, fichiers) | DEC-1225-2, 6, 7, 11 ; DSP3-3 ; `HEAP_LIMIT` ; pile de 256 Mio du binaire publié | a) valeurs fixes au cas par cas ; b) tableau normatif unique ; c) limites configurables (souple ; surface et parité en plus) | aucune mesure comparative | (b) sans changer de valeur | rien | valeurs dispersées |
+| H-6 (D9, clé) | Aucune clé de signature ni ancre de confiance | D9 reportée ; [`KEY-CUSTODY.md`](docs/release/KEY-CUSTODY.md) | A poste du mainteneur ; B machine hors ligne ; C jeton matériel ; D service distant (détail dans le document) | mécanisme `sshsig` qualifié avec une clé de démonstration | B avec secours hors ligne | T11 ; release signée | aucune release signée |
+| H-7 (T12, Go/No-Go) | Publier ou non une version candidate | DEC-1223-10 : audit externe non requis | a) No-Go tant que les mesures au SHA candidat manquent ; b) Go candidat interne avec limites listées ; c) Go production (non étayé : T10, T11 `PARTIAL`) | [baseline](docs/reports/G0-BASELINE-2026-12-25.md) | (a) | release, `main` | pas de release |
+| H-8 (DEC-1225-12) | Récursion trop profonde hors `rt` : arrêt brutal du binaire publié | DEC-1225-12 : faute propre voulue ; **non implémentée**, seuil de coût de 5 % dépassé par l'essai | 1) contrôle en ligne sauf fonctions finissant par un appel en release (trou restant) ; 2) idem limité aux fonctions récursives ; 3) page de garde et signal (coût nul ; `unsafe` par système) ; 4) processus parent (ne couvre pas le binaire livré) ; 5) documenter | 1 à 4 % (en ligne, casse l'appel terminal), +50 % (hors ligne), ×19 en récursion terminale ; mesures du 25/12 sur machine chargée, consignées sur `feat/net-timeouts` (`5598e69`), pas dans `dev` | 2, après mesure ; sinon 5 | robustesse du binaire publié | EXPR-6.10 inchangée |
+
+Petit reste, sans tâche bloquée : dépendance `mio`/`polling` (RFC-ASYNC-NET-1
+point 4) ; ratification des ADR et RFC restés `PROPOSED` (D2).
+
 ## 0. Réponses du responsable — 2026-11-11 (soirée)
 
 Les sections D1…D13 ci-dessous restent le **dossier d'instruction** (contexte,
@@ -373,8 +399,8 @@ Le tableau garde les constats d'avant ces décisions.
 | P-7 | IRS-6 : un programme qui ne rend jamais la main ne reçoit pas de remplacement à chaud | Garder le remplacement entre deux exécutions pour 1.0 | IRS-6 reste partiel |
 | P-8 | FFI au-delà du lot 1 ([RFC-IR-NATIVE-HOST](docs/rfc/RFC-IR-NATIVE-HOST.md), questions 2 à 4) | Voir la RFC | Appels `extern` refusés par l'IR et le JIT |
 
-Restent aussi ouverts : `D2` (ratification), `D4` (audit externe), `D9` (clé
-de signature) et `T12` (Go/No-Go).
+Restent aussi ouverts : `D2` (ratification), `D9` (clé de signature) et `T12`
+(Go/No-Go). `D4` a été tranchée le même jour (DEC-1223-10).
 
 Limite connue sans décision attendue : le binaire publié exécute le code
 utilisateur sur une pile de 256 Mio (hôtes 64 bits, hors programmes

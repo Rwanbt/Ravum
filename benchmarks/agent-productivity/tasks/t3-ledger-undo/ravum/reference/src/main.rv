@@ -1,0 +1,68 @@
+use std::env;
+use std::io;
+use std::string;
+
+struct Account {
+    balance: i64,
+    applied: i64,
+    rejected: i64,
+    history: Vec<i64>,
+}
+
+fn apply(account: &mut Account, delta: i64) {
+    if account.balance + delta < 0 {
+        account.rejected = account.rejected + 1;
+        return;
+    }
+    account.balance = account.balance + delta;
+    account.applied = account.applied + 1;
+    account.history.push(delta);
+}
+
+fn undo(account: &mut Account) {
+    match account.history.pop() {
+        Some(delta) => {
+            account.balance = account.balance - delta;
+            account.applied = account.applied - 1;
+        }
+        None => {
+            account.rejected = account.rejected + 1;
+        }
+    }
+}
+
+fn handle(account: &mut Account, op: &str) -> Result<(), Error> {
+    if op == "undo" {
+        undo(account);
+        return Ok(());
+    }
+    match op.strip_prefix("dep:") {
+        Some(n) => {
+            apply(account, string::parse_i64(&n)?);
+            Ok(())
+        }
+        None => match op.strip_prefix("wd:") {
+            Some(n) => {
+                apply(account, 0 - string::parse_i64(&n)?);
+                Ok(())
+            }
+            None => Err(Error::new("unknown operation")),
+        },
+    }
+}
+
+fn main() -> Result<(), Error> {
+    let args = env::args();
+    let mut account = Account { balance: 0, applied: 0, rejected: 0, history: Vec::new() };
+    let mut i: usize = 1;
+    while i < args.len() {
+        handle(&mut account, &args[i])?;
+        io::println(&account.balance.to_string());
+        i = i + 1;
+    }
+    io::print("applied ");
+    io::println(&account.applied.to_string());
+    io::print("rejected ");
+    io::println(&account.rejected.to_string());
+    Ok(())
+}

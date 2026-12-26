@@ -1,0 +1,13 @@
+{
+ "id": "t1-cart-defect",
+ "category": "logic-defect",
+ "visible": [
+  {
+   "args": [
+    "1:1000"
+   ],
+   "stdout": "1000\n0\n500\n1500\n",
+   "exit": 0
+  }
+ ]
+}

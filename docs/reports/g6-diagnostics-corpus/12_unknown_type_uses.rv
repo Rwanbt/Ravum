@@ -1,0 +1,10 @@
+fn f(a: Foo) -> Foo effects() {
+    return a;
+}
+
+fn g(b: Foo) -> Foo effects() {
+    return b;
+}
+
+fn main() -> () effects() {
+}
