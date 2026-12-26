@@ -57,9 +57,10 @@ Preuve que l'absence est explicite : `unknown_request_returns_method_not_found`.
    prend quelques millisecondes. Conséquence : aucun résultat périmé ne peut être
    publié, puisqu'il n'y a pas deux analyses concurrentes. Limite : pas de
    scalabilité à un très gros espace de travail en un seul paquet.
-4. **Diagnostics identiques supprimés.** Un `publishDiagnostics` dont l'ensemble
-   est inchangé n'est pas réémis. Un client ne doit donc pas attendre une
-   notification après chaque frappe.
+4. **Publications identiques supprimées.** Un document ouvert porte la
+   `version` analysée et est republié à chaque nouvelle version. Un fichier non
+   ouvert n'est republié que si son ensemble change ; corrigé ou sorti du
+   paquet, il reçoit une liste vide.
 5. **Refus plutôt que devinette.** Sans fait du checker pour la position du
    curseur, la fonctionnalité renvoie `null` au lieu d'une destination plausible
    mais fausse.

@@ -63,6 +63,14 @@ because the target is only meaningful on the corpus, the edit count and the
 profile it was measured on. Figures are published in
 `docs/qualification/LSP.md`.
 
+Development-loop comparison
+---------------------------
+`--devloop base.csv candidate.csv`, repeated for at least two alternated runs on
+the same machine, compares the `summary.csv` of `benchmarks/devloop`: a series
+fails when its p95 is more than 10 % above the base in every pair, or when the
+candidate did not measure it. Non-qualifying inputs and series that cannot be
+compared are reported as warnings.
+
 Exit codes: 0 all ceilings and targets hold, 1 at least one ceiling or target is
 exceeded (or the baseline/measurement is incomplete), 2 invalid input.
 
@@ -74,6 +82,7 @@ the compiler.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import sys
@@ -96,6 +105,12 @@ LSP_LARGE_LINES = 5110
 LSP_LARGE_P95_MS = 150.0
 LSP_EDITS = 20
 LSP_PROFILE = "release"
+
+# Development-loop comparison (benchmarks/devloop): a regression is a p95 more
+# than 10 % above the base, confirmed by every pair (at least two).
+DEVLOOP_FACTOR = 1.10
+DEVLOOP_PAIRS = 2
+DEVLOOP_METRICS = ("wall_ms", "observed_ms")
 
 
 def _read(path: Path) -> dict:
@@ -432,6 +447,59 @@ def evaluate_lsp(
     return rows, violations
 
 
+def _devloop_p95(path: Path, warnings: list[str]) -> dict[str, float]:
+    """`summary.csv` of the devloop harness, p95 per measured series.
+
+    Non-qualifying inputs and series without a p95 are reported in `warnings`.
+    """
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        series: dict[str, float] = {}
+        for row in rows:
+            if row["metric"] not in DEVLOOP_METRICS:
+                continue
+            name = "/".join(row[key] for key in ("group", "corpus", "profile", "scenario", "metric"))
+            if row["p95"]:
+                series[name] = float(row["p95"])
+            else:
+                warnings.append(f"devloop {name}: skipped, no p95 in {path}")
+        if any(row.get("qualifying") != "True" for row in rows):
+            warnings.append(f"devloop {path}: non-qualifying input, the verdict is indicative only")
+    except FileNotFoundError:
+        raise SystemExit(f"timings_gate: {path} does not exist") from None
+    except (KeyError, TypeError, ValueError):
+        raise SystemExit(f"timings_gate: {path} is not a devloop summary.csv") from None
+    if not series:
+        raise SystemExit(f"timings_gate: {path} has no p95 series")
+    return series
+
+
+def evaluate_devloop(pairs: list[tuple[Path, Path]], warnings: list[str] | None = None) -> list[str]:
+    """Violations for series whose candidate p95 regresses in **every** pair.
+
+    Each pair is (base, candidate), measured alternately on the same machine.
+    A series of the base that the candidate did not measure is a violation.
+    """
+    if len(pairs) < DEVLOOP_PAIRS:
+        raise SystemExit(f"timings_gate: the devloop check needs {DEVLOOP_PAIRS} base/candidate pairs")
+    notes: list[str] = []
+    loaded = [(_devloop_p95(base, notes), _devloop_p95(candidate, notes)) for base, candidate in pairs]
+    in_base = set().union(*(base for base, _ in loaded))
+    for name in sorted(set().union(*(candidate for _, candidate in loaded)) - in_base):
+        notes.append(f"devloop {name}: skipped, absent from the base runs")
+    if warnings is not None:
+        warnings.extend(dict.fromkeys(notes))
+    violations: list[str] = []
+    for name in sorted(set().union(*(base for base, _ in loaded))):
+        if any(name in base and name not in candidate for base, candidate in loaded):
+            violations.append(f"devloop {name}: missing from a candidate run")
+        elif all(name in base and candidate[name] > base[name] * DEVLOOP_FACTOR for base, candidate in loaded):
+            figures = ", ".join(f"{base[name]:g} -> {candidate[name]:g} ms" for base, candidate in loaded)
+            violations.append(f"devloop {name}: p95 regressed by more than 10 % in every pair ({figures})")
+    return violations
+
+
 def _report(
     rows: list[dict],
     violations: list[str],
@@ -551,12 +619,20 @@ def main(argv: list[str] | None = None) -> int:
         default=LSP_LARGE_P95_MS,
         help=f"large-corpus p95 target in ms, inclusive (default {LSP_LARGE_P95_MS:g})",
     )
+    parser.add_argument(
+        "--devloop",
+        type=Path,
+        nargs=2,
+        action="append",
+        metavar=("BASE_CSV", "CANDIDATE_CSV"),
+        help="devloop summary.csv pair; repeat at least twice (alternated runs)",
+    )
     args = parser.parse_args(argv)
 
     if (args.baseline is None) != (args.input is None):
         parser.error("--baseline and --input must be given together")
-    if args.baseline is None and args.lsp is None:
-        parser.error("nothing to check: give --baseline/--input, --lsp, or both")
+    if args.baseline is None and args.lsp is None and args.devloop is None:
+        parser.error("nothing to check: give --baseline/--input, --lsp or --devloop")
 
     rows: list[dict] = []
     violations: list[str] = []
@@ -590,6 +666,8 @@ def main(argv: list[str] | None = None) -> int:
             large_p95_ms=args.lsp_large_p95_ms,
         )
         violations.extend(lsp_violations)
+    if args.devloop is not None:
+        violations.extend(evaluate_devloop(args.devloop, warnings))
     _report(
         rows,
         violations,

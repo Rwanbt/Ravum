@@ -8,10 +8,15 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- LSP: `publishDiagnostics` carries the `version` of an open document (published
+  again for each analysed version) and positioned notes as
+  `relatedInformation`.
 - `net::connect_timeout`, `net::connect_timeout_async` and `net::set_timeout`;
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- Fixed: LSP diagnostics of a file that is not open were never cleared, even
+  once fixed on disk or removed from the package.
 - Incremental check of a package (`watch`, language server) re-checks less
   after common edits: bodies that use a prelude type (`Map`, `Error`, ...) are
   no longer checked again on every change; correcting a rejected edit starts
