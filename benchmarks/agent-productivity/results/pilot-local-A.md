@@ -51,10 +51,10 @@ ravum-nodoc/rust cycles: NA (missing values or a task without success)
   n'est pas défini. Aucune conclusion Ravum contre Rust sur les tokens ou le temps.
 - t2 : dans les trois réponses inspectées (une par condition, répétition 0), une commande expédiée
   devient annulable, contre la règle « les autres transitions sont inchangées ». L'unique exemple
-  visible ne le détecte pas, la boucle s'arrête, les cas cachés échouent. Les autres répétitions
-  n'ont pas été relues. La tâche n'a pas discriminé les conditions.
-- t3 est la seule tâche où les succès diffèrent (Rust 5/5, Ravum 2/5 et 1/5) ; les intervalles de
-  Rust et de `ravum-nodoc` se recouvrent. Parmi les diagnostics Ravum renvoyés au modèle :
+  visible ne le détecte pas, la boucle s'arrête, les cas cachés échouent. Les autres répétitions n'ont pas
+  été relues ; ces lectures viennent des échanges bruts gardés hors dépôt. La tâche n'a pas discriminé les conditions.
+- t3 est la seule tâche où les succès diffèrent (Rust 5/5, Ravum 2/5 et 1/5) ; les intervalles de Rust
+  recouvrent ceux des deux conditions Ravum. Parmi les diagnostics Ravum renvoyés au modèle :
   comparaison `&String == &text`, champ lu sur un `Option`, `let` en position d'expression,
   type non inféré.
 - Dans ces essais, la documentation multiplie les tokens d'entrée et le temps sans gain de succès
@@ -64,7 +64,8 @@ ravum-nodoc/rust cycles: NA (missing values or a task without success)
 
 - Un seul petit modèle local à poids ouverts, raisonnement désactivé : rien ne se transpose à un
   autre modèle ou réglage.
-- Ravum lui est inconnu, Rust non.
+- Ravum lui est inconnu, Rust non ; Ravum n'a pas la concaténation `String + &str` (voir
+  `PROTOCOL.md`).
 - 3 tâches courtes, écrites par les auteurs de Ravum, publiques ; N = 5.
 - Arrêt au premier succès des exemples visibles (un à quelques cas) : le succès mesure surtout la
   première réponse correcte sur des règles non illustrées.
