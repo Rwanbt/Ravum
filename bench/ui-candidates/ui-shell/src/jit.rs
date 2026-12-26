@@ -128,19 +128,15 @@ impl JitShell {
             .engine
             .update(&ir)
             .map_err(|e| JitError::Update(e.to_string()))?;
+        // A migration runs here, on the runner, between two calls.
+        let adopted = self.runner.poll();
         if report.migration_pending {
-            if !self.runner.poll_event().snapshot {
-                self.restore_session(&before)?;
-                return Err(JitError::Update(
-                    "la migration n'a pas pu capturer l'état au safepoint".into(),
-                ));
-            }
             if let Err(error) = self.engine.collect_migration() {
                 self.restore_session(&before)?;
                 return Err(JitError::Update(error.to_string()));
             }
         }
-        if !self.runner.poll() {
+        if !adopted {
             self.restore_session(&before)?;
             return Err(JitError::Update(
                 "la version n'a pas pu être adoptée au safepoint".into(),

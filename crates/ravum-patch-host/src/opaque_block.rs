@@ -9,7 +9,7 @@ use crate::block3::{layout_refusal, prepare_block3, Block3Module, StateBuffer};
 use crate::host::evaluate_gates;
 
 mod live;
-pub use live::{OpaqueEditor, OpaqueRunner, OpaqueUpdate};
+pub use live::{OpaqueEditor, OpaqueRunner};
 
 pub type PreparedOpaqueBlock = Arc<Block3Module>;
 

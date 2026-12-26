@@ -29,8 +29,7 @@ pub use host::{
     PreparedPatch,
 };
 pub use opaque_block::{
-    prepare_opaque_block, OpaqueBlock, OpaqueEditor, OpaqueRunner, OpaqueUpdate,
-    PreparedOpaqueBlock,
+    prepare_opaque_block, OpaqueBlock, OpaqueEditor, OpaqueRunner, PreparedOpaqueBlock,
 };
 pub use reclaimer::{
     init_reclaimer, live_modules, pending_reclamations, unloaded_modules, wait_until_idle,

@@ -153,9 +153,8 @@ fn migrate_carries_heap_values_to_the_new_schema() {
     let (mut engine, mut runner) = start(V1);
     call(&engine, &mut runner, 1, 7);
     assert!(engine.update(&ir(&v2_source())).unwrap().migration_pending);
-    assert!(runner.poll_event().snapshot);
+    assert!(runner.poll_event().migrated);
     engine.collect_migration().unwrap();
-    assert!(runner.poll());
     assert_eq!(show(&engine, &mut runner), "n7\nv1\n7\n7\np\nmigrated\nb\n");
     let (_, out) = call(&engine, &mut runner, 1, 9);
     assert_eq!(out, "n79\nv1\nv1\n7\n9\n9\np\nmigrated\nb\n");
@@ -177,7 +176,7 @@ fn an_incompatible_schema_or_a_trapping_migrate_keeps_the_heap_state() {
         "let d: i32 = 0;\nlet stopped: i32 = 1 / d;\nreturn State { name: old.name",
     );
     engine.update(&ir(&trapping)).unwrap();
-    assert!(runner.poll_event().snapshot);
+    assert!(runner.poll_event().refused);
     assert!(matches!(
         engine.collect_migration(),
         Err(Refusal::Invalid(m)) if m.starts_with("migrate trapped")
@@ -221,11 +220,9 @@ fn many_swaps_and_migrations_do_not_grow_the_heap() {
                 migrates,
                 "round {round}"
             );
-            if migrates {
-                assert!(runner.poll_event().snapshot);
-                engine.collect_migration().unwrap();
-            }
-            assert!(runner.poll());
+            let event = runner.poll_event();
+            assert_eq!((event.adopted, event.migrated), (true, migrates));
+            engine.collect_migration().unwrap();
             let (r, _) = call(&engine, &mut runner, 3, round);
             assert!(matches!(r, RunOutcome::Value(_)), "{r:?}");
             engine.collect();

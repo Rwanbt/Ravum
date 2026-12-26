@@ -8,9 +8,7 @@ use ravum_dsp_harness::{
 use ravum_lang_ir::compile_source;
 use ravum_lang_ir::interp::{run_dsp, DEFAULT_STEPS};
 use ravum_lang_jit::hot::HotEngine;
-use ravum_patch_host::{
-    prepare_opaque_block, OpaqueBlock, OpaqueEditor, OpaqueUpdate, PreparedOpaqueBlock,
-};
+use ravum_patch_host::{prepare_opaque_block, OpaqueBlock, OpaqueEditor, PreparedOpaqueBlock};
 use ravum_protocol::{BuildContextId, BuildOutput, DiagnosticSet, RejectReason, SnapshotId};
 
 const FRAMES: usize = 64;
@@ -95,9 +93,13 @@ fn load_path(path: &Path) -> PreparedOpaqueBlock {
     unsafe { prepare_opaque_block(path) }.unwrap()
 }
 
-fn update(editor: &mut OpaqueEditor, build: &BuildOutput) -> Result<OpaqueUpdate, RejectReason> {
+fn evidence(build: &BuildOutput) -> Result<ravum_protocol::EvidenceRecord, RejectReason> {
     // SAFETY: build is produced by the trusted compiler from a test fixture.
-    let evidence = unsafe { ravum_dsp_harness::evidence::opaque_block_evidence(build) }?;
+    unsafe { ravum_dsp_harness::evidence::opaque_block_evidence(build) }
+}
+
+fn update(editor: &mut OpaqueEditor, build: &BuildOutput) -> Result<(), RejectReason> {
+    let evidence = evidence(build)?;
     editor.update(
         load(build),
         build,
@@ -158,7 +160,7 @@ fn same_digest_swaps_keep_state_without_callback_allocation() {
             let next = load(build);
             assert_eq!(next.schema(), digest);
             assert_eq!(next.layout(), layout);
-            assert_eq!(update(&mut editor, build).unwrap(), OpaqueUpdate::Published);
+            update(&mut editor, build).unwrap();
             gain = if gain == 1.0 { 2.0 } else { 1.0 };
         }
         reset_thread_counter();
@@ -224,72 +226,63 @@ fn migrate(old: OldState) -> State effects() {{
     let trap = build("opaque-migrate-trap", &trapping);
     let good = build("opaque-migrate-success", &migrated);
 
-    std::thread::scope(|scope| {
-        let (input, next) = std::sync::mpsc::channel::<f32>();
-        let (send, output) = std::sync::mpsc::channel();
-        let worker = scope.spawn(move || {
-            while let Ok(sample) = next.recv() {
-                let mut out = [0.0];
-                reset_thread_counter();
-                let frames = runner.process(&[sample], &mut out);
-                let counts = (
-                    frames,
-                    allocations_on_this_thread(),
-                    deallocations_on_this_thread(),
-                );
-                send.send((out[0], counts)).unwrap();
-            }
-        });
-        let render = |sample| {
-            input.send(sample).unwrap();
-            let (sample, counts) = output.recv().unwrap();
-            assert_eq!(counts, (1, 0, 0));
-            sample
-        };
+    let mut render = |sample: f32| {
+        let mut out = [0.0];
+        reset_thread_counter();
+        let frames = runner.process(&[sample], &mut out);
+        assert_eq!(
+            (
+                frames,
+                allocations_on_this_thread(),
+                deallocations_on_this_thread()
+            ),
+            (1, 0, 0)
+        );
+        out[0]
+    };
 
-        assert_eq!(render(1.0), 1.0);
-        assert_eq!(
-            update(&mut editor, &trap).unwrap(),
-            OpaqueUpdate::WaitingForBlock
-        );
-        assert_eq!(
-            editor.finish_migration(&trap.source_snapshot_id).unwrap(),
-            Some(OpaqueUpdate::WaitingForBlock)
-        );
-        assert_eq!(render(0.0), 0.5);
+    // HR-1.9: refused while running; the old block and its state go on.
+    assert_eq!(render(1.0), 1.0);
+    for artifact in [&trap, &good] {
         assert!(matches!(
-            editor.finish_migration(&trap.source_snapshot_id),
-            Err(RejectReason::StateMigrationFailed)
+            update(&mut editor, artifact),
+            Err(RejectReason::LiveStateMigrationRefused { .. })
         ));
+    }
+    let initial_evidence = evidence(&initial).unwrap();
+    assert!(matches!(
+        editor.update(
+            load(&initial),
+            &initial,
+            Some(&initial_evidence),
+            &SnapshotId::new("stale")
+        ),
+        Err(RejectReason::StaleBuild { .. })
+    ));
+    assert_eq!(render(0.0), 0.5);
+    assert_eq!(render(0.0), 0.25);
 
-        assert_eq!(
-            update(&mut editor, &good).unwrap(),
-            OpaqueUpdate::WaitingForBlock
-        );
-        assert_eq!(render(0.0), 0.25);
-        assert_eq!(render(0.0), 0.125);
-        assert_eq!(
-            editor.finish_migration(&good.source_snapshot_id).unwrap(),
-            Some(OpaqueUpdate::Published)
-        );
-        assert!(matches!(
-            update(&mut editor, &good),
-            Err(RejectReason::StateUpdateInFlight)
-        ));
-        assert_eq!(render(0.0), 1.25);
-
-        assert_eq!(
-            update(&mut editor, &initial).unwrap(),
-            OpaqueUpdate::WaitingForBlock
-        );
-        assert!(matches!(
-            editor.finish_migration(&SnapshotId::new("stale")),
-            Err(RejectReason::StaleBuild { .. })
-        ));
-        assert_eq!(render(0.0), 1.125);
-        drop(input);
-        worker.join().unwrap();
-    });
+    // Device stopped: exclusive migration, a trap keeping the state.
+    let mut block = runner.into_block();
+    let replace = |block: &mut OpaqueBlock, artifact: &BuildOutput| {
+        let proof = evidence(artifact).unwrap();
+        block.replace(
+            load(artifact),
+            artifact,
+            Some(&proof),
+            &artifact.source_snapshot_id,
+        )
+    };
+    assert!(matches!(
+        replace(&mut block, &trap),
+        Err(RejectReason::StateMigrationFailed)
+    ));
+    let mut out = [0.0];
+    block.process(&[0.0], &mut out);
+    assert_eq!(out[0], 0.125);
+    replace(&mut block, &good).unwrap();
+    block.process(&[0.0], &mut out);
+    assert_eq!(out[0], 1.0625);
 }
 
 /// A block holding `len` samples; with `migrate`, one that migrates from it.
@@ -318,34 +311,21 @@ fn grown(len: usize, migrate: bool) -> String {
     )
 }
 
-/// DEC-1225-14: up to 64 KiB (16 384 samples) a live migration copies the state
-/// in the callback; one sample more and it is refused.
+/// HR-1.9: whatever the state size, a live block is never migrated; a state
+/// over 64 KiB still swaps live when its schema is unchanged.
 #[test]
-fn a_live_migration_is_accepted_at_64_kib_and_refused_one_sample_past_it() {
-    let first = build("opaque-bound-at", &large(16_384, "1.0"));
-    let next = build("opaque-bound-at-next", &grown(16_384, true));
-    let (mut editor, _runner) = OpaqueBlock::start(load(&first)).unwrap().split();
-    assert_eq!(
-        update(&mut editor, &next),
-        Ok(OpaqueUpdate::WaitingForBlock)
-    );
-
-    // A state over 64 KiB swaps live when its schema is unchanged: nothing is
-    // copied.
+fn a_live_migration_is_refused_and_a_same_schema_swap_keeps_a_large_state() {
     let first = build("opaque-bound-past", &large(16_385, "1.0"));
     let same = build("opaque-bound-past-same", &large(16_385, "2.0"));
     let next = build("opaque-bound-past-next", &grown(16_385, true));
     let unmigrated = build("opaque-bound-past-none", &grown(16_385, false));
     let (mut editor, mut runner) = OpaqueBlock::start(load(&first)).unwrap().split();
-    assert_eq!(update(&mut editor, &same), Ok(OpaqueUpdate::Published));
-    assert_eq!(
+    update(&mut editor, &same).unwrap();
+    assert!(matches!(
         update(&mut editor, &next),
-        Err(RejectReason::StateTooLargeForLiveMigration {
-            size: 65_540,
-            max: 65_536
-        })
-    );
-    // Without a matching `migrate`, the schema is the reason, whatever the size.
+        Err(RejectReason::LiveStateMigrationRefused { .. })
+    ));
+    // Without a matching `migrate`, the schema is the reason.
     assert!(matches!(
         update(&mut editor, &unmigrated),
         Err(RejectReason::StateSchemaChanged { .. })

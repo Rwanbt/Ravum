@@ -558,6 +558,8 @@ struct Model {
     state: State,
     /// Published, not yet adopted at a safepoint.
     pending: Option<Dsp>,
+    /// Migrated and no call completed yet (HR-1.9).
+    unproven: bool,
 }
 
 impl Model {
@@ -565,6 +567,7 @@ impl Model {
         if let Some(next) = self.pending.take() {
             let left = std::mem::replace(&mut self.current, next);
             self.previous = Some((left, None));
+            self.unproven = false;
         }
     }
 
@@ -572,8 +575,12 @@ impl Model {
         let mut next = self.state.clone();
         if let Some(y) = self.current.process(input, &mut next) {
             self.state = next;
+            if std::mem::take(&mut self.unproven) {
+                self.previous = None;
+            }
             return y;
         }
+        self.unproven = false;
         let Some((previous, saved)) = self.previous.take() else {
             return 0.0;
         };
@@ -656,6 +663,7 @@ fn dsp_session(seed: u64, stats: &mut Stats) {
         current: first.clone(),
         previous: None,
         pending: None,
+        unproven: false,
     };
     // `init` is not run by the engine: the state starts zeroed.
     let mut latest = first;
@@ -723,17 +731,41 @@ fn dsp_session(seed: u64, stats: &mut Stats) {
                     .update(&build(&text))
                     .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{text}"));
                 assert!(report.migration_pending, "seed {seed}");
-                // The safepoint that copies the state also adopts a version
-                // still pending, of the same schema.
-                let event = rt.poll_event();
-                assert!(event.snapshot, "seed {seed}");
-                assert_eq!(event.adopted, model.pending.is_some(), "seed {seed}");
-                let snapshot = model.state.clone();
-                model.adopt();
-                // Samples between the snapshot and the adoption still run.
+                // A version still pending, of the same schema, is replaced by
+                // this migration before the runner sees it.
+                model.pending = None;
+                // The stream goes on between the update and the safepoint.
+                let running = model.current.fields.clone();
                 if rng.chance(2) {
                     samples(&mut rng, &mut rt, &mut model, seed, stats);
                 }
+                // A second update, helpers changed, is refused while the
+                // migration is not adopted.
+                if rng.chance(3) {
+                    let mut other = next.clone();
+                    other.edit(&mut rng);
+                    assert!(
+                        matches!(
+                            engine.update(&build(&other.source(None))),
+                            Err(Refusal::Invalid(_))
+                        ),
+                        "seed {seed}"
+                    );
+                    samples(&mut rng, &mut rt, &mut model, seed, stats);
+                }
+                let snapshot = model.state.clone();
+                let event = rt.poll_event();
+                if model.current.fields != running {
+                    // A trap rolled back to an older schema meanwhile.
+                    assert!(!event.adopted && !event.refused, "seed {seed}");
+                    engine.collect_migration().unwrap();
+                    continue;
+                }
+                assert_eq!(
+                    (event.adopted, event.refused),
+                    (!trapping, trapping),
+                    "seed {seed}"
+                );
                 match engine.collect_migration() {
                     Ok(()) if !trapping => {}
                     Err(Refusal::Invalid(_)) if trapping => {
@@ -743,10 +775,6 @@ fn dsp_session(seed: u64, stats: &mut Stats) {
                     }
                     other => panic!("seed {seed}: migration {other:?}\n{text}"),
                 }
-                if rng.chance(2) {
-                    samples(&mut rng, &mut rt, &mut model, seed, stats);
-                }
-                assert!(rt.poll(), "seed {seed}");
                 stats.migrations += 1;
                 stats.adopted += 1;
                 let migrated = next
@@ -762,7 +790,7 @@ fn dsp_session(seed: u64, stats: &mut Stats) {
                 let before = std::mem::replace(&mut model.state, migrated);
                 let left = std::mem::replace(&mut model.current, next.clone());
                 model.previous = Some((left, Some(before)));
-                model.pending = None;
+                model.unproven = true;
                 latest = next;
             }
             _ => {
@@ -772,12 +800,27 @@ fn dsp_session(seed: u64, stats: &mut Stats) {
                     .update(&build(&text))
                     .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{text}"));
                 model.pending = Some(latest.clone());
+                // Samples, then possibly a second update, before the safepoint.
+                if rng.chance(3) {
+                    samples(&mut rng, &mut rt, &mut model, seed, stats);
+                }
+                if rng.chance(4) && model.current.fields == latest.fields {
+                    latest.edit(&mut rng);
+                    engine
+                        .update(&build(&latest.source(None)))
+                        .unwrap_or_else(|e| panic!("seed {seed}: second update {e}"));
+                    model.pending = Some(latest.clone());
+                }
                 if rng.chance(5) {
                     stats.unadopted += 1;
-                } else {
+                } else if model.current.fields == latest.fields {
                     assert!(rt.poll(), "seed {seed}");
                     stats.adopted += 1;
                     model.adopt();
+                } else {
+                    // Rolled back to an older schema meanwhile: never run.
+                    assert!(!rt.poll(), "seed {seed}");
+                    model.pending = None;
                 }
                 if rng.chance(3) {
                     engine.collect();

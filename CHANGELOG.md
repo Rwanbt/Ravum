@@ -72,16 +72,26 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - DSP `init` and `migrate` are checked for recursion and a 4 MiB stack bound
   (`E-RT-RECURSION`, `E-RT-STACK`, EFF-4.15); `ravum-patch-host` runs them on a
   thread sized for it.
-- `ravum-patch-host` accepts a DSP state of up to 4 MiB (was 64 KiB). A live
-  migration of a current state over 64 KiB is refused
-  (`StateTooLargeForLiveMigration`), since it would copy it in the callback.
+- `ravum-patch-host` accepts a DSP state of up to 4 MiB (was 64 KiB).
 - **Breaking**: `io::read_line` returns `Err("unexpected end of input")` when
   the input has ended, as STD-2.8 says, instead of `Ok("")`.
 - `io::read_line` returns `Err` past a 16 MiB line, and `fs::read_to_string`
   past a 256 MiB file, on all three engines (STD-2.10, STD-3.7).
   `watch --reload` ends its event stream on such a line (HR-2.4).
-- The state rewind of a hot swap with `migrate` is documented as accepted
-  behaviour (HR-1.9).
+- **Breaking** (DEC-1226-1, HR-1.9): a live state migration loses no update.
+  The JIT now runs `migrate` on the runner at its safepoint, within its fuel
+  budget (`PollEvent { adopted, migrated, refused }`; `collect_migration_if` is
+  gone; `MAX_SNAPSHOT_WORDS` is `MAX_MIGRATION_WORDS`; session logs are
+  `ravum-hot-session-2`). A migrated version is no longer rolled back to the
+  older schema once a call of it has succeeded. An update is refused while a
+  migration is not adopted yet, and so is a `migrate` that is recursive or
+  needs more than 256 KiB of stack on a real-time entry
+  (`MIGRATE_RT_STACK_LIMIT`).
+- **Breaking**: `ravum-patch-host` refuses a live migration
+  (`LiveStateMigrationRefused`); migrate with the device stopped
+  (`OpaqueRunner::into_block`, `OpaqueBlock::replace`). `OpaqueUpdate`,
+  `finish_migration`, `cancel_migration`, `StateUpdateInFlight` and
+  `StateTooLargeForLiveMigration` are removed.
 
 ### Security
 - `ravum-daemon` starts `rustc` with an allow-list of environment variables, so

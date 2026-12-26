@@ -687,21 +687,16 @@ fn attempt(
         Some(s) => match s.engine.update_if(&ir, || fresh(target)) {
             Ok(report) => {
                 // H2: an edit may land between publication and adoption.
-                if !report.migration_pending && withdraw_if_stale(&mut s.engine, || fresh(target)) {
+                if withdraw_if_stale(&mut s.engine, || fresh(target)) {
                     return false;
                 }
+                // The safepoint; a schema change runs `migrate` here (HR-1.9).
                 s.runner.poll();
                 if report.migration_pending {
-                    // HR-1.7, editor side: the poll above took the state
-                    // snapshot; convert it with `migrate`, then adopt.
-                    if let Err(r) = s.engine.collect_migration_if(|| fresh(target)) {
+                    if let Err(r) = s.engine.collect_migration() {
                         say(&format!("[ravum] refused: {r}; previous version kept"));
                         return false;
                     }
-                    if withdraw_if_stale(&mut s.engine, || fresh(target)) {
-                        return false;
-                    }
-                    s.runner.poll();
                     say("[ravum] state migrated with `migrate` (HR-1.7)");
                 }
                 s.engine.collect();

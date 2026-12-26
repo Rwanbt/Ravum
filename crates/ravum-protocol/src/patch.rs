@@ -119,11 +119,9 @@ pub enum RejectReason {
     StateLayout { size: u32, align: u32 },
     /// The migration did not produce an initialized state.
     StateMigrationFailed,
-    /// The audio runner has yet to capture or adopt an opaque DSP state.
-    StateUpdateInFlight,
-    /// A live migration would make the audio runner copy a state of `size`
-    /// bytes, over the `max` it may copy in a callback.
-    StateTooLargeForLiveMigration { size: u32, max: u32 },
+    /// The module needs a state migration, which cannot run while the audio
+    /// runner processes blocks without losing updates (`reload.md` HR-1.9).
+    LiveStateMigrationRefused { expected: String, found: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

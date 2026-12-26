@@ -386,9 +386,8 @@ fn a_wide_dsp_state_keeps_its_values_across_a_hot_swap_with_migrate() {
             .unwrap()
             .migration_pending
     );
-    assert!(runner.poll_event().snapshot);
+    assert!(runner.poll_event().migrated);
     engine.collect_migration().unwrap();
-    assert!(runner.poll());
     out.extend((0..20).map(|_| runner.process_sample(0.5)));
     let migrated = expected
         .iter()

@@ -320,14 +320,14 @@ fn host_call_migration_preserves_the_host_state() {
 
     let report = engine.update(&v2).unwrap();
     assert!(report.migration_pending);
-    assert!(runner.poll_event().snapshot);
-    engine.collect_migration().unwrap();
-    // Replacing a published migration before adoption must carry its buffers.
+    // A published migration is not replaced before the runner has run it.
     let v3 = compile_source(&migrated.replace("return 1.0;", "return 2.0;")).unwrap();
-    engine.update(&v3).unwrap();
+    assert!(matches!(engine.update(&v3), Err(Refusal::Invalid(_))));
     assert!(runner.poll());
     assert_eq!(state_count(runner.state_words()), 12);
     assert_eq!(state_total(runner.state_words()), 3.0);
+    engine.update(&v3).unwrap();
+    assert!(runner.poll());
 
     let (outcome, _) = runner.run_host_with_output(1, 1, 1.0, &messages);
     assert_eq!(outcome, RunOutcome::Value(Val::Unit));
