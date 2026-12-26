@@ -38,6 +38,7 @@
 //! The same lib API (`ravum_daemon::Daemon`) can be used in-process; this
 //! binary is a thin transport, not a second implementation.
 
+use ravum_daemon::transport_auth::{read_bounded_line, MAX_REQUEST_LINE_BYTES};
 use ravum_daemon::{
     AnalysisRequest, BuildContext, Daemon, DaemonConfig, GcMode, GcPolicy, GcProtection, GcReport,
     Priority, RetentionState, SourceFile,
@@ -206,14 +207,19 @@ fn main() {
 
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(line) => line,
+    let mut input = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match read_bounded_line(&mut input, &mut line, MAX_REQUEST_LINE_BYTES) {
+            Ok(0) => break,
+            Ok(_) => {}
+            // The rest of an oversized line cannot be told from a request.
             Err(error) => {
                 emit(&json!({"ok": false, "error": {"kind": "io", "message": format!("{error}")}}));
                 break;
             }
-        };
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -818,7 +824,7 @@ fn handle_connection(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     token: &str,
 ) {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufReader, Write};
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let reader_stream = match stream.try_clone() {
         Ok(stream) => stream,
@@ -836,7 +842,7 @@ fn handle_connection(
             break;
         }
         line.clear();
-        match reader.read_line(&mut line) {
+        match read_bounded_line(&mut reader, &mut line, MAX_REQUEST_LINE_BYTES) {
             Ok(0) => break,
             Ok(_) => {
                 let trimmed = line.trim();
@@ -859,7 +865,15 @@ fn handle_connection(
                     break;
                 }
             }
-            Err(_) => break,
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    write_json(
+                        &mut writer,
+                        &json!({"ok": false, "error": {"kind": "protocol", "message": format!("{error}")}}),
+                    );
+                }
+                break;
+            }
         }
     }
     let _ = writer.flush();
