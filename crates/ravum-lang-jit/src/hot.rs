@@ -102,12 +102,13 @@ fn require_state<'a>(ir: &'a Module, entry: &str) -> Result<&'a StateInfo, Refus
         ))
     })?;
     if state.has_heap_handles {
-        return Err(Refusal::EntrySignature(format!(
-            "{entry}: host-owned `State` contains a run-heap handle"
-        )));
+        return Err(Refusal::HeapState(entry.to_string()));
     }
     Ok(state)
 }
+
+/// Registered code of [`Refusal::HeapState`] (`diagnostics.md` §3.6.2).
+pub const E_HR_STATE_HEAP: &str = "E-HR-STATE-HEAP";
 
 /// Why an update was refused. The running version is untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +116,10 @@ pub enum Refusal {
     EntryMissing(String),
     /// The entry signature differs from the one the host was started with.
     EntrySignature(String),
+    /// The host-owned `State` of this entry holds run-heap handles
+    /// (`String`, `Vec`, ...): the heap lives for one call, so the handles
+    /// would dangle at the next one.
+    HeapState(String),
     Invalid(String),
     Codegen(String),
     /// The schema of `struct State` changed (HR-1.3) and the module has no
@@ -131,6 +136,12 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::EntryMissing(e) => write!(f, "entry `{e}` is missing"),
             Refusal::EntrySignature(e) => write!(f, "entry `{e}` changed signature"),
+            Refusal::HeapState(e) => write!(
+                f,
+                "{E_HR_STATE_HEAP}: entry `{e}`: host-owned `State` contains a run-heap \
+                 handle (`String`, `Vec`, ...), which this JIT entry cannot keep \
+                 between calls"
+            ),
             Refusal::Invalid(e) => write!(f, "invalid IR: {e}"),
             Refusal::Codegen(e) => write!(f, "code generation failed: {e}"),
             Refusal::StateSchemaChanged { old, new } => {

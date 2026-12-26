@@ -178,6 +178,7 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-HR-ENTRY` | reload | `State`, `init`, `step` absents du module racine, ou signature différente du contrat ; `migrate` mal formée (HR-1.8, HR-1.7) |
 | `E-HR-STATE-TYPE` | reload | type de l'état sans forme canonique : générique, non utilisateur, fonction (HR-1.6) |
 | `E-HR-STATE-RESOURCE` | reload | référence ou ressource (socket, handle, canal, `CHandle`) dans l'état (HR-1.6) |
+| `E-HR-STATE-HEAP` | reload | entrée hôte du JIT (`run_host`, `process_sample`) dont `State` contient des handles du tas d'exécution (`String`, `Vec`, ...), que le JIT ne conserve pas entre deux appels ; émis par le moteur de remplacement à chaud du JIT, pas par `check --reload` |
 | `E-DSP-ENTRY` | reload | `State` ou `process_sample` absents du module racine, ou signature différente de `fn(state: &mut State, input: f32) -> f32` (DSP-1.2) ; émis par `--dsp-block` / `--emit dsp-block` |
 | `E-DSP-STATE-TYPE` | reload | état d'un bloc DSP ni état hôte ABI 2 `{ z1: f32, z2: f32 }` (DSP-1.2), ni état ABI 3 fait de `f32`/`f64`/`i32`/`u32`/`bool`, tableaux fixes et structs de ces types (DSP-1.7) |
 
