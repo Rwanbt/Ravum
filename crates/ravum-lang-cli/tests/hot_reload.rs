@@ -41,6 +41,10 @@ struct Session {
 
 impl Session {
     fn start(tag: &str, source: &str) -> Session {
+        Session::start_with(tag, source, &[])
+    }
+
+    fn start_with(tag: &str, source: &str, envs: &[(&str, &str)]) -> Session {
         let root =
             std::env::temp_dir().join(format!("ravum-hot-reload-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -51,9 +55,15 @@ impl Session {
         )
         .unwrap();
         fs::write(root.join("src/main.rv"), source).unwrap();
+        Session::open(root, envs)
+    }
+
+    /// Start a host on an existing package.
+    fn open(root: PathBuf, envs: &[(&str, &str)]) -> Session {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
             .args(["watch", "--reload", "."])
             .current_dir(&root)
+            .envs(envs.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -93,6 +103,22 @@ impl Session {
                 Err(_) => panic!("`{needle}` never came; host said:\n{}", self.log.join("\n")),
             }
         }
+    }
+
+    /// SIGKILL the host: no cleanup runs. The package stays on disk.
+    fn crash(mut self) -> PathBuf {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        self.root.clone()
+    }
+
+    /// Module copies the running host keeps on disk.
+    fn module_copies(&self) -> usize {
+        let dir = self
+            .root
+            .join(".ravum/watch")
+            .join(format!("reload-{}", self.child.id()));
+        fs::read_dir(dir).unwrap().count()
     }
 
     fn events(&mut self, count: usize, text: &str) {
@@ -297,4 +323,270 @@ fn a_rich_state_survives_a_compatible_edit() {
         session.finish(),
         "{3;2(\"ok\";);[\"a \\\"b\\\"\";\"back\\\\slash\";\"c\";];x3fe0000000000000;N;(1;t;);[0;0;0;];}"
     );
+}
+
+/// A counter whose `step` is edited by replacing `from` with `to`.
+fn counter_with(from: &str, to: &str) -> String {
+    assert!(COUNTER.contains(from));
+    COUNTER.replace(from, to)
+}
+
+/// COUNTER moved to a wider schema, with the given `migrate` statements.
+fn widened(migrate_body: &str) -> String {
+    format!(
+        r#"struct Before {{ count: i64 }}
+struct State {{ count: i64, extra: bool }}
+
+fn init() -> State effects(alloc) {{
+    State {{ count: 0, extra: false }}
+}}
+
+fn migrate(old: Before) -> State effects(alloc, panic) {{
+    {migrate_body}
+}}
+
+fn step(state: State, line: String) -> State effects(alloc) {{
+    drop(line);
+    State {{ count: state.count + 1, extra: state.extra }}
+}}
+
+fn main() -> () effects(alloc) {{
+    drop(step(init(), String::from("x")));
+}}
+"#
+    )
+}
+
+/// A `migrate` that panics is refused and the old module keeps its state
+/// (HR-1.7); a valid one is then accepted.
+#[test]
+fn a_panicking_migrate_is_refused_and_loses_nothing() {
+    let mut session = Session::start("bad-migrate", COUNTER);
+    session.events(6, "tick");
+    session.edit(&widened("panic(\"no\")"));
+    let refusal = session.wait_for("reload: refused");
+    assert!(refusal.contains("`migrate` failed"), "{refusal}");
+    session.events(2, "tick");
+    session.edit(&widened("State { count: old.count, extra: true }"));
+    session.wait_for("reload: applied (state migrated)");
+    session.events(1, "tick");
+    assert_eq!(session.finish(), "{9;t;}");
+}
+
+/// A new module whose process dies on its first event is replaced by the
+/// previous one, which gets that event: nothing is lost or counted twice.
+#[test]
+fn a_module_that_dies_right_after_activation_is_reverted() {
+    let mut session = Session::start("dies", COUNTER);
+    session.events(3, "tick");
+    session.edit(
+        &counter_with(
+            "    drop(line);\n",
+            "    if line == String::from(\"die\") {\n        process::exit(1);\n    }\n",
+        )
+        .replace("effects(alloc)", "effects(alloc, io)")
+        .replace("struct State", "use std::process;\nstruct State"),
+    );
+    session.wait_for("reload: applied (state kept)");
+    session.events(1, "die");
+    session.wait_for("reverted to the previous module");
+    session.events(2, "tick");
+    assert_eq!(session.finish(), "{6;}");
+}
+
+/// A step that answers the event "probe" with its version number.
+fn probed(version: u32) -> String {
+    format!("use std::io;\n{COUNTER}")
+        .replace(
+            "    drop(line);\n",
+            &format!(
+                "    if line == String::from(\"probe\") {{\n        \
+                 io::eprintln(\"version {version};\");\n    }}\n"
+            ),
+        )
+        .replace("effects(alloc)", "effects(alloc, io)")
+}
+
+/// Edits written back to back, faster than a build: the last one ends up
+/// active and every event is counted once.
+#[test]
+fn rapid_edits_end_on_the_last_version() {
+    let mut session = Session::start("rapid", &probed(1));
+    session.events(10, "tick");
+    for version in 2..=20 {
+        session.edit(&probed(version));
+        session.events(1, "tick");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let mut events = 29;
+    let started = std::time::Instant::now();
+    loop {
+        session.events(1, "probe");
+        events += 1;
+        if session.wait_for("version ").contains("version 20;") {
+            break;
+        }
+        assert!(started.elapsed() < WAIT, "{}", session.log.join("\n"));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(session.finish(), format!("{{{events};}}"));
+}
+
+/// Superseded and refused module copies are removed while the host runs.
+#[test]
+fn module_copies_do_not_accumulate() {
+    let mut session = Session::start("copies", COUNTER);
+    for _ in 0..4 {
+        session.edit(COUNTER);
+        session.wait_for("reload: applied (state kept)");
+        session.events(1, "tick");
+    }
+    session.edit(&counter_with("state.count + 1", "state.count + "));
+    session.wait_for("reload: refused");
+    session.edit(COUNTER);
+    session.wait_for("reload: applied (state kept)");
+    // The copies are pruned right after the message: the next edit's message
+    // shows that the pruning is done.
+    session.edit(&counter_with("state.count + 1", "state.count + "));
+    session.wait_for("reload: refused");
+    assert!(session.module_copies() <= 2, "{}", session.module_copies());
+    assert_eq!(session.finish(), "{4;}");
+}
+
+/// A host killed with no cleanup, after an activation and in the middle of the
+/// next build, restarts from `init` with the sources on disk.
+#[test]
+fn a_killed_host_restarts_from_init_with_the_current_sources() {
+    let mut session = Session::start("crash", COUNTER);
+    session.events(5, "tick");
+    session.edit(&counter_with("state.count + 1", "state.count + 10"));
+    session.wait_for("reload: applied (state kept)");
+    session.events(5, "tick");
+    let root = session.crash();
+
+    let mut session = Session::open(root, &[]);
+    session.events(2, "tick");
+    session.edit(&counter_with("state.count + 1", "state.count + 100"));
+    session.wait_for("reload: change detected");
+    let root = session.crash();
+
+    let mut session = Session::open(root, &[]);
+    session.events(3, "tick");
+    assert_eq!(session.finish(), "{300;}");
+}
+
+/// A build whose sources changed while it ran is discarded: neither its code
+/// nor its `migrate` ever touches the state.
+#[cfg(unix)]
+#[test]
+fn a_build_superseded_while_it_ran_is_never_activated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let shim = std::env::temp_dir().join(format!("ravum-slow-rustc-{}", std::process::id()));
+    fs::write(&shim, "#!/bin/sh\nsleep 2\nexec rustc \"$@\"\n").unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut session =
+        Session::start_with("stale", COUNTER, &[("RAVUM_RUSTC", shim.to_str().unwrap())]);
+    session.events(3, "tick");
+    session.edit(&widened("State { count: old.count * 1000, extra: true }"));
+    session.wait_for("reload: change detected");
+    session.edit(&counter_with("state.count + 1", "state.count + 10"));
+    session.wait_for("reload: sources changed during the build");
+    session.wait_for("reload: applied (state kept)");
+    session.events(1, "tick");
+    assert_eq!(session.finish(), "{13;}");
+    let _ = fs::remove_file(shim);
+}
+
+/// Exploratory campaign (not run by default): 100 000 events and 1 000 swaps,
+/// one `rustc` build per swap. Every fifth swap changes the schema through
+/// `migrate`. The host's resources are read from `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "long: 1 000 rustc builds"]
+fn endurance_100k_events_1000_swaps() {
+    const SWAPS: u64 = 1000;
+    let narrow = |step: u64| {
+        format!(
+            r#"struct Wide {{ count: i64, extra: bool }}
+struct State {{ count: i64 }}
+
+fn init() -> State effects(alloc) {{
+    State {{ count: 0 }}
+}}
+
+fn migrate(old: Wide) -> State effects(alloc) {{
+    State {{ count: old.count }}
+}}
+
+fn step(state: State, line: String) -> State effects(alloc) {{
+    drop(line);
+    State {{ count: state.count + {step} - {step} + 1 }}
+}}
+
+fn main() -> () effects(alloc) {{
+    drop(step(init(), String::from("x")));
+}}
+"#
+        )
+    };
+    let mut session = Session::start("endurance", COUNTER);
+    let pid = session.child.id();
+    let sample = |session: &Session| {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let field = |name: &str| -> u64 {
+            let line = status.lines().find(|l| l.starts_with(name)).unwrap();
+            line.split_whitespace().nth(1).unwrap().parse().unwrap()
+        };
+        let count = |path: String| fs::read_dir(path).unwrap().count();
+        format!(
+            "rss_kib={} threads={} fds={} mmaps={} module_copies={} children={}",
+            field("VmRSS:"),
+            field("Threads:"),
+            count(format!("/proc/{pid}/fd")),
+            fs::read_to_string(format!("/proc/{pid}/maps"))
+                .unwrap()
+                .lines()
+                .count(),
+            session.module_copies(),
+            fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+                .unwrap()
+                .split_whitespace()
+                .count(),
+        )
+    };
+    let started = std::time::Instant::now();
+    let mut wide = false;
+    for swap in 1..=SWAPS {
+        session.events(50, "tick");
+        let migrates = swap % 5 == 0;
+        wide ^= migrates;
+        let source = if wide {
+            widened(&format!(
+                "State {{ count: old.count + {swap} - {swap}, extra: true }}"
+            ))
+        } else if swap > 5 {
+            narrow(swap)
+        } else {
+            COUNTER.to_string()
+        };
+        // Once `State` is wide, its own schema needs no `migrate`.
+        session.edit(&source);
+        session.events(50, "tick");
+        session.wait_for(if migrates {
+            "reload: applied (state migrated)"
+        } else {
+            "reload: applied (state kept)"
+        });
+        session.log.clear();
+        if swap == 1 || swap % 100 == 0 {
+            eprintln!(
+                "swap {swap}: {} elapsed_s={}",
+                sample(&session),
+                started.elapsed().as_secs()
+            );
+        }
+    }
+    let expected = if wide { "{100000;t;}" } else { "{100000;}" };
+    assert_eq!(session.finish(), expected);
 }
