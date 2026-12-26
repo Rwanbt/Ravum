@@ -186,8 +186,9 @@ fn compile_incremental(
     let mut sources = SourceMap::new();
     let id = sources.add("src/lib.rv", src);
     let parsed = parser::parse_file(id, src);
+    // A text that does not parse or load leaves `state` in place, as a
+    // rejected check does: it holds the last complete check.
     if !parsed.diags.is_empty() {
-        *state = None;
         return Err(CompileError::Rejected(
             parsed.diags.iter().map(|d| d.code.clone()).collect(),
         ));
@@ -372,7 +373,6 @@ fn compile_package(
     let program = match &package.program {
         Some(p) if !package.diags.has_errors() => p,
         _ => {
-            *state = None;
             return Err(rejected(render(
                 &package.sources,
                 &mut package.diags.iter(),
