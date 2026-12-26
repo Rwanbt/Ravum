@@ -18,6 +18,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   from the last accepted version instead of checking everything; an edit of
   comments or layout only keeps the bodies of the edited file. The result is
   unchanged: same diagnostics and facts as a full check.
+- Fixed: the incremental check could accept a program a full check refuses
+  (double move, wrong effects of `clone`) after a type changed that a body
+  reaches through another item without naming it.
 - JIT real-time fuel is charged by size (DEC-1225-10): IR instructions at each
   function entry and loop back-edge, so large array copies are paid for, and
   costly operations (float `%`, 128-bit division, libm, ...) weigh more than
