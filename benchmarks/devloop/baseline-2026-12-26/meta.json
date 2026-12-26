@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-26T04:48:48+01:00",
+  "command": "python3 benchmarks/devloop/devloop.py --max-foreign 2.5 --out /var/tmp/g1/baseline",
+  "sha": "0a7c7ab4856dac6e9984a85bad52eb72871e0448",
+  "product_tree_dirty": false,
+  "ledger_sha": "2506c892cfbba8b04038eb5b4b9ef7bf010e0f63",
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "rustflags": "",
+  "cargo_build_jobs": "5",
+  "cpu": "AMD Ryzen 7 2700 Eight-Core Processor",
+  "logical_cpus": 16,
+  "os": "Linux-7.0.0-44-generic-x86_64-inconnu-with-glibc2.43",
+  "mem_kb": 31721816,
+  "governor": "schedutil",
+  "tmpdir": "/var/tmp/g1",
+  "seed": 1,
+  "quick": false,
+  "max_foreign_cores": 2.5,
+  "load_check": true,
+  "strict_max_foreign_cores": 1.0,
+  "qualifying": false,
+  "binaries": {
+    "release": 10499288,
+    "debug": 79613976
+  },
+  "not_run": {
+    "per-stage loop timings (snapshot, resolve, typeck, effects, ownership, contracts, invalidation, IR, validation)": "watch reports only `front` and `jit`; needs product instrumentation (`check --timings` is cold only and has no contracts/IR phase)",
+    "explicit cancellation of obsolete work": "no cancellation signal is observable; only rapid bursts and candidate withdrawal",
+    "falsely invalidated functions (exact list)": "the loop prints counts of re-checked bodies, not their names",
+    "local network service / stateful UI / concurrent corpora": "not written in this first baseline",
+    "rich state under the JIT (Vec<String> in State)": "refused by design today; measured natively with `watch --reload`",
+    "accepted state migration (`migrate`) latency": "correctness covered by cli tests; no latency scenario yet",
+    "DSP state continuity verified numerically across a hot edit": "only the watch summary line is read",
+    "1.1 prototypes (mid-run replacement)": "no prototype on this SHA",
+    "native hot swap --backend rustc --run restart downtime": "not in this first baseline",
+    "real audio device": "no hardware used; DSP block driven by the watch test signal",
+    "Windows / macOS": "Linux host only",
+    "cache size on disk": "the JIT keeps no on-disk cache; native artifact size only"
+  }
+}
