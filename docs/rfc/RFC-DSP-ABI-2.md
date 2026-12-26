@@ -72,6 +72,13 @@ et le schéma sont **déclarés par le module** et vérifiés avant tout appel.
 > rappel audio ; elle est refusée pour un état courant de plus de 64 Kio
 > (`RejectReason::StateTooLargeForLiveMigration`).
 
+> **Amendement du 2026-12-26 (DEC-1226-1, décision du responsable).** La
+> migration à chaud (éditeur séparé du rappel audio) de DSP3-5 perdait des
+> mises à jour : elle est désormais refusée quelle que soit la taille
+> (`RejectReason::LiveStateMigrationRefused`). La migration reste possible avec
+> un accès exclusif au bloc. Remplace l'amendement précédent sur ce point ; le
+> texte ci-dessus est conservé.
+
 ### 2.3 Exemple
 
 ```rv

@@ -331,8 +331,8 @@ fn a_dependency_broken_after_publication_withdraws_the_candidate() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// A migrated candidate is published after `migrate`: an edit landing then
-/// withdraws it too, and the old state and code keep running.
+/// A published migrating candidate has not run `migrate` yet: an edit landing
+/// then withdraws it too, and the old state and code keep running.
 #[test]
 fn an_edit_after_a_migration_is_published_withdraws_it() {
     let file = std::env::temp_dir().join(format!("watch-withdraw-mig-{}.rv", std::process::id()));
@@ -371,15 +371,12 @@ fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain + s
         &mut seen,
         || {
             checks += 1;
-            if checks == 3 {
+            if checks == 2 {
                 fs::write(&file, "(").unwrap();
             }
         }
     ));
-    assert_eq!(
-        checks, 3,
-        "after compilation, after migration, before adoption"
-    );
+    assert_eq!(checks, 2, "after compilation, before adoption");
     let runner = &mut session.as_mut().unwrap().runner;
     assert!(!runner.poll(), "withdrawn migration reached the runner");
     assert_eq!((runner.generation(), runner.state_words().len()), (1, 1));

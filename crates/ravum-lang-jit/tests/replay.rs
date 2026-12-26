@@ -85,7 +85,6 @@ fn live_session() -> (SessionLog, Vec<f32>) {
         log.swaps.push(Swap {
             at_sample: at,
             module: by_gen[&g].clone(),
-            snapshot_at: None,
         });
     }
     (log, out)
@@ -142,19 +141,16 @@ fn inconsistent_or_unknown_logs_are_refused() {
         Swap {
             at_sample: 100,
             module: m.clone(),
-            snapshot_at: None,
         },
         Swap {
             at_sample: 50,
             module: m.clone(),
-            snapshot_at: None,
         },
     ];
     assert!(matches!(replay(&log), Err(ReplayError::BadLog(_))));
     log.swaps = vec![Swap {
         at_sample: 10_000,
         module: m,
-        snapshot_at: None,
     }];
     assert!(matches!(replay(&log), Err(ReplayError::BadLog(_))));
 
@@ -171,7 +167,6 @@ fn inconsistent_or_unknown_logs_are_refused() {
     log.swaps = vec![Swap {
         at_sample: 10,
         module: wider,
-        snapshot_at: None,
     }];
     match replay(&log) {
         Err(ReplayError::Refused { swap: 1, refusal }) => {
@@ -182,7 +177,7 @@ fn inconsistent_or_unknown_logs_are_refused() {
 
     let json = SessionLog::new("process_sample", start)
         .to_json()
-        .replace("ravum-hot-session-1", "ravum-hot-session-9");
+        .replace("ravum-hot-session-2", "ravum-hot-session-9");
     assert!(SessionLog::from_json(&json).is_err());
 }
 
@@ -199,13 +194,9 @@ fn a_live_migration_is_reproduced_bit_for_bit_by_its_log() {
     let rt_inputs = inputs.clone();
     let audio = std::thread::spawn(move || {
         let mut out = Vec::with_capacity(rt_inputs.len());
-        let (mut snap, mut adopt) = (None, None);
+        let mut adopt = None;
         for b in 0..200 {
-            let ev = rt.poll_event();
-            if ev.snapshot {
-                snap = Some((b * BLOCK) as u64);
-            }
-            if ev.adopted {
+            if rt.poll_event().migrated {
                 adopt = Some((b * BLOCK) as u64);
             }
             for x in &rt_inputs[b * BLOCK..(b + 1) * BLOCK] {
@@ -213,7 +204,7 @@ fn a_live_migration_is_reproduced_bit_for_bit_by_its_log() {
             }
             std::thread::sleep(Duration::from_micros(1333));
         }
-        (out, snap, adopt)
+        (out, adopt)
     });
     std::thread::sleep(Duration::from_millis(60));
     engine.update(&v2).unwrap();
@@ -221,30 +212,21 @@ fn a_live_migration_is_reproduced_bit_for_bit_by_its_log() {
         engine.collect_migration().unwrap();
         std::thread::yield_now();
     }
-    let (live, snap, adopt) = audio.join().unwrap();
-    let (snap, adopt) = (snap.expect("snapshot"), adopt.expect("adoption"));
+    let (live, adopt) = audio.join().unwrap();
+    let adopt = adopt.expect("adoption");
     let mut log = SessionLog::new("process_sample", start);
     log.inputs = inputs;
     log.swaps.push(Swap {
         at_sample: adopt,
         module: v2,
-        snapshot_at: Some(snap),
     });
     let log = SessionLog::from_json(&log.to_json()).unwrap();
     let d0 = digest(&live);
     for _ in 0..20 {
         assert_eq!(digest(&replay(&log).unwrap()), d0);
     }
-    eprintln!(
-        "T17 replay with migration: snapshot at {snap}, adoption at {adopt} ({} samples not in the migrated state), 21/21 identical",
-        adopt - snap
-    );
-    // Negative (power): the snapshot instant matters when samples ran
-    // between it and the adoption; taking it at the adoption instead
-    // changes the output.
-    if adopt > snap {
-        let mut at_adoption = log.clone();
-        at_adoption.swaps[0].snapshot_at = Some(adopt);
-        assert_ne!(digest(&replay(&at_adoption).unwrap()), d0);
-    }
+    // Negative (power): the adoption instant matters.
+    let mut later = log.clone();
+    later.swaps[0].at_sample = adopt + 1;
+    assert_ne!(digest(&replay(&later).unwrap()), d0);
 }

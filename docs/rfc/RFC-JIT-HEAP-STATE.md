@@ -42,10 +42,10 @@ no flag: it cannot enable the prototype.
   in-call collection of these calls.
 - **Peak memory**: after a migration the runner's previous version keeps the
   old heap until the next adoption, on top of the live heap, the per-call copy
-  and a pending snapshot: bounded, but possibly several times `HEAP_LIMIT`.
+  and the copy `migrate` works on: bounded, but possibly several times `HEAP_LIMIT`.
 - Conservative scan: a scalar that looks like a live handle keeps that object.
-- HR-1.9 is unchanged: calls made between the snapshot and the adoption of a
-  migrated state are lost, heap contents included.
+- HR-1.9 (DEC-1226-1): `migrate` runs inside `poll`, between two calls, on a
+  copy of the heap; no call is lost.
 - Versions are not rolled back for a `HostCall` trap (as today).
 - State words are not a snapshot: `restore_state_words` panics with a heap
   state; nothing survives a restart of the host process.

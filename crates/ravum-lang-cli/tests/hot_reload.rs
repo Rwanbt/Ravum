@@ -224,6 +224,30 @@ fn main() -> () effects(alloc) {
     assert_eq!(session.finish(), "{72;\"after \\\"quoted\\\"\";}");
 }
 
+/// HR-1.9: events sent while the migrating module builds are counted: the
+/// state is read and converted between two events, never from an older copy.
+#[test]
+fn a_migration_under_traffic_loses_no_event() {
+    let mut session = Session::start("migrate-traffic", COUNTER);
+    session.events(1000, "tick");
+    session.edit(
+        &COUNTER
+            .replace(
+                "struct State { count: i64 }",
+                "struct Before { count: i64 }\nstruct State { count: i64, extra: bool }\n\nfn migrate(old: Before) -> State effects(alloc) {\n    State { count: old.count, extra: true }\n}",
+            )
+            .replace("State { count: 0 }", "State { count: 0, extra: false }")
+            .replace(
+                "State { count: state.count + 1 }",
+                "State { count: state.count + 1, extra: state.extra }",
+            ),
+    );
+    session.events(1000, "tick");
+    session.wait_for("reload: applied (state migrated)");
+    session.events(1000, "tick");
+    assert_eq!(session.finish(), "{3000;t;}");
+}
+
 /// A panic in the new `step` restores the state and replays the event on the
 /// previous module: no event is lost (HR-1.5).
 #[test]

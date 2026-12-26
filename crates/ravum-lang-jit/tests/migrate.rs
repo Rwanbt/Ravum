@@ -1,7 +1,8 @@
 //! HR-1.7 on the native backend (decision of 2026-11-19: migration on the
 //! editor side). A changed `State` with a `migrate(old: T) -> State` whose
-//! `T` has the current schema is accepted; the runner only copies its state
-//! into preallocated atomics and later swaps buffers (no allocation).
+//! `T` has the current schema is accepted; the runner runs `migrate` at its
+//! next safepoint, into preallocated buffers (no allocation), so no update is
+//! lost (HR-1.9).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -98,9 +99,8 @@ fn a_migrated_state_continues_exactly_when_no_sample_runs_in_between() {
                 .unwrap();
             assert!(r.migration_pending);
             let ev = rt.poll_event();
-            assert!(ev.snapshot && !ev.adopted, "{ev:?}");
+            assert!(ev.migrated && ev.adopted, "{ev:?}");
             engine.collect_migration().unwrap();
-            assert!(rt.poll());
         }
         out.push(rt.process_sample(*v));
     }
@@ -124,7 +124,7 @@ fn a_migrate_from_another_schema_is_refused() {
         Err(Refusal::StateSchemaChanged { .. }) => {}
         other => panic!("expected StateSchemaChanged, got {other:?}"),
     }
-    assert!(!rt.poll_event().snapshot);
+    assert!(!rt.poll());
     assert!(!engine.migration_pending());
 }
 
@@ -138,7 +138,9 @@ fn a_trapping_migrate_refuses_the_module_and_the_block_continues() {
         if n == 200 {
             let bad = v2("let d: i32 = 0;\n    let k: i32 = 1 / d;\n    return State { z1: old.z1, z2: old.z2, gain: 3.0 };", "");
             engine.update(&compile_source(&bad).unwrap()).unwrap();
-            assert!(rt.poll_event().snapshot);
+            let ev = rt.poll_event();
+            assert!(ev.refused && !ev.adopted, "{ev:?}");
+            assert!(!engine.migration_pending());
             match engine.collect_migration() {
                 Err(Refusal::Invalid(m)) => assert!(m.contains("division by zero"), "{m}"),
                 other => panic!("expected a refusal, got {other:?}"),
@@ -152,9 +154,8 @@ fn a_trapping_migrate_refuses_the_module_and_the_block_continues() {
     engine
         .update(&compile_source(&v2(MIGRATE, "")).unwrap())
         .unwrap();
-    assert!(rt.poll_event().snapshot);
+    assert!(rt.poll_event().migrated);
     engine.collect_migration().unwrap();
-    assert!(rt.poll());
 }
 
 #[test]
@@ -169,9 +170,8 @@ fn a_trap_after_migration_rolls_back_to_the_old_schema_and_state() {
             // V1 *and* to V1's state, as it was at adoption.
             let bad = v2(MIGRATE, "let d: i32 = 0;\n    let k: i32 = 1 / d;\n    ");
             engine.update(&compile_source(&bad).unwrap()).unwrap();
-            assert!(rt.poll_event().snapshot);
+            assert!(rt.poll_event().migrated);
             engine.collect_migration().unwrap();
-            assert!(rt.poll());
         }
         out.push(rt.process_sample(*v));
     }
@@ -193,7 +193,7 @@ fn migration_on_a_real_time_thread_allocates_nothing() {
         IN_RT.with(|f| f.set(true));
         while !stop_rt.load(SeqCst) {
             let ev = rt.poll_event();
-            snaps += ev.snapshot as u32;
+            snaps += ev.migrated as u32;
             adopted += ev.adopted as u32;
             for (o, i) in buf.iter_mut().zip(&input) {
                 *o = rt.process_sample(*i);
@@ -235,50 +235,19 @@ fn stale_migration_keeps_the_active_state_and_can_be_retried() {
     rt.process_sample(1.0);
     let original = rt.state_words().to_vec();
 
-    assert!(engine.update(&next).unwrap().migration_pending);
-    assert!(rt.poll_event().snapshot);
-    let refusal = engine.collect_migration_if(|| false).unwrap_err();
+    let refusal = engine.update_if(&next, || false).unwrap_err();
     assert!(refusal
         .to_string()
-        .contains("source changed during migration"));
+        .contains("source changed during compilation"));
     assert!(!engine.migration_pending());
     assert!(!rt.poll());
     assert_eq!(rt.state_words(), original);
 
-    assert!(engine.update(&next).unwrap().migration_pending);
-    assert!(rt.poll_event().snapshot);
-    engine.collect_migration_if(|| true).unwrap();
-    assert!(rt.poll());
-    assert_eq!(rt.state_words().len(), 2);
-}
-
-#[test]
-fn guarded_collection_waits_for_snapshot_and_refuses_stale_candidate() {
-    let (mut engine, mut runner) =
-        HotEngine::start(&compile_source(V1).unwrap(), "process_sample").unwrap();
-    let next = compile_source(&v2(MIGRATE, "")).unwrap();
-    let old = runner.state_words().to_vec();
-    assert!(engine.update(&next).unwrap().migration_pending);
-
-    // The editor can collect before the audio side has produced a snapshot.
-    // That must not consume the freshness guard or publish anything.
-    let called = std::cell::Cell::new(false);
-    engine
-        .collect_migration_if(|| {
-            called.set(true);
-            false
-        })
-        .unwrap();
-    assert!(!called.get());
+    assert!(engine.update_if(&next, || true).unwrap().migration_pending);
     assert!(engine.migration_pending());
-
-    assert!(runner.poll_event().snapshot);
-    let error = engine.collect_migration_if(|| false).unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("source changed during migration"));
-    assert!(!runner.poll());
-    assert_eq!(runner.state_words(), old);
+    assert!(rt.poll());
+    assert!(!engine.migration_pending());
+    assert_eq!(rt.state_words().len(), 2);
 }
 
 /// A trap after a migration brings the runner back to the old state. The next
@@ -294,9 +263,8 @@ fn after_rolling_back_a_migration_the_new_schema_never_runs_on_the_old_state() {
     ))
     .unwrap();
     assert!(engine.update(&trapping).unwrap().migration_pending);
-    assert!(rt.poll_event().snapshot);
-    engine.collect_migration().unwrap();
     assert!(rt.poll());
+    engine.collect_migration().unwrap();
     rt.process_sample(1.0);
     assert_eq!(rt.generation(), 1, "trapped and rolled back");
     let old_words = rt.state_words().len();
@@ -327,8 +295,7 @@ fn a_snapshot_of_another_schema_is_never_given_to_migrate() {
             .unwrap()
             .migration_pending
     );
-    assert!(rt.poll_event().snapshot);
-    engine.collect_migration().unwrap(); // published, not adopted
+    // Published, not adopted.
     let v3 = v2(MIGRATE, "")
         .replacen(
             "struct Before {\n    z1: f32,\n    z2: f32,\n}",
@@ -343,15 +310,11 @@ fn a_snapshot_of_another_schema_is_never_given_to_migrate() {
         .replacen("gain: 1.0 }", "gain: 1.0, extra: 0.0 }", 1)
         .replacen("gain: 3.0 }", "gain: old.gain, extra: 7.0 }", 1);
     let r = engine.update(&compile_source(&v3).unwrap());
-    println!("second update {r:?}");
+    assert!(r.is_err(), "one schema change at a time: {r:?}");
     let ev = rt.poll_event();
     let c = engine.collect_migration();
-    println!("event {ev:?} collect {c:?}");
-    if r.is_ok() && c.is_ok() {
-        rt.poll();
-        let gain = f32::from_bits(rt.state_words()[1] as u32);
-        assert_eq!(gain, 3.0, "migrate read the wrong schema");
-    }
+    assert!(ev.migrated && c.is_ok(), "{ev:?} {c:?}");
+    assert_eq!(f32::from_bits(rt.state_words()[1] as u32), 3.0);
 }
 
 /// H2: the exchange on the mailbox orders a withdrawal and an adoption.
@@ -393,22 +356,12 @@ fn a_withdrawn_migration_can_be_followed_by_a_valid_one() {
         HotEngine::start(&compile_source(V1).unwrap(), "process_sample").unwrap();
     let next = compile_source(&v2(MIGRATE, "")).unwrap();
 
-    // Before the runner copies its state: no copy happens.
+    // Before the runner reaches a safepoint: `migrate` never runs.
     engine.update(&next).unwrap();
     assert!(engine.withdraw());
-    assert!(!rt.poll_event().snapshot);
-    // After the copy, before `migrate`.
-    engine.update(&next).unwrap();
-    assert!(rt.poll_event().snapshot);
-    assert!(engine.withdraw());
-    engine.collect_migration().unwrap();
+    assert!(!engine.migration_pending());
     assert!(!rt.poll());
-    // After publication: the old schema is the reference again.
-    engine.update(&next).unwrap();
-    assert!(rt.poll_event().snapshot);
     engine.collect_migration().unwrap();
-    assert!(engine.withdraw());
-    assert!(!rt.poll());
     assert_eq!((rt.generation(), rt.state_words().len()), (1, 1));
 
     let same_schema = V1.replace("0.2 * input + state.z1", "0.3 * input + state.z1");
@@ -418,9 +371,7 @@ fn a_withdrawn_migration_can_be_followed_by_a_valid_one() {
     assert!(!r.migration_pending);
     assert!(rt.poll());
     assert!(engine.update(&next).unwrap().migration_pending);
-    assert!(rt.poll_event().snapshot);
-    engine.collect_migration().unwrap();
-    assert!(rt.poll());
+    assert!(rt.poll_event().migrated);
     assert_eq!(rt.state_words().len(), 2);
 }
 

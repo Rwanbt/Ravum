@@ -320,9 +320,7 @@ fn host_call_migration_preserves_the_host_state() {
 
     let report = engine.update(&v2).unwrap();
     assert!(report.migration_pending);
-    assert!(runner.poll_event().snapshot);
-    engine.collect_migration().unwrap();
-    // Replacing a published migration before adoption must carry its buffers.
+    // Replacing a published migration before adoption must carry it.
     let v3 = compile_source(&migrated.replace("return 1.0;", "return 2.0;")).unwrap();
     engine.update(&v3).unwrap();
     assert!(runner.poll());
