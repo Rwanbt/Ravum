@@ -708,7 +708,7 @@ impl HotEngine {
         }
         // A published migration runs with its own version's call table: nothing
         // may replace or borrow it before the runner has decided on it.
-        if self.migrating == Some(self.published) && !self.mailbox.pending.load(SeqCst).is_null() {
+        if self.migration_pending() {
             return Err(Refusal::Invalid(
                 "a state migration is not adopted yet; retry after the next safepoint".into(),
             ));
