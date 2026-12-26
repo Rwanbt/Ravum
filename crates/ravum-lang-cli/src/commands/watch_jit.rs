@@ -186,8 +186,9 @@ fn compile_incremental(
     let mut sources = SourceMap::new();
     let id = sources.add("src/lib.rv", src);
     let parsed = parser::parse_file(id, src);
+    // A text that does not parse or load leaves `state` in place, as a
+    // rejected check does: it holds the last complete check.
     if !parsed.diags.is_empty() {
-        *state = None;
         return Err(CompileError::Rejected(
             parsed.diags.iter().map(|d| d.code.clone()).collect(),
         ));
@@ -372,7 +373,6 @@ fn compile_package(
     let program = match &package.program {
         Some(p) if !package.diags.has_errors() => p,
         _ => {
-            *state = None;
             return Err(rejected(render(
                 &package.sources,
                 &mut package.diags.iter(),
@@ -538,8 +538,10 @@ fn withdraw_if_stale(engine: &mut HotEngine, fresh: impl FnOnce() -> bool) -> bo
 
 /// The errors `check --dsp-block` would report on a newly activated DSP
 /// block, printed as warnings: the development loop runs the version anyway
-/// (DEC-1225-10). Called after activation, so it does not delay the swap.
-fn warn_dsp_refusals(path: &Path, session: &mut Option<Session>) {
+/// (DEC-1225-10). Called after activation, so it does not delay the swap. The
+/// analysis reads the files again: `moved` tells whether they changed since the
+/// activated snapshot, and then nothing is said (the next version warns).
+fn warn_dsp_refusals(path: &Path, session: &mut Option<Session>, moved: impl FnOnce() -> bool) {
     let Some(s) = session.as_mut() else { return };
     if !std::mem::take(&mut s.unwarned) || !s.dsp || s.entry != DSP_ENTRY {
         return;
@@ -554,7 +556,7 @@ fn warn_dsp_refusals(path: &Path, session: &mut Option<Session>) {
             format!("  warning: {at}: {}: {}", d.code, d.message)
         })
         .collect();
-    if refusals.is_empty() {
+    if refusals.is_empty() || moved() {
         return;
     }
     say(
@@ -762,7 +764,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
         &mut seen,
         || {},
     );
-    warn_dsp_refusals(path, &mut session);
+    warn_dsp_refusals(path, &mut session, || target.contents() != seen);
     if max_rebuilds == Some(0) {
         return util::EXIT_OK;
     }
@@ -798,7 +800,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
             &mut seen,
             || {},
         );
-        warn_dsp_refusals(path, &mut session);
+        warn_dsp_refusals(path, &mut session, || target.contents() != seen);
         changes += 1;
         if max_rebuilds.is_some_and(|m| changes >= m) {
             return util::EXIT_OK;

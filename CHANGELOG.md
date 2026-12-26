@@ -15,6 +15,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- Fixed: `watch --backend jit` could attribute the `check --dsp-block` warnings
+  of a just-saved edit to the version that was already active.
+- Lowering to IR no longer scans every call of the program once per function:
+  it was quadratic (about 250 ms to 50 ms for 7 200 functions, indicative).
+- Fixed: `watch --backend jit` kept no incremental check state after a syntax
+  or load error, so the next save checked everything again.
 - Fixed: LSP diagnostics of a file that is not open were never cleared, even
   once fixed on disk or removed from the package.
 - Incremental check of a package (`watch`, language server) re-checks less
