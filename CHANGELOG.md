@@ -12,6 +12,20 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- JIT real-time fuel is charged by size (DEC-1225-10): IR instructions at each
+  function entry and loop back-edge, so large array copies are paid for, and
+  costly operations (float `%`, 128-bit division, libm, ...) weigh more than
+  one instruction.
+  `RT_FUEL` goes from 100 000 checks to 1 000 000 instructions, and
+  `set_fuel_budget` takes instructions. **Breaking** for hosts that set their
+  own budget and for entries doing more than that per call.
+- AddressSanitizer runs on the IR and JIT tests (`asan` workflow: scheduled and
+  on changes to those crates). Every `unsafe` block of `ravum-lang-jit` states
+  its safety argument (`clippy::undocumented_unsafe_blocks` is denied).
+- Fixed: the JIT panicked (`TryFromIntError`, seen under AddressSanitizer) when
+  a program with threads got two code allocations more than 2 GiB apart.
+- `watch --backend jit` on a DSP block prints what `check --dsp-block` would
+  refuse as warnings; the version still runs.
 - `http::get` / `post` (and async forms) give up after a fixed 30 s (STD-19.9).
 - Profile `rt` refuses recursion, types that hold themselves and calls it cannot
   resolve (`E-RT-RECURSION`), and a call chain whose estimated stack passes

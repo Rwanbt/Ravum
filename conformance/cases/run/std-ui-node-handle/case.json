@@ -1,0 +1,6 @@
+{
+  "id": "run/std-ui-node-handle",
+  "mode": "run-pass",
+  "stdout_contains": "copy true\nsame true\nretired true\nstale false\nfresh true\nother true\nagain true\nrevived false\n",
+  "notes": "STD-22.1: node(key) is idempotent while the key is alive, NodeId is Copy, retire invalidates the old handle and a later allocation never revives it."
+}

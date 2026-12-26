@@ -21,6 +21,8 @@
 //! (the block is driven with a deterministic test signal: no audio device),
 //! otherwise `--entry NAME` (default `main`), a function without parameters;
 //! what it prints with `io::print*` is shown before its result.
+//! For a DSP block, what `check --dsp-block` would refuse (`rt` profile and
+//! block contract) is shown as warnings; the version still runs.
 //! The default backend (`rustc`) remains the reference for builds.
 
 use std::path::{Path, PathBuf};
@@ -120,6 +122,8 @@ struct Session {
     runner: RtRunner,
     entry: String,
     dsp: bool,
+    /// A version was activated and its `rt` warnings are still to be shown.
+    unwarned: bool,
 }
 
 impl Session {
@@ -532,6 +536,36 @@ fn withdraw_if_stale(engine: &mut HotEngine, fresh: impl FnOnce() -> bool) -> bo
     true
 }
 
+/// The errors `check --dsp-block` would report on a newly activated DSP
+/// block, printed as warnings: the development loop runs the version anyway
+/// (DEC-1225-10). Called after activation, so it does not delay the swap.
+fn warn_dsp_refusals(path: &Path, session: &mut Option<Session>) {
+    let Some(s) = session.as_mut() else { return };
+    if !std::mem::take(&mut s.unwarned) || !s.dsp || s.entry != DSP_ENTRY {
+        return;
+    }
+    let (frontend, _) = crate::pipeline::analyze_dsp(path, false);
+    let refusals: Vec<String> = frontend
+        .diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| {
+            let at = frontend.pkg.sources.location(d.span);
+            format!("  warning: {at}: {}: {}", d.code, d.message)
+        })
+        .collect();
+    if refusals.is_empty() {
+        return;
+    }
+    say(
+        "[ravum] warning: this version is active, but `check --dsp-block` and \
+         `build --emit dsp-block` will refuse it:",
+    );
+    for line in refusals {
+        say(&line);
+    }
+}
+
 /// One attempt: compile the current text; start or update the session.
 /// Returns `true` when a new version became active.
 fn attempt(
@@ -636,6 +670,7 @@ fn attempt(
                         runner,
                         entry: entry.to_string(),
                         dsp,
+                        unwarned: true,
                     };
                     s.exercise();
                     *session = Some(s);
@@ -681,6 +716,7 @@ fn attempt(
                     report.compile_time.as_secs_f64() * 1e3
                 ));
                 s.exercise();
+                s.unwarned = true;
                 true
             }
             Err(r) => {
@@ -726,6 +762,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
         &mut seen,
         || {},
     );
+    warn_dsp_refusals(path, &mut session);
     if max_rebuilds == Some(0) {
         return util::EXIT_OK;
     }
@@ -761,6 +798,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
             &mut seen,
             || {},
         );
+        warn_dsp_refusals(path, &mut session);
         changes += 1;
         if max_rebuilds.is_some_and(|m| changes >= m) {
             return util::EXIT_OK;

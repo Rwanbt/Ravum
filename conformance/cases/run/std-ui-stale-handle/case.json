@@ -1,0 +1,7 @@
+{
+  "id": "run/std-ui-stale-handle",
+  "mode": "run-fail",
+  "exit_code": 1,
+  "stderr_contains": "panic: ui: stale node handle",
+  "notes": "STD-22.1 / STD-22.2: a retired handle stays invalid after its key is allocated again."
+}

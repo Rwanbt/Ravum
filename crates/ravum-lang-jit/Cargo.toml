@@ -30,3 +30,7 @@ ravum-core-machine = { path = "../ravum-core-machine" }
 [target.'cfg(unix)'.dev-dependencies]
 # rt_budget.rs: per-thread CPU time (tells preemption from work).
 libc = "0.2"
+
+[lints.clippy]
+# DEC-1225-10: every `unsafe` block states why it is sound.
+undocumented_unsafe_blocks = "deny"

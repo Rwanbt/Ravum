@@ -18,17 +18,20 @@ static RT_FREES: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static IN_RT: Cell<bool> = const { Cell::new(false) };
 }
+// SAFETY: every method forwards to `System`; counting allocates nothing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         if IN_RT.with(|f| f.get()) {
             RT_ALLOCS.fetch_add(1, SeqCst);
         }
+        // SAFETY: same contract as this method's, forwarded to `System`.
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         if IN_RT.with(|f| f.get()) {
             RT_FREES.fetch_add(1, SeqCst);
         }
+        // SAFETY: `p` comes from `System.alloc` above with this layout.
         unsafe { System.dealloc(p, l) }
     }
 }

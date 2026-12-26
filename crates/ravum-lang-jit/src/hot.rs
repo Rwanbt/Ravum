@@ -313,9 +313,14 @@ pub struct HotEngine {
     draining: Option<u64>,
 }
 
-/// Fuel of one real-time **attempt** (V2-G10): each loop back-edge and each
-/// function entry costs 1. An edit that loops or recurses without end traps
-/// after this budget and the runner rolls back to the previous version.
+/// Fuel of one real-time **attempt** (V2-G10, DEC-1225-10). The unit is one
+/// IR instruction of the entry's code: a function entry is charged the whole
+/// function, each loop back-edge the loop's body (`cost.rs`). Aggregate
+/// copies and `[x; N]` are unrolled, one instruction per leaf, so their size
+/// is paid; an operation run by a host helper or a long sequence weighs more
+/// (float `%` 500, trigonometry 200, 128-bit `/` `%` 128; see `cost.rs`). An edit that loops or recurses without end,
+/// or copies large arrays in a long loop, traps and the runner rolls back to
+/// the previous version.
 ///
 /// Budgets, made explicit:
 /// - **per attempt**: `RT_FUEL` (or the host's [`RtRunner::set_fuel_budget`]);
@@ -329,11 +334,12 @@ pub struct HotEngine {
 /// Fuel is a work bound in the fuel model, **not** a time bound: the time a
 /// unit costs depends on the code and the machine, and is qualified
 /// separately on physical hardware (`tools/qualification/`). At the default,
-/// one attempt of a minimal loop measured about 0.2 ms at 4 GHz and 0.6 ms on
-/// a core clocked down to 1.4 GHz (AMD Zen 2, backtracking allocator).
-/// Legitimate DSP code uses far less (a 64-tap filter: 64).
-pub const RT_FUEL: u64 = 100_000;
-
+/// one attempt of a minimal spinning loop measured about 0.3 ms on a
+/// development machine (AMD Zen 2). The default is above the largest entry of
+/// the test suite (about 640 000 units) and far above ordinary DSP code (a
+/// 64-tap filter: about 2 000). Code that does more work per sample is refused
+/// in the same way as an endless loop, unless the host raises the budget.
+pub const RT_FUEL: u64 = 1_000_000;
 /// V2-G10: bound on the fuel of one call, all attempts included (the
 /// trapping attempt plus the single re-run after rollback), at the default
 /// budget.
@@ -1183,7 +1189,8 @@ impl RtRunner {
         }
     }
 
-    /// Per-**attempt** fuel budget (see [`RT_FUEL`]); a call costs at most
+    /// Per-**attempt** fuel budget, in IR instructions (see [`RT_FUEL`]; an
+    /// entry that is not real-time counts entries and back-edges); a call costs at most
     /// twice this (one re-run after rollback). 0 is refused (no call could
     /// run), and so is a budget whose doubled total would not fit a `u64`:
     /// the total of a call is then always representable. Called by the host
@@ -1203,8 +1210,8 @@ impl RtRunner {
 
     /// Fuel the last call consumed **in total** (V2-G10): a trapping attempt
     /// plus its re-run after rollback, when there was one. A deterministic
-    /// measure of a call's work in the fuel model (loop back-edges and
-    /// function entries), independent of the host's clock and load; it is
+    /// measure of a call's work in the fuel model (see [`RT_FUEL`]; a charge
+    /// the budget cannot cover traps without being taken), independent of the host's clock and load; it is
     /// not a bound on execution time. Reads one field; never allocates.
     pub fn last_fuel_used(&self) -> u64 {
         self.call_fuel
@@ -1531,6 +1538,8 @@ mod raw {
         if p.is_null() {
             None
         } else {
+            // SAFETY: a non-null slot pointer comes from `Box::into_raw` and the swap
+            // above made this side its only owner.
             Some(unsafe { Box::from_raw(p) })
         }
     }
@@ -1540,6 +1549,8 @@ mod raw {
         if p.is_null() {
             return None;
         }
+        // SAFETY: the callers pass a non-null pointer they swapped out of a mailbox
+        // slot, as in `take` (module docs); it is reclaimed once.
         let v = unsafe { Box::from_raw(p) };
         Some(v.generation)
     }
@@ -1557,6 +1568,8 @@ mod raw {
     }
 
     pub fn free_module(m: JITModule) {
+        // SAFETY: the callers only free a module no live version points into
+        // (module docs), so none of its code runs or can be called again.
         unsafe { m.free_memory() }
     }
 }

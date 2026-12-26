@@ -1,0 +1,7 @@
+use std::ui;
+
+fn main() -> () effects(ui, alloc) {
+    let a = ui::node(1);
+    let b = ui::node(2);
+    let _less = a < b;
+}

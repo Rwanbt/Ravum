@@ -1,0 +1,13 @@
+{
+  "id": "effects/ui-effect-refused-under-pure",
+  "mode": "cli",
+  "args": [
+    "check",
+    "--profile",
+    "pure",
+    "{project}"
+  ],
+  "exit_code": 1,
+  "stderr_contains": "profile `pure` forbids effect `ui`",
+  "notes": "STD-22.5: pure refuses the ui effect itself, not only the allocation that comes with it."
+}

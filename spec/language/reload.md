@@ -35,6 +35,23 @@ fn main() -> () effects() { ... }   // exigé comme pour tout binaire ; non appe
 | HR-1.8 | `init`, `step` et `migrate` ont exactement les signatures ci-dessus (`E-HR-ENTRY`). `ravum-lang check --reload` vérifie ce contrat sans construire. | MUST |
 | HR-1.9 | **Retour en arrière accepté** (DEC-1225-3). Quand le remplacement à chaud du JIT (`watch --backend jit`) passe par `migrate`, le nouvel état est calculé à partir d'une copie prise à un point sûr, pendant que l'ancienne version continue. À l'adoption, l'état revient à cette copie : toutes les mises à jour d'état faites par les appels traités entre la copie et l'adoption sont **perdues** (compteurs, phases, mémoires de filtre…), et leur nombre n'est pas borné. Les résultats déjà rendus par ces appels ne sont ni annulés ni rejoués. Sans `migrate` (schéma inchangé), et pour le remplacement entre deux `step` (HR-1.2), rien n'est perdu. | MUST |
 
+**Carburant temps réel du JIT** (`watch --backend jit` et hôtes de
+`ravum-lang-jit`, DEC-1225-10). L'unité est une instruction IR : l'entrée d'une
+fonction est facturée de la fonction entière, chaque arête retour du corps de la
+boucle ; les copies de tableaux et d'agrégats sont déroulées, donc payées à leur
+taille ; les opérations coûteuses pèsent plus (`%` flottant 500, `sin`/`cos`/`tan`
+200, `/` et `%` sur 128 bits 128, autres libm 64, conversions flottant et 128
+bits 48, `*` sur 128 bits et division entière 32). Le budget par défaut est de 1 000 000 unités par
+tentative, deux tentatives au plus par appel (la version précédente rejoue après
+retour arrière). C'est une borne de travail, **pas** une borne de temps ; un code
+légitime qui la dépasse est refusé comme une boucle sans fin, sauf si l'hôte
+relève le budget. Hors temps réel, rien ne change (une unité par entrée et par
+arête retour).
+
+**Développement d'un bloc DSP.** `watch --backend jit` active une version que
+`check --dsp-block` refuserait, et affiche ces refus en avertissements ; seuls
+`check --dsp-block` et `build --emit dsp-block` font autorité.
+
 ## 2. Transport de l'état
 
 | ID | Règle | Niveau |
