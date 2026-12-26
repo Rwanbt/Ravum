@@ -21,7 +21,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   16 MiB, on all three engines (STD-17.9).
 - DSP `init` and `migrate` are checked for recursion and a 4 MiB stack bound
   (`E-RT-RECURSION`, `E-RT-STACK`, EFF-4.15); `ravum-patch-host` runs them on a
-  thread sized for it. The host still refuses a state over 64 KiB.
+  thread sized for it.
+- `ravum-patch-host` accepts a DSP state of up to 4 MiB (was 64 KiB). A live
+  migration of a current state over 64 KiB is refused
+  (`StateTooLargeForLiveMigration`), since it would copy it in the callback.
 - **Breaking**: `io::read_line` returns `Err("unexpected end of input")` when
   the input has ended, as STD-2.8 says, instead of `Ok("")`.
 - `io::read_line` returns `Err` past a 16 MiB line, and `fs::read_to_string`

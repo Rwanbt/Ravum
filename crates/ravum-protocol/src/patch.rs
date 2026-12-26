@@ -121,6 +121,9 @@ pub enum RejectReason {
     StateMigrationFailed,
     /// The audio runner has yet to capture or adopt an opaque DSP state.
     StateUpdateInFlight,
+    /// A live migration would make the audio runner copy a state of `size`
+    /// bytes, over the `max` it may copy in a callback.
+    StateTooLargeForLiveMigration { size: u32, max: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

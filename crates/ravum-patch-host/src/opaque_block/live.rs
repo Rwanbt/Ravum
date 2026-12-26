@@ -2,7 +2,9 @@ use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use ravum_protocol::{BuildOutput, EvidenceRecord, RejectReason, SnapshotId};
+use ravum_protocol::{
+    BuildOutput, EvidenceRecord, RejectReason, SnapshotId, DSP3_MAX_LIVE_SNAPSHOT_BYTES,
+};
 
 use super::{layout_refusal, OpaqueBlock, PreparedOpaqueBlock, StateBuffer};
 use crate::ArcSlot;
@@ -107,6 +109,21 @@ impl OpaqueEditor {
                 transfer: None,
             }));
             return Ok(OpaqueUpdate::Published);
+        }
+        // The runner copies the state into the snapshot: bounded, or refused.
+        let size = active.module.layout.size;
+        if size > DSP3_MAX_LIVE_SNAPSHOT_BYTES {
+            // A candidate that could not migrate anyway says so instead.
+            if candidate.migrate_from.as_deref() != Some(active.module.schema()) {
+                return Err(RejectReason::StateSchemaChanged {
+                    expected: active.module.schema.clone(),
+                    found: candidate.schema.clone(),
+                });
+            }
+            return Err(RejectReason::StateTooLargeForLiveMigration {
+                size,
+                max: DSP3_MAX_LIVE_SNAPSHOT_BYTES,
+            });
         }
         let state = StateBuffer::allocate(active.module.layout)?;
         self.link.snapshot.store(Arc::new(Some(Snapshot {

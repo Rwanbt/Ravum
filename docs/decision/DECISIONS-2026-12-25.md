@@ -79,3 +79,17 @@ Options :
 4. Lancer le programme sous un processus parent qui traduit l'arrêt en message :
    ne couvre que `ravum-lang run`/`test`, pas le binaire livré.
 5. Garder le comportement actuel et le documenter.
+
+Le responsable a ensuite décidé :
+
+| ID | Décision | Suite |
+|---|---|---|
+| DEC-1225-14 | La limite d'état de `ravum-patch-host` (ABI DSP 3) passe de 64 Kio à 4 Mio, à condition que la copie, l'allocation, la migration et la destruction de l'état n'aient pas lieu dans le rappel audio | Code, amendement daté de RFC-DSP-ABI-2 DSP3-3, DSP-1.9 |
+
+La vérification a trouvé une copie proportionnelle à l'état dans le rappel
+audio : la prise d'instantané d'une migration à chaud (`OpaqueRunner::process`).
+Aucune correction sans copie ne conserve le comportement (l'ancienne version
+continue pendant la migration). Elle reste donc limitée à 64 Kio : au-delà, la
+migration à chaud est refusée (`StateTooLargeForLiveMigration`) ; le
+remplacement à schéma égal et la migration hors rappel (`Block3Host`,
+`OpaqueBlock`) acceptent 4 Mio.

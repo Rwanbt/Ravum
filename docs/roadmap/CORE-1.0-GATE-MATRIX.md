@@ -19,8 +19,10 @@ Encore ouvert :
 
 - profil `rt` : récursion refusée et pile bornée (DEC-1225-1), y compris
   `init`/`migrate` d'un bloc DSP, bornés à 4 Mio (DEC-1225-7) ; restent la
-  terminaison des boucles, à la charge de l'hôte, et la limite d'état de 64 Kio
-  de l'ABI DSP 3, inférieure à une ligne à retard de 3 s ;
+  terminaison des boucles, à la charge de l'hôte ;
+- état DSP jusqu'à 4 Mio (DEC-1225-14), mais migration à chaud limitée à
+  64 Kio, et `rt` refuse l'indexation en anneau : une ligne à retard de 3 s
+  parcourt toute la ligne à chaque échantillon ;
 - lectures d'entrée standard et de fichier bornées (DEC-1225-6, STD-2.10,
   STD-3.7) ; `watch --backend jit` ne vérifie pas `rt` et s'en remet à ses
   gardes d'exécution ;
