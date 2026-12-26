@@ -293,3 +293,22 @@ fn a_non_loopback_address_is_refused() {
     }
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// DEC-1226-2: an oversized request ends the connection, not the daemon.
+#[test]
+fn an_oversized_request_is_refused_and_the_daemon_keeps_serving() {
+    let work = temp_dir("oversized");
+    let server = Server::start(&work, &[]);
+    let mut stream = server.connect();
+    // The daemon may close before the last bytes are written.
+    let _ = stream.write_all(&vec![b' '; 16 * 1024 * 1024 + 1]);
+    let _ = stream.flush();
+    let mut line = String::new();
+    if BufReader::new(stream).read_line(&mut line).unwrap_or(0) > 0 {
+        assert!(line.contains("longer than"), "{line}");
+    }
+    let stats = server.round_trip(&json!({"id": "1", "cmd": "stats"}));
+    assert_eq!(stats["ok"], true, "{stats}");
+    assert_eq!(server.stop(), 0);
+    let _ = std::fs::remove_dir_all(&work);
+}
