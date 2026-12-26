@@ -12,6 +12,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- Incremental check of a package (`watch`, language server) re-checks less
+  after common edits: bodies that use a prelude type (`Map`, `Error`, ...) are
+  no longer checked again on every change; correcting a rejected edit starts
+  from the last accepted version instead of checking everything; an edit of
+  comments or layout only keeps the bodies of the edited file. The result is
+  unchanged: same diagnostics and facts as a full check.
 - JIT real-time fuel is charged by size (DEC-1225-10): IR instructions at each
   function entry and loop back-edge, so large array copies are paid for, and
   costly operations (float `%`, 128-bit division, libm, ...) weigh more than

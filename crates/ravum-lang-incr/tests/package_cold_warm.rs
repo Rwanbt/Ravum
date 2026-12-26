@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ravum_lang_incr::package::check_package;
+use ravum_lang_incr::package::{check_package, check_package_with_facts, PackageState};
 use ravum_lang_sema::facts::Facts;
 use ravum_lang_sema::loader::{load_package_with_parse_cache, LoadOptions, ParseCache};
 use ravum_lang_sema::syntax::FileId;
@@ -43,7 +43,7 @@ fn package(seed: u32) -> BTreeMap<&'static str, String> {
     );
     files.insert(
         "text.rv",
-        "pub fn label(n: i64) -> String effects(alloc) {\n    let mut s = String::from(\"n=\");\n    s.push_str(&n.to_string());\n    return s;\n}\n".to_string(),
+        "pub fn label(n: i64) -> String effects(alloc) {\n    let mut s = String::from(\"n=\");\n    s.push_str(&n.to_string());\n    return s;\n}\n\nfn keep(m: Map<i64, i64>) -> Map<i64, i64> effects() {\n    let held = m;\n    return held;\n}\n".to_string(),
     );
     files
 }
@@ -289,6 +289,141 @@ fn package_check_equals_full_check_with_complete_facts() {
     assert!(reused_edited > 0, "nothing reused inside an edited file");
 }
 
+/// Long edit sequences on one warm state: comment and layout edits, valid
+/// edits, rejected ones, returns to the last accepted text and to the base.
+/// Every step equals a full check, whether the state keeps the facts
+/// (`watch`) or the caller moves them in (language server).
+#[test]
+fn edit_sequences_with_rejections_and_comments_equal_full_checks() {
+    let root = std::env::temp_dir().join(format!("rv-incr-seq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("ravum.toml"),
+        "[package]\nname = \"incrpkg\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n",
+    )
+    .unwrap();
+    let (mut rejected, mut recovered, mut moved_reuse) = (0, 0, 0);
+    for seed in 0..6u64 {
+        let mut state_of_seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move |n: usize| {
+            state_of_seed ^= state_of_seed << 13;
+            state_of_seed ^= state_of_seed >> 7;
+            state_of_seed ^= state_of_seed << 17;
+            (state_of_seed % n as u64) as usize
+        };
+        let base = package(seed as u32);
+        for (n, t) in &base {
+            std::fs::write(root.join("src").join(n), t).unwrap();
+        }
+        let (mut ids, mut cache) = (BTreeMap::new(), ParseCache::default());
+        let mut accepted = base.clone();
+        let mut kept = None;
+        let mut owned: (Option<PackageState>, Option<Facts>) = (None, None);
+        let mut last_rejected = false;
+        for step in 0..40 {
+            let mut files = accepted.clone();
+            let what = if step == 0 {
+                "first".to_string()
+            } else {
+                match next(8) {
+                    0 => {
+                        files = base.clone();
+                        "base".to_string()
+                    }
+                    1 => "last accepted".to_string(),
+                    2..=4 => {
+                        let name = *files.keys().nth(next(files.len())).unwrap();
+                        let text = files.get_mut(name).unwrap();
+                        let lines: Vec<usize> = std::iter::once(0)
+                            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                            .collect();
+                        for _ in 0..=next(3) {
+                            let at = lines[next(lines.len())].min(text.len());
+                            let at = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                            text.insert_str(at, ["// é note\n", "\n\n", "/* c */ "][next(3)]);
+                        }
+                        format!("comment {name}")
+                    }
+                    _ => {
+                        let mut all = edits(&accepted);
+                        if all.is_empty() {
+                            continue;
+                        }
+                        let (what, file, text) = all.swap_remove(next(all.len()));
+                        files.insert(file, text);
+                        what
+                    }
+                }
+            };
+            let warm_in = load(&root, &files, &mut cache, &mut ids);
+            let program = warm_in.program.as_ref().expect("edits parse");
+            let cold_in = load(&root, &files, &mut ParseCache::default(), &mut ids);
+            let cold = check(
+                cold_in.program.as_ref().unwrap(),
+                &cold_in.sources,
+                &options(),
+            );
+            let (warm, state, stats) =
+                check_package(kept.as_ref(), program, &warm_in.sources, &options());
+            kept = Some(state);
+            let (lsp, state, _, _) = check_package_with_facts(
+                owned.0.as_ref(),
+                owned.1.take(),
+                program.clone(),
+                &warm_in.sources,
+                &options(),
+            );
+            owned.0 = Some(state);
+            for (mode, got) in [("kept facts", &warm), ("moved facts", &lsp)] {
+                let at = format!("seed {seed} step {step} {what} ({mode}, {stats:?})");
+                assert_eq!(norm_diags(got), norm_diags(&cold), "{at}");
+                assert_eq!(
+                    got.checked.as_ref().map(|c| norm_facts(&c.facts)),
+                    cold.checked.as_ref().map(|c| norm_facts(&c.facts)),
+                    "{at}: facts"
+                );
+            }
+            owned.1 = lsp.checked.map(|c| c.facts);
+            if warm.checked.is_some() {
+                recovered += usize::from(last_rejected && stats.reused_bodies > 0);
+                moved_reuse += usize::from(what.starts_with("comment") && stats.full.is_none());
+                accepted = files;
+            } else {
+                rejected += 1;
+            }
+            last_rejected = warm.checked.is_none();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    eprintln!("sequences: rejected={rejected} recovered={recovered} comments={moved_reuse}");
+    assert!(rejected >= 10 && recovered >= 5 && moved_reuse >= 20);
+}
+
+/// Correcting a rejected edit, and editing only comments, check what changed.
+#[test]
+fn a_correction_and_a_comment_reuse_the_other_bodies() {
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+    // `a` is last: the bodies before an edit keep their ids.
+    let base = "fn b(x: Map<i64, i64>) -> Map<i64, i64> effects() {\n    return x;\n}\n\nfn c() -> i64 effects() {\n    return 3;\n}\n\nfn a(x: i64) -> i64 effects() {\n    return x + 1;\n}\n";
+    let run = |src: &str, prev| {
+        let mut sources = SourceMap::new();
+        let file = sources.add("src/lib.rv", src);
+        let parsed = parse_file(file, src);
+        check_package(prev, &parsed.program, &sources, &options())
+    };
+    let (_, first, _) = run(base, None);
+    let (bad, kept, _) = run(&base.replace("x + 1", "x + missing"), Some(&first));
+    assert!(bad.checked.is_none());
+    let (good, _, stats) = run(&base.replace("x + 1", "x + 2"), Some(&kept));
+    assert!(good.checked.is_some());
+    assert_eq!(stats.checked_bodies, 1, "{stats:?}");
+    // A leading comment moves every span; a prelude type pins no body.
+    let (noted, _, stats) = run(&format!("// note\n{base}"), Some(&first));
+    assert!(noted.checked.is_some());
+    assert_eq!(stats.checked_bodies, 0, "{stats:?}");
+}
+
 /// Names (and a sample) of the `Facts` fields that differ.
 fn field_diff(a: &Facts, b: &Facts) -> String {
     let mut out = Vec::new();
@@ -368,7 +503,6 @@ fn single_file_with_file_id_zero_equals_a_full_check() {
 
 #[test]
 fn same_size_facts_from_another_check_are_not_reused() {
-    use ravum_lang_incr::package::check_package_with_facts;
     use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
 
     let source = "fn value() -> i64 { return 1; }";
