@@ -3,6 +3,20 @@
 Toute modification après le premier essai réel est datée ici et invalide la comparaison avec les
 essais antérieurs (le rapport porte le SHA-256 du harnais).
 
+## Amendement 2026-12-26, avant le premier essai réel
+
+Décision du responsable : les mesures de référence utilisent un modèle local à poids ouverts, servi
+sur la boucle locale par un serveur compatible OpenAI (`runners/openai_local.py`).
+
+- **Répétitions du pilote : 5 par cellule (45 essais), au lieu de 10** : trop lent sur cette machine
+  (≈ 480 tok/s en lecture et 26 à 42 tok/s en écriture, mesurés hors tâches). N n'est pas modifié
+  ensuite.
+- Réglages identiques pour les trois conditions : température 0,2, graine = numéro de répétition,
+  top-p 0,95, top-k 20, min-p 0, 8 192 tokens de sortie au plus, fenêtre de 65 536, raisonnement
+  désactivé, sans cache de prompt ni décodage spéculatif.
+- Le harnais prend le verrou machine (`G2_LOCK`, partagé) pour chaque appel modèle et chaque
+  compilation ; son attente est retirée des temps et enregistrée (`lock_wait_s`).
+
 ## Question
 
 À modèle et budget égaux, produire un programme qui passe des tests cachés coûte-t-il moins de
