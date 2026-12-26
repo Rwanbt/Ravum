@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """G2 harness: agent productivity, Ravum vs Rust. Protocol: PROTOCOL.md."""
-import argparse, hashlib, json, math, os, pathlib, random, re, resource, shlex, shutil
+import argparse, contextlib, fcntl, hashlib, json, math, os, pathlib, random, re, resource, shlex, shutil
 import socket, statistics, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -135,6 +135,20 @@ def children_cpu_s():
     return u.ru_utime + u.ru_stime
 
 
+@contextlib.contextmanager
+def machine_lock(waited):
+    """Shared hold of the machine lock named by G2_LOCK, if any; the wait is added to waited[0]."""
+    path = os.environ.get("G2_LOCK")
+    if not path:
+        yield
+        return
+    with open(path) as handle:
+        start = time.monotonic()
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        waited[0] += time.monotonic() - start
+        yield
+
+
 def run_one(args, task, condition, rep):
     lang, doc = CONDITIONS[condition]
     ext, main = LANGS[lang]
@@ -143,7 +157,7 @@ def run_one(args, task, condition, rep):
            "first_valid_s": None, "verified_s": None, "usage": {}, "prompt_bytes": 0,
            "cost_usd": None, "stop": "max_cycles"}
     hidden = json.loads((args.tasks / task / "hidden.json").read_text())
-    start, cpu = time.monotonic(), children_cpu_s()
+    start, cpu, waited = time.monotonic(), children_cpu_s(), [0.0]
     with tempfile.TemporaryDirectory(prefix="g2-ws-") as tmp:
         ws = pathlib.Path(tmp)
         meta, statement = prepare(args, task, lang, doc, ws)
@@ -157,8 +171,9 @@ def run_one(args, task, condition, rep):
         tokens = 0
         for cycle in range(1, MAX_CYCLES + 1):
             rec["prompt_bytes"] += sum(len(m["content"].encode()) for m in messages)
-            reply, spent = ask(args, {"messages": messages, "meta": {
-                "task": task, "lang": lang, "cycle": cycle, "rep": rep}})
+            with machine_lock(waited):
+                reply, spent = ask(args, {"messages": messages, "meta": {
+                    "task": task, "condition": condition, "lang": lang, "cycle": cycle, "rep": rep}})
             rec.update(cycles=cycle, model_calls=cycle, model_s=rec["model_s"] + spent,
                        runner=reply.get("runner"))
             for key, value in (reply.get("usage") or {}).items():
@@ -166,24 +181,27 @@ def run_one(args, task, condition, rep):
                     rec["usage"][key] = rec["usage"].get(key, 0) + value
                     tokens += value if key in ("input", "output") else 0
             apply_reply(ws, lang, reply["text"])
-            seen = grade(args, task, lang, ws, meta["visible"])
+            with machine_lock(waited):
+                seen = grade(args, task, lang, ws, meta["visible"])
             rec["build_s"] += seen["build_s"]
             rec["test_s"] += seen["test_s"]
             if seen["build_ok"] and seen["failed"] == 0:
-                rec.update(first_valid_s=time.monotonic() - start, stop="visible_pass")
+                rec.update(first_valid_s=time.monotonic() - start - waited[0], stop="visible_pass")
                 break
-            if tokens >= MAX_TOKENS or time.monotonic() - start >= MAX_WALL_S:
+            if tokens >= MAX_TOKENS or time.monotonic() - start - waited[0] >= MAX_WALL_S:
                 rec["stop"] = "budget"
                 break
             feedback = seen.get("diagnostics", "") if not seen["build_ok"] else "\n".join(seen["failures"])
             messages += [{"role": "assistant", "content": reply["text"]},
                          {"role": "user", "content": "The build or an example failed:\n" + feedback}]
-        final = grade(args, task, lang, ws, meta["visible"] + hidden)
+        with machine_lock(waited):
+            final = grade(args, task, lang, ws, meta["visible"] + hidden)
         rec.update(success=final["build_ok"] and final["failed"] == 0,
                    residual_failed_cases=final["failed"], total_cases=final["cases"])
         if rec["success"]:
-            rec["verified_s"] = time.monotonic() - start
-    rec["total_s"] = time.monotonic() - start
+            rec["verified_s"] = time.monotonic() - start - waited[0]
+    rec["total_s"] = time.monotonic() - start - waited[0]
+    rec["lock_wait_s"] = waited[0]
     rec["cpu_s"] = children_cpu_s() - cpu
     # High-water mark over all children so far in this process: an upper bound, not a per-run value.
     rec["children_maxrss_kib_hwm"] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
