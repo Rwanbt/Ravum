@@ -17,11 +17,12 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use ravum_lang_sema::Profile;
+use ravum_lang_syntax::diag::Diagnostic;
 use ravum_lang_syntax::span::FileId;
 use serde_json::{json, Value};
 
 use crate::analysis::{override_key, package_root, Analysis};
-use crate::convert::{diagnostic_json, TextIndex};
+use crate::convert::{diagnostic_json, span_range, TextIndex};
 use crate::features;
 use crate::paths::{path_to_uri, uri_to_path};
 use crate::rpc::{self, Message};
@@ -81,8 +82,9 @@ pub struct Server {
     file_ids: BTreeMap<PathBuf, FileId>,
     /// Incremental check state per package root (T13).
     pkg_states: BTreeMap<PathBuf, Option<ravum_lang_incr::package::PackageState>>,
-    /// Last diagnostics published per URI, so unchanged sets are not re-sent.
-    published: BTreeMap<String, String>,
+    /// Last publication per URI: the package that sent it, and a fingerprint
+    /// (document version and diagnostics) so unchanged sets are not re-sent.
+    published: BTreeMap<String, (PathBuf, String)>,
     initialized: bool,
     shutdown: bool,
     exit: bool,
@@ -541,7 +543,14 @@ impl Server {
             let uri = path_to_uri(&path);
             let converted = diagnostics
                 .iter()
-                .filter_map(|diagnostic| diagnostic_json(diagnostic, analysis.sources()))
+                .filter_map(|diagnostic| {
+                    let mut value = diagnostic_json(diagnostic, analysis.sources())?;
+                    let related = related_information(analysis, diagnostic);
+                    if !related.is_empty() {
+                        value["relatedInformation"] = Value::Array(related);
+                    }
+                    Some(value)
+                })
                 .collect::<Vec<_>>();
             targets.insert(uri, converted);
         }
@@ -553,21 +562,67 @@ impl Server {
             }
         }
 
+        // So does every file this package diagnosed before, open or not: it
+        // may be fixed on disk or no longer part of the package.
+        for (uri, (root, _)) in &self.published {
+            if *root == analysis.root {
+                targets.entry(uri.clone()).or_default();
+            }
+        }
+
         let mut outgoing = Vec::new();
         for (uri, diagnostics) in targets {
-            let fingerprint = serde_json::to_string(&diagnostics).unwrap_or_default();
-            if self.published.get(&uri) == Some(&fingerprint) {
-                continue;
+            let version = self.docs.get(&uri).map(|document| document.version);
+            let empty = diagnostics.is_empty();
+            let fingerprint = serde_json::to_string(&(version, &diagnostics)).unwrap_or_default();
+            let unchanged = self
+                .published
+                .get(&uri)
+                .is_some_and(|(_, previous)| *previous == fingerprint);
+            // A closed file with nothing left to report is forgotten.
+            if empty && version.is_none() {
+                if self.published.remove(&uri).is_none() {
+                    continue;
+                }
+            } else {
+                self.published
+                    .insert(uri.clone(), (analysis.root.clone(), fingerprint));
+                if unchanged {
+                    continue;
+                }
             }
-            self.published.insert(uri.clone(), fingerprint);
+            let mut params = json!({ "uri": uri, "diagnostics": diagnostics });
+            if let Some(version) = version {
+                params["version"] = json!(version);
+            }
             outgoing.push(json!({
                 "jsonrpc": "2.0",
                 "method": "textDocument/publishDiagnostics",
-                "params": { "uri": uri, "diagnostics": diagnostics },
+                "params": params,
             }));
         }
         outgoing
     }
+}
+
+/// Secondary locations of a diagnostic (its notes that point somewhere).
+fn related_information(analysis: &Analysis, diagnostic: &Diagnostic) -> Vec<Value> {
+    diagnostic
+        .notes
+        .iter()
+        .filter_map(|note| {
+            let span = note.span?;
+            let file = analysis.sources().file(span.file)?;
+            let path = features::document_path(analysis, &file.path)?;
+            Some(json!({
+                "location": {
+                    "uri": path_to_uri(&path),
+                    "range": span_range(analysis.sources(), span)?,
+                },
+                "message": note.message,
+            }))
+        })
+        .collect()
 }
 
 fn uri_parameter(params: &Value) -> Result<String, RpcError> {

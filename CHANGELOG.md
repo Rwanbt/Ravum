@@ -8,10 +8,15 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- LSP: `publishDiagnostics` carries the `version` of an open document (published
+  again for each analysed version) and positioned notes as
+  `relatedInformation`.
 - `net::connect_timeout`, `net::connect_timeout_async` and `net::set_timeout`;
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- Fixed: LSP diagnostics of a file that is not open were never cleared, even
+  once fixed on disk or removed from the package.
 - JIT real-time fuel is charged by size (DEC-1225-10): IR instructions at each
   function entry and loop back-edge, so large array copies are paid for, and
   costly operations (float `%`, 128-bit division, libm, ...) weigh more than
