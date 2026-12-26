@@ -21,7 +21,8 @@ def sandbox(cmd, work, ro=(), writable=False):
     cargo_bin = pathlib.Path(os.environ.get("CARGO_HOME", pathlib.Path.home() / ".cargo")) / "bin"
     rustup = pathlib.Path(os.environ.get("RUSTUP_HOME", pathlib.Path.home() / ".rustup"))
     channel = re.search(r'channel\s*=\s*"([^"]+)"', (REPO / "rust-toolchain.toml").read_text())[1]
-    argv = [bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
+    # `env -i`: bwrap stays as PID 1 inside, and its environment is readable there.
+    argv = ["/usr/bin/env", "-i", bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
     for path in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"):
         argv += ["--ro-bind-try", path, path]
     argv += ["--proc", "/proc", "--dev", "/dev"]
@@ -245,7 +246,14 @@ def selftest(args):
             escaped = [str(p) for p in stray if p.exists()]
             if not hidden or got != want or escaped:
                 sys.exit(f"sandbox self-test FAILED (writable={writable}): {got} escaped={escaped}")
-    print(f"OK  sandbox: {len(reads)} outside reads, {len(stray)} outside writes and network refused")
+        os.environ["G2_CANARY"] = "host-secret"
+        res = subprocess.run(sandbox(["/usr/bin/cat", "/proc/1/environ"], work),
+                             capture_output=True, text=True, timeout=CASE_TIMEOUT_S)
+        del os.environ["G2_CANARY"]
+        if res.returncode != 0 or res.stdout:
+            sys.exit("sandbox self-test FAILED: the host environment is readable inside")
+    print(f"OK  sandbox: {len(reads)} outside reads, {len(stray)} outside writes, the network "
+          "and the host environment refused")
 
 
 def cmd_verify(args):
