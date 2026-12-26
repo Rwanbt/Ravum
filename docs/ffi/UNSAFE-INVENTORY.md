@@ -178,8 +178,9 @@ JIT n'est pas exécutable sous Miri) ni de sanitizer (toolchain stable).
 
 ## 6. Registre exhaustif par fichier (contrôlé par `tools/unsafe_audit.py`)
 
-Tous les fichiers `.rs` du dépôt sont balayés (hors `target/` et répertoires
-cachés). « unsafe » compte le mot-clé hors commentaires et chaînes ;
+Tous les fichiers `.rs` du dépôt sont balayés (hors répertoires de build
+`target/` et répertoires cachés ; un fichier non `.rs` amené par `include!` ou
+`#[path]` ne le serait pas). « unsafe » compte le mot-clé hors commentaires et chaînes ;
 « allow » les `allow`/`expect`/`warn` de `unsafe_code` ; « émis » les mentions
 du mot dans les chaînes du backend (code généré, attributs, tests et liste de
 mots réservés). Un fichier absent ou un compte différent, dans un sens ou dans

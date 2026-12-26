@@ -119,7 +119,7 @@ _SKIPPED = re.compile(
       | (?P<block>/\*)
       | (?<![A-Za-z0-9_])[bc]?r(?P<hashes>\#*)"(?P<raw>.*?)"(?P=hashes)
       | "(?P<string>(?:\\.|[^"\\])*)"
-      | (?P<char>'(?:\\[^']+|[^\\'\n])')
+      | (?P<char>'(?:\\(?:u\{[^}\n]*\}|x[0-9a-fA-F]{2}|.)|[^\\'\n])')
     """,
     re.VERBOSE | re.DOTALL,
 )
@@ -166,7 +166,9 @@ def every_source(root: Path) -> dict[str, str]:
     """Every `.rs` file of the repository, build and hidden directories excluded."""
     sources: dict[str, str] = {}
     for directory, names, files in os.walk(root):
-        names[:] = sorted(n for n in names if n != "target" and not n.startswith("."))
+        # `target` is a build directory, except as a module under `src`.
+        in_sources = "src" in Path(directory).relative_to(root).parts
+        names[:] = sorted(n for n in names if (n != "target" or in_sources) and not n.startswith("."))
         for name in sorted(files):
             if name.endswith(".rs"):
                 absolute = Path(directory) / name

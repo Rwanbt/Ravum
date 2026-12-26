@@ -114,6 +114,22 @@ class RegistryTest(unittest.TestCase):
         problems = unsafe_audit.audit_registry({path: "//! #![forbid(unsafe_code)]\n"}, "")
         self.assertTrue(any("expected crate attribute" in problem for problem in problems))
 
+    def test_an_escaped_quote_char_does_not_hide_what_follows(self):
+        source = (
+            "fn q(c: char) -> bool { matches!(c, '\\''|'\"') }\n"
+            "pub fn f(p: *const u8) -> u8 { unsafe { *p } }\n"
+            'const S: &str = "x";\n'
+        )
+        self.assertEqual(unsafe_audit.count_sites("crates/x/src/a.rs", source)[0], 1)
+
+    def test_a_module_named_target_is_scanned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path in ("crates/x/src/target", "target"):
+                (root / path).mkdir(parents=True)
+                (root / path / "mod.rs").write_text("unsafe fn f() {}\n", encoding="utf-8")
+            self.assertEqual(list(unsafe_audit.every_source(root)), ["crates/x/src/target/mod.rs"])
+
     def test_main_fails_on_a_new_unsafe_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
