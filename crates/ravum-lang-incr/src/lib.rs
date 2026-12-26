@@ -35,6 +35,8 @@
 //! Package-level diagnostics (outside any item, e.g. a missing `main`) are not
 //! attributed to an item: callers must always recompute them.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod driver;
