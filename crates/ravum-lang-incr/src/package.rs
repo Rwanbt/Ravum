@@ -8,7 +8,8 @@
 //! * every item its facts refer to (call targets, resolved items, user types)
 //!   is a prelude type or has a stable id;
 //! * none of its identifiers names an item of an edited file whose
-//!   interface changed, appeared or disappeared (name-based, conservative).
+//!   interface changed, appeared or disappeared, nor an item whose signature
+//!   or definition leads to such a name (name-based, conservative).
 //!
 //! Its facts are copied from the previous check ([`Facts::merge_reused`]):
 //! the result is a complete `CheckedProgram`, usable by every consumer
@@ -44,7 +45,7 @@ use ravum_lang_sema::syntax::token::{Token, TokenKind};
 use ravum_lang_sema::syntax::{lexer, Span};
 use ravum_lang_sema::{CheckOptions, CheckResult, CheckedProgram, Type};
 
-use crate::{fingerprint_source, FileFingerprints, ItemClass};
+use crate::{fingerprint_source, FileFingerprints, ItemClass, ItemInfo};
 
 fn file_of(id: NodeId) -> u32 {
     (id >> 32) as u32
@@ -252,6 +253,10 @@ fn changed_names(
     for (k, n) in &new.items {
         match old_items.get(k) {
             Some(o) if o.interface == n.interface => {}
+            Some(o) if !o.variants.is_empty() || !n.variants.is_empty() => {
+                out.insert(n.name.clone());
+                out.extend(o.variants.iter().chain(&n.variants).cloned());
+            }
             Some(o) if o.class == ItemClass::Structural || n.class == ItemClass::Structural => {
                 return None
             }
@@ -260,6 +265,7 @@ fn changed_names(
                     return None;
                 }
                 out.insert(n.name.clone());
+                out.extend(n.variants.iter().cloned());
             }
         }
     }
@@ -269,9 +275,33 @@ fn changed_names(
                 return None;
             }
             out.insert(o.name.clone());
+            out.extend(o.variants.iter().cloned());
         }
     }
     Some(out)
+}
+
+/// Add to `names`, to the fixpoint, every item of the package whose signature
+/// or definition mentions one of them: a body reaches a changed type through
+/// an item it names (`g() -> S`, `S { t: T }`) without writing that type.
+fn propagate(names: &mut BTreeSet<String>, files: &BTreeMap<u32, Arc<FileFingerprints>>) {
+    // Identifier -> the items whose signature or definition mentions it.
+    let mut users: BTreeMap<&str, Vec<&ItemInfo>> = BTreeMap::new();
+    for item in files.values().flat_map(|f| f.items.values()) {
+        for r in &item.type_refs {
+            users.entry(r).or_default().push(item);
+        }
+    }
+    let mut pending: Vec<String> = names.iter().cloned().collect();
+    while let Some(name) = pending.pop() {
+        for item in users.get(name.as_str()).into_iter().flatten() {
+            for n in std::iter::once(&item.name).chain(&item.variants) {
+                if names.insert(n.clone()) {
+                    pending.push(n.clone());
+                }
+            }
+        }
+    }
 }
 
 /// Sorted, disjoint union of inclusive node ranges.
@@ -406,6 +436,7 @@ pub fn check_package_with_facts(
                     names.extend(fp.items.values().map(|i| i.name.clone()));
                 }
             }
+            propagate(&mut names, &fingerprints);
             // T13: in an edited file, the nodes of the items that end before
             // the first changed byte keep their ids and spans (the parser
             // numbers in reading order): `bound[f]` is the largest such

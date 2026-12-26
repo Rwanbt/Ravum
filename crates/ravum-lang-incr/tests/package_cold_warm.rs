@@ -424,6 +424,176 @@ fn a_correction_and_a_comment_reuse_the_other_bodies() {
     assert_eq!(stats.checked_bodies, 0, "{stats:?}");
 }
 
+/// A package whose types reach `main.rv` through functions, fields, variants
+/// and methods, so that `main.rv` uses them without writing their names.
+/// `ty[0]` is the field of `b::T`, `ty[1]` the payload of `b::E`.
+fn typed_package(ty: [usize; 2], map: bool) -> BTreeMap<&'static str, String> {
+    const TYPES: [(&str, &str); 4] = [
+        ("i64", "1"),
+        ("String", "String::new()"),
+        ("Vec<i64>", "Vec::new()"),
+        ("bool", "true"),
+    ];
+    let ((t, tv), (e, ev)) = (TYPES[ty[0]], TYPES[ty[1]]);
+    let map = if map {
+        "    let mp: Map<i64, i64> = Map::new();\n"
+    } else {
+        ""
+    };
+    let mut main =
+        "mod a;\nmod b;\n\nfn main() -> () effects(alloc) {\n    twice();\n}\n".to_string();
+    for (name, body) in [
+        ("twice", "    let v = a::g();\n    let w = v;\n    let z = v;\n"),
+        ("cloned", "    let v = a::g();\n    let w = v.clone();\n"),
+        ("field", "    let v = a::g();\n    let w = v.t;\n    let z = v.t;\n"),
+        ("method", "    let v = a::g();\n    let w = v.inner();\n    let z = w;\n    let y = w;\n"),
+        ("variant", "    match b::me() {\n        b::E::V(n) => {\n            let m = n;\n            let k = n;\n        }\n        b::E::N => {}\n    }\n"),
+        ("whole", "    let v = b::me();\n    let w = v;\n    let z = v;\n"),
+    ] {
+        main.push_str(&format!("\nfn {name}() -> () {{\n{map}{body}}}\n"));
+    }
+    BTreeMap::from([
+        ("main.rv", main),
+        (
+            "a.rv",
+            "use crate::b;\n\npub struct S {\n    pub t: b::T,\n}\n\nimpl S {\n    pub fn inner(self) -> b::T effects() {\n        return self.t;\n    }\n}\n\npub fn g() -> S effects(alloc) {\n    return S { t: b::mk() };\n}\n".to_string(),
+        ),
+        (
+            "b.rv",
+            format!("pub struct T {{\n    pub x: {t},\n}}\n\npub enum E {{\n    V({e}),\n    N,\n}}\n\npub fn mk() -> T effects(alloc) {{\n    return T {{ x: {tv} }};\n}}\n\npub fn me() -> E effects(alloc) {{\n    return E::V({ev});\n}}\n"),
+        ),
+    ])
+}
+
+/// Changing a type changes what bodies that never write it may do (copy or
+/// move, effects of `clone`): chains of such edits equal full checks.
+#[test]
+fn type_changes_seen_through_other_items_equal_full_checks() {
+    let root = std::env::temp_dir().join(format!("rv-incr-types-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("ravum.toml"),
+        "[package]\nname = \"incrpkg\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n",
+    )
+    .unwrap();
+    let (mut steps, mut refused, mut reused) = (0, 0, 0);
+    for map in [false, true] {
+        let base = typed_package([0, 0], map);
+        for (n, t) in &base {
+            std::fs::write(root.join("src").join(n), t).unwrap();
+        }
+        let (mut ids, mut cache) = (BTreeMap::new(), ParseCache::default());
+        let mut state = None;
+        // The base, then every single and double type change from each
+        // accepted state reached on the way.
+        let mut sequence = vec![[0, 0]];
+        for i in 0..4 {
+            for j in 0..4 {
+                sequence.extend([[i, j], [0, 0], [i, 0], [i, j], [0, j]]);
+            }
+        }
+        for ty in sequence {
+            let files = typed_package(ty, map);
+            let warm_in = load(&root, &files, &mut cache, &mut ids);
+            let cold_in = load(&root, &files, &mut ParseCache::default(), &mut ids);
+            let (warm, next, stats) = check_package(
+                state.as_ref(),
+                warm_in.program.as_ref().unwrap(),
+                &warm_in.sources,
+                &options(),
+            );
+            let cold = check(
+                cold_in.program.as_ref().unwrap(),
+                &cold_in.sources,
+                &options(),
+            );
+            let at = format!("types {ty:?} map={map} ({stats:?})");
+            assert_eq!(norm_diags(&warm), norm_diags(&cold), "{at}");
+            assert_eq!(
+                warm.checked.as_ref().map(|c| norm_facts(&c.facts)),
+                cold.checked.as_ref().map(|c| norm_facts(&c.facts)),
+                "{at}: facts"
+            );
+            if steps == 0 || state.is_none() {
+                assert!(cold.checked.is_some(), "base: {:?}", norm_diags(&cold));
+            }
+            steps += 1;
+            refused += usize::from(cold.checked.is_none());
+            reused += stats.reused_bodies;
+            state = Some(next);
+        }
+        assert!(refused > 0);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    eprintln!("type edits: steps={steps} refused={refused} reused={reused}");
+}
+
+/// The two counter-examples of the review: a type reached through another
+/// item turns a copy into a move, and changes the effects of a `clone`.
+#[test]
+fn a_type_change_reaches_bodies_that_do_not_name_it() {
+    let root = std::env::temp_dir().join(format!("rv-incr-reach-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("ravum.toml"),
+        "[package]\nname = \"incrpkg\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n",
+    )
+    .unwrap();
+    for map in [false, true] {
+        for body in [
+            "    let w = v;\n    let z = v;\n",
+            "    let w = v.clone();\n",
+        ] {
+            let files = |ty| {
+                let mut files = typed_package([ty, 0], map);
+                let main = files.get_mut("main.rv").unwrap();
+                main.truncate(main.find("\nfn twice").unwrap());
+                let held = if map {
+                    "    let mp: Map<i64, i64> = Map::new();\n"
+                } else {
+                    ""
+                };
+                main.push_str(&format!(
+                    "\nfn twice() -> () {{\n{held}    let v = a::g();\n{body}}}\n"
+                ));
+                files
+            };
+            let base = files(0);
+            for (n, t) in &base {
+                std::fs::write(root.join("src").join(n), t).unwrap();
+            }
+            let (mut ids, mut cache) = (BTreeMap::new(), ParseCache::default());
+            let first = load(&root, &base, &mut cache, &mut ids);
+            let (r0, state, _) = check_package(
+                None,
+                first.program.as_ref().unwrap(),
+                &first.sources,
+                &options(),
+            );
+            assert!(r0.checked.is_some(), "{:?}", norm_diags(&r0));
+            let edited = load(&root, &files(1), &mut cache, &mut ids);
+            let program = edited.program.as_ref().unwrap();
+            let (warm, _, stats) =
+                check_package(Some(&state), program, &edited.sources, &options());
+            let cold = check(program, &edited.sources, &options());
+            assert_eq!(
+                norm_diags(&warm),
+                norm_diags(&cold),
+                "{map} {body} {stats:?}"
+            );
+            assert_eq!(
+                warm.checked.as_ref().map(|c| norm_facts(&c.facts)),
+                cold.checked.as_ref().map(|c| norm_facts(&c.facts)),
+                "{map} {body} {stats:?}"
+            );
+            assert_eq!(cold.checked.is_none(), body.contains("let z"), "{body}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Names (and a sample) of the `Facts` fields that differ.
 fn field_diff(a: &Facts, b: &Facts) -> String {
     let mut out = Vec::new();

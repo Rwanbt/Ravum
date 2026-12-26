@@ -83,6 +83,11 @@ pub struct ItemInfo {
     pub interface_refs: BTreeSet<String>,
     /// Identifiers appearing anywhere in the item.
     pub refs: BTreeSet<String>,
+    /// Identifiers of the signature of a `fn` (with its `impl` header), of
+    /// the whole definition otherwise: where the types it exposes come from.
+    pub type_refs: BTreeSet<String>,
+    /// Variant names of an `enum`.
+    pub variants: Vec<String>,
 }
 
 /// Fingerprints of one version of a file.
@@ -311,11 +316,16 @@ impl Walker<'_> {
                     interface: hash(&interface_tokens),
                     interface_refs: idents(&interface_tokens),
                     refs: idents(&all),
+                    type_refs: idents(&sig_tokens),
+                    variants: Vec::new(),
                 });
             }
-            ItemKind::Struct(s) => self.definition(prefix, &s.name.name, span),
-            ItemKind::Enum(e) => self.definition(prefix, &e.name.name, span),
-            ItemKind::Const(c) => self.definition(prefix, &c.name.name, span),
+            ItemKind::Struct(s) => self.definition(prefix, &s.name.name, span, Vec::new()),
+            ItemKind::Enum(e) => {
+                let variants = e.variants.iter().map(|v| v.name.name.clone()).collect();
+                self.definition(prefix, &e.name.name, span, variants)
+            }
+            ItemKind::Const(c) => self.definition(prefix, &c.name.name, span, Vec::new()),
             ItemKind::Extern(b) => {
                 for f in &b.fns {
                     // The ABI header belongs to every declared fn.
@@ -334,6 +344,8 @@ impl Walker<'_> {
                         interface: hash(&t),
                         interface_refs: idents(&t),
                         refs: idents(&t),
+                        type_refs: idents(&t),
+                        variants: Vec::new(),
                     });
                 }
             }
@@ -374,7 +386,7 @@ impl Walker<'_> {
         }
     }
 
-    fn definition(&mut self, prefix: &str, name: &str, span: Span) {
+    fn definition(&mut self, prefix: &str, name: &str, span: Span, variants: Vec<String>) {
         let t = self.tokens_in(span);
         self.push(ItemInfo {
             key: format!("{prefix}{name}"),
@@ -385,6 +397,8 @@ impl Walker<'_> {
             interface: hash(&t),
             interface_refs: idents(&t),
             refs: idents(&t),
+            type_refs: idents(&t),
+            variants,
         });
     }
 
@@ -405,6 +419,8 @@ impl Walker<'_> {
             interface: hash(&t),
             interface_refs: BTreeSet::new(),
             refs: BTreeSet::new(),
+            type_refs: BTreeSet::new(),
+            variants: Vec::new(),
         });
     }
 
