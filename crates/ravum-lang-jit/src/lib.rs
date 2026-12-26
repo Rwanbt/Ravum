@@ -322,7 +322,7 @@ pub fn compile(ir: &Module) -> Result<Compiled, JitError> {
     let slots: Vec<u32> = (0..ir.functions.len() as u32).collect();
     let mut messages = Vec::new();
     let mut msg_ids = BTreeMap::new();
-    let (ids, wide_host) = compile_funcs(
+    let (ids, wide_host, _) = compile_funcs(
         &mut module,
         ir,
         &all,
@@ -363,6 +363,8 @@ fn signature_of(
 }
 
 type FuncIds = Vec<(usize, FuncId)>;
+/// Function ids, wide host adapters, and each function's stack frame bytes.
+type Compiled3 = (FuncIds, FuncIds, Vec<(usize, u32)>);
 
 /// Compile the functions `which` (IR indices) of `ir` into `module` and
 /// finalize it. A call to IR function `k` goes through table slot
@@ -378,7 +380,8 @@ pub(crate) fn compile_funcs(
     msg_ids: &mut BTreeMap<String, u32>,
     // `false` for real-time code, which may not use the heap.
     collects: bool,
-) -> Result<(FuncIds, FuncIds), JitError> {
+) -> Result<Compiled3, JitError> {
+    let mut frames = Vec::new();
     let mut funcs = Vec::new();
     for &i in which {
         let f = &ir.functions[i];
@@ -808,6 +811,10 @@ pub(crate) fn compile_funcs(
         module
             .define_function(fid, &mut ctx)
             .map_err(|e| JitError::Codegen(format!("{}: {e:?}", f.name)))?;
+        let code = ctx
+            .compiled_code()
+            .ok_or_else(|| JitError::Codegen(format!("{}: no compiled code to measure", f.name)))?;
+        frames.push((i, code.frame_size));
         module.clear_context(&mut ctx);
     }
     // Host-callable adapters for nullary wide returns. Internal calls keep the
@@ -928,7 +935,7 @@ pub(crate) fn compile_funcs(
     module
         .finalize_definitions()
         .map_err(|e| JitError::Codegen(e.to_string()))?;
-    Ok((funcs, wide_host))
+    Ok((funcs, wide_host, frames))
 }
 
 /// `iconst` only accepts immediates up to 64 bits. Build every wide constant

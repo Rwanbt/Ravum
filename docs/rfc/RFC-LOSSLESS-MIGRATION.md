@@ -43,6 +43,20 @@ travail est borné par le carburant du runner (`RT_FUEL` par défaut) et l'état
 par `MAX_MIGRATION_WORDS` (4 096 mots). Faute, carburant épuisé ou schéma qui
 ne correspond plus : version refusée, état intact.
 
+`migrate` s'exécute avec la table d'appels de sa propre version : tant qu'une
+migration publiée n'est ni adoptée ni refusée, toute nouvelle mise à jour est
+refusée (`withdraw` la reprend).
+
+**Pile.** La garde de pile du code compilé agit après les sondes du prologue :
+elle ne suffit pas. `update` additionne les trames réellement produites par
+Cranelift (plus 256 octets et 16 par paramètre) sur la chaîne d'appels de
+`migrate` et refuse la récursion ou plus de 256 Kio pour une entrée temps réel
+(1 Mio pour `HostCall`) ; le runner refuse aussi un besoin supérieur à son
+`set_stack_budget`. **Exigence :** le fil qui appelle `poll` doit avoir au moins
+cette pile libre (256 Kio pour l'audio, borne d'EFF-4.14). C'est plus strict que
+les 4 Mio d'EFF-4.15, qui valent pour un `migrate` hors du fil audio. L'analyse
+`rt` du vérificateur n'est pas réutilisée : `update` ne reçoit que l'IR.
+
 Après une migration, le retour arrière vers l'ancien schéma (HR-1.5) n'est
 possible que tant qu'aucun appel n'a réussi ; ensuite l'ancien état est périmé.
 Une faute plus tardive rend `0.0` et garde l'état ; une édition corrigée à
@@ -53,7 +67,8 @@ schéma égal le reprend.
 - migration à chaud d'un module natif (`OpaqueRunner`), quel que soit son état ;
 - `migrate` qui dépasse le carburant ou fait une faute ;
 - état de plus de 4 096 mots pour une migration JIT ;
-- un second changement de schéma tant que le premier n'est pas adopté.
+- toute mise à jour tant qu'une migration publiée n'est pas adoptée ;
+- un `migrate` récursif ou dont la pile dépasse la borne du runner.
 
 ## Limites
 

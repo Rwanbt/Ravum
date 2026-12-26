@@ -80,7 +80,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   budget (`PollEvent { adopted, migrated, refused }`; `collect_migration_if` is
   gone; `MAX_SNAPSHOT_WORDS` is `MAX_MIGRATION_WORDS`; session logs are
   `ravum-hot-session-2`). A migrated version is no longer rolled back to the
-  older schema once a call of it has succeeded.
+  older schema once a call of it has succeeded. An update is refused while a
+  migration is not adopted yet, and so is a `migrate` that is recursive or
+  needs more than 256 KiB of stack on a real-time entry
+  (`MIGRATE_RT_STACK_LIMIT`).
 - **Breaking**: `ravum-patch-host` refuses a live migration
   (`LiveStateMigrationRefused`); migrate with the device stopped
   (`OpaqueRunner::into_block`, `OpaqueBlock::replace`). `OpaqueUpdate`,

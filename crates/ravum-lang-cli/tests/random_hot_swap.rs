@@ -732,11 +732,35 @@ fn dsp_session(seed: u64, stats: &mut Stats) {
                     .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{text}"));
                 assert!(report.migration_pending, "seed {seed}");
                 // A version still pending, of the same schema, is replaced by
-                // this migration before the runner sees it: its code runs
-                // nowhere, the state is the running one.
-                let snapshot = model.state.clone();
+                // this migration before the runner sees it.
                 model.pending = None;
+                // The stream goes on between the update and the safepoint.
+                let running = model.current.fields.clone();
+                if rng.chance(2) {
+                    samples(&mut rng, &mut rt, &mut model, seed, stats);
+                }
+                // A second update, helpers changed, is refused while the
+                // migration is not adopted.
+                if rng.chance(3) {
+                    let mut other = next.clone();
+                    other.edit(&mut rng);
+                    assert!(
+                        matches!(
+                            engine.update(&build(&other.source(None))),
+                            Err(Refusal::Invalid(_))
+                        ),
+                        "seed {seed}"
+                    );
+                    samples(&mut rng, &mut rt, &mut model, seed, stats);
+                }
+                let snapshot = model.state.clone();
                 let event = rt.poll_event();
+                if model.current.fields != running {
+                    // A trap rolled back to an older schema meanwhile.
+                    assert!(!event.adopted && !event.refused, "seed {seed}");
+                    engine.collect_migration().unwrap();
+                    continue;
+                }
                 assert_eq!(
                     (event.adopted, event.refused),
                     (!trapping, trapping),
@@ -776,12 +800,27 @@ fn dsp_session(seed: u64, stats: &mut Stats) {
                     .update(&build(&text))
                     .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{text}"));
                 model.pending = Some(latest.clone());
+                // Samples, then possibly a second update, before the safepoint.
+                if rng.chance(3) {
+                    samples(&mut rng, &mut rt, &mut model, seed, stats);
+                }
+                if rng.chance(4) && model.current.fields == latest.fields {
+                    latest.edit(&mut rng);
+                    engine
+                        .update(&build(&latest.source(None)))
+                        .unwrap_or_else(|e| panic!("seed {seed}: second update {e}"));
+                    model.pending = Some(latest.clone());
+                }
                 if rng.chance(5) {
                     stats.unadopted += 1;
-                } else {
+                } else if model.current.fields == latest.fields {
                     assert!(rt.poll(), "seed {seed}");
                     stats.adopted += 1;
                     model.adopt();
+                } else {
+                    // Rolled back to an older schema meanwhile: never run.
+                    assert!(!rt.poll(), "seed {seed}");
+                    model.pending = None;
                 }
                 if rng.chance(3) {
                     engine.collect();

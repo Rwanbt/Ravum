@@ -339,3 +339,36 @@ fn a_live_migration_is_refused_and_a_same_schema_swap_keeps_a_large_state() {
     );
     assert_eq!(output, [1.0; FRAMES]);
 }
+
+#[test]
+fn same_digest_implies_the_same_c_layout_for_generated_states() {
+    for count in [1, 2, 5, 9] {
+        let source = SOURCE
+            .replace("taps: [f32; 4], filter: Filter", &format!("taps: [f32; 4], filter: Filter, counter: u32, enabled: bool, padding: [u32; {count}]"))
+            .replace("enabled: true } }", &format!("enabled: true }}, counter: 0u32, enabled: false, padding: [0u32; {count}] }}"));
+        let first = load(&build(
+            &format!("opaque-layout-first-{count}"),
+            &source.replace("INPUT_GAIN", "1.0f32"),
+        ));
+        let second = load(&build(
+            &format!("opaque-layout-second-{count}"),
+            &source.replace("INPUT_GAIN", "2.0f32"),
+        ));
+        assert_eq!(first.schema(), second.schema());
+        assert_eq!(first.layout(), second.layout());
+        assert_eq!(first.layout().size, 32 + 4 * count);
+        assert_eq!(first.layout().align, 4);
+    }
+}
+
+#[test]
+fn trapping_initializer_is_rejected_before_native_codegen() {
+    let source = SOURCE.replace("INPUT_GAIN", "1.0f32").replace(
+        "return State { taps: [1.0",
+        "let zero: i32 = 0; let bad: i32 = 1 / zero; return State { taps: [bad as f32",
+    );
+    let package = project("opaque-init-trap", &source);
+    let output = cli(&package, &["check", "--dsp-block", "."]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E-EFF-PROFILE"));
+}

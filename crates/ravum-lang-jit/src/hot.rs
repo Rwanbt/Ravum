@@ -249,6 +249,13 @@ pub const MAX_MIGRATION_WORDS: usize = 4096;
 
 /// [`Mailbox::migration_trap`] value of a `migrate` whose UI output is invalid.
 const MIGRATE_UI_FAILED: u64 = u64::MAX;
+/// [`Mailbox::migration_trap`] value of a `migrate` over the stack budget.
+const MIGRATE_STACK: u64 = u64::MAX - 1;
+/// Stack a `migrate` may need on a real-time runner (the audio bound of
+/// EFF-4.14): the thread calling [`RtRunner::poll`] must have this much free.
+pub const MIGRATE_RT_STACK_LIMIT: u64 = 256 * 1024;
+/// Return address, saved frame pointer and native helpers, per frame.
+const FRAME_OVERHEAD: u64 = 256;
 
 /// `migrate` of one version, run by the runner at its adoption (HR-1.7).
 #[derive(Debug)]
@@ -256,8 +263,8 @@ struct Migration {
     /// Schema id `migrate` reads.
     from: u64,
     code: usize,
-    /// Module generation holding `code`.
-    module: u64,
+    /// Stack bytes `code` and its callees need.
+    stack: u64,
     /// Destination buffers, allocated on the editor side; taken on success.
     bufs: Option<StateBufs>,
     /// Text table (`HostCall` only).
@@ -359,8 +366,10 @@ pub struct HotEngine {
     info: BTreeMap<u64, GenerationInfo>,
     /// Generation last put in `mailbox.pending`.
     published: u64,
-    /// Generation and source schema digest of the last published migration.
-    migrating: Option<(u64, String)>,
+    /// Generation of the last published migration.
+    migrating: Option<u64>,
+    /// Machine stack bytes of each slot's frame.
+    frames: Vec<u64>,
 }
 
 /// Fuel of one real-time **attempt** (V2-G10, DEC-1225-10). The unit is one
@@ -481,6 +490,7 @@ impl HotEngine {
             msg_ids: BTreeMap::new(),
             mailbox: Arc::default(),
             migrating: None,
+            frames: Vec::new(),
             entry: entry.to_string(),
             kind,
             heap_state: experimental_heap_state && kind == EntryKind::HostCall,
@@ -696,13 +706,13 @@ impl HotEngine {
         if EntryKind::of(&ir.functions[id as usize]) != Some(self.kind) {
             return Err(Refusal::EntrySignature(self.entry.clone()));
         }
-        // The schema a published, not yet adopted migration starts from: the
-        // runner may still be on it.
-        let mut unadopted = self
-            .migrating
-            .as_ref()
-            .filter(|(g, _)| *g == self.published && !self.mailbox.pending.load(SeqCst).is_null())
-            .map(|(_, from)| from.clone());
+        // A published migration runs with its own version's call table: nothing
+        // may replace or borrow it before the runner has decided on it.
+        if self.migrating == Some(self.published) && !self.mailbox.pending.load(SeqCst).is_null() {
+            return Err(Refusal::Invalid(
+                "a state migration is not adopted yet; retry after the next safepoint".into(),
+            ));
+        }
         let mut from = None;
         if self.kind.has_host_state() {
             let new = require_state(ir, &self.entry, self.heap_state)?
@@ -710,34 +720,16 @@ impl HotEngine {
                 .clone();
             let old = self.target_digest().unwrap_or_default();
             if new != old {
-                self.check_migration(ir, &old, new, unadopted.is_some())?;
+                self.check_migration(ir, &old, new)?;
                 from = Some(old);
-            } else if unadopted.is_some()
-                && ir.migrate_from.as_ref().map(|m| &m.digest) == unadopted.as_ref()
-                && ir.func_id("migrate").is_some()
-            {
-                // The new `migrate` replaces the unadopted one.
-                from = unadopted.take();
-                self.check_migration(ir, from.as_deref().unwrap_or(""), new, false)?;
             }
         }
         let (mut version, mut report) = self.build(ir, fresh)?;
         if let Some(from) = from {
             version.migration = Some(self.migration(ir, &from)?);
-            self.migrating = Some((version.generation, from));
+            self.migrating = Some(version.generation);
         }
-        if let Some(mut old) = raw::take(&self.mailbox.pending) {
-            // A migration the runner has not run yet: this version of the same
-            // new schema needs it too.
-            if let (None, Some(migration)) = (&version.migration, old.migration.take()) {
-                if let Some(live) = self.live.get_mut(&version.generation) {
-                    live.insert(migration.module);
-                }
-                version.migration = Some(migration);
-                if let Some(from) = unadopted {
-                    self.migrating = Some((version.generation, from));
-                }
-            }
+        if let Some(old) = raw::take(&self.mailbox.pending) {
             self.live.remove(&old.generation);
         }
         report.migration_pending = version.migration.is_some();
@@ -860,13 +852,15 @@ impl HotEngine {
         let mut table = self.table.clone();
         let mut owner = self.owner.clone();
         let mut host_table = self.host_table.clone();
+        let mut frames = self.frames.clone();
+        frames.resize(slots.len(), 0);
         table.resize(slots.len(), 0);
         host_table.resize(slots.len(), 0);
         owner.resize(slots.len(), 0);
         let message_count = self.messages.len();
         let compiled = if !which.is_empty() {
             let mut module = new_jit_module(self.kind.is_real_time())?;
-            let (ids, wide_host) = compile_funcs(
+            let (ids, wide_host, sizes) = compile_funcs(
                 &mut module,
                 ir,
                 &which,
@@ -875,6 +869,9 @@ impl HotEngine {
                 &mut self.msg_ids,
                 !self.kind.is_real_time(),
             )?;
+            for (i, size) in sizes {
+                frames[slot_of[i] as usize] = u64::from(size);
+            }
             for (i, fid) in ids {
                 let slot = slot_of[i] as usize;
                 table[slot] = module.get_finalized_function(fid) as usize;
@@ -910,6 +907,7 @@ impl HotEngine {
             self.slot_sig[slot] = signature(f);
             self.canon[slot] = Some(canons[i].clone());
         }
+        self.frames = frames;
         self.table = table.clone();
         self.host_table = host_table.clone();
         self.owner = owner.clone();
@@ -958,18 +956,7 @@ impl HotEngine {
 
     /// HR-1.3/HR-1.7: a changed state schema is accepted only when the
     /// module's `migrate` takes exactly the current schema.
-    fn check_migration(
-        &self,
-        ir: &Module,
-        old: &str,
-        new: String,
-        unadopted: bool,
-    ) -> Result<(), Refusal> {
-        if unadopted {
-            return Err(Refusal::Invalid(
-                "a state migration is not adopted yet; retry after the next safepoint".into(),
-            ));
-        }
+    fn check_migration(&self, ir: &Module, old: &str, new: String) -> Result<(), Refusal> {
         let from = ir.migrate_from.as_ref().map(|m| m.digest.as_str());
         let Some(migrate) = ir.func_id("migrate").filter(|_| from == Some(old)) else {
             return Err(Refusal::StateSchemaChanged {
@@ -1001,13 +988,20 @@ impl HotEngine {
 
     /// The migration of the version just built from `ir` (checked before).
     fn migration(&mut self, ir: &Module, from: &str) -> Result<Migration, Refusal> {
+        let limit = if self.kind.is_real_time() {
+            MIGRATE_RT_STACK_LIMIT
+        } else {
+            crate::STACK_BUDGET as u64
+        };
+        let id = ir.func_id("migrate").expect("checked by check_migration");
+        let stack = self.stack_need(ir, id as usize, &mut BTreeMap::new(), limit)?;
         let st = require_state(ir, &self.entry, self.heap_state)?;
         let words = (st.size as usize).div_ceil(8).max(1);
         let slot = self.slots["migrate"] as usize;
         Ok(Migration {
             from: self.schema_id(from),
             code: self.table[slot],
-            module: self.owner[slot],
+            stack,
             bufs: Some(StateBufs {
                 state: Words::zeroed(words),
                 backup: Words::zeroed(words),
@@ -1021,11 +1015,52 @@ impl HotEngine {
         })
     }
 
+    /// Stack bytes function `f` and its callees need, from the frame sizes of
+    /// the compiled code. Recursion, or more than `limit`, is refused: the
+    /// stack guard runs after the prologue has already touched the frame.
+    fn stack_need(
+        &self,
+        ir: &Module,
+        f: usize,
+        seen: &mut BTreeMap<usize, Option<u64>>,
+        limit: u64,
+    ) -> Result<u64, Refusal> {
+        let refused = |why: &str| {
+            Refusal::Invalid(format!(
+                "migrate cannot run on the runner's stack ({why}; limit {limit} bytes)"
+            ))
+        };
+        match seen.get(&f) {
+            Some(Some(need)) => return Ok(*need),
+            Some(None) => return Err(refused("recursion")),
+            None => {}
+        }
+        // The walk itself must not run out of stack on a long call chain.
+        if seen.len() >= (limit / FRAME_OVERHEAD) as usize {
+            return Err(refused("call chain too large"));
+        }
+        seen.insert(f, None);
+        let mut deepest = 0;
+        for inst in ir.functions[f].blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::Call { func, .. } = inst {
+                deepest = deepest.max(self.stack_need(ir, *func as usize, seen, limit)?);
+            }
+        }
+        let slot = self.slots[&ir.functions[f].name] as usize;
+        // 16 bytes per parameter: arguments a caller may pass on the stack.
+        let need =
+            self.frames[slot] + FRAME_OVERHEAD + 16 * u64::from(ir.functions[f].params) + deepest;
+        if need > limit {
+            return Err(refused(&format!("it needs {need} bytes")));
+        }
+        seen.insert(f, Some(need));
+        Ok(need)
+    }
+
     /// Whether a published migration has not been run by the runner yet.
     pub fn migration_pending(&self) -> bool {
         self.migrating
-            .as_ref()
-            .is_some_and(|(g, _)| self.mailbox.migration_resolved.load(SeqCst) < *g)
+            .is_some_and(|g| self.mailbox.migration_resolved.load(SeqCst) < g)
     }
 
     /// [`HotEngine::collect`], returning the refusal of a migration the runner
@@ -1038,6 +1073,7 @@ impl HotEngine {
         }
         let why = match code {
             MIGRATE_UI_FAILED => "invalid UI output",
+            MIGRATE_STACK => "stack need over the runner's stack budget",
             c if c == crate::CODE_FUEL as u64 => "fuel budget exhausted",
             c => self.trap_message(c).unwrap_or("fault"),
         };
@@ -1186,6 +1222,13 @@ impl RtRunner {
         let Some(bufs) = m.bufs.as_mut() else {
             return Ok(());
         };
+        let budget = match self.ctx.stack_budget {
+            0 => crate::STACK_BUDGET,
+            set => set,
+        };
+        if m.stack > budget as u64 {
+            return Err(MIGRATE_STACK);
+        }
         self.backup.copy_from_slice(&self.state);
         let ctx = &mut self.ctx;
         ctx.code = 0;

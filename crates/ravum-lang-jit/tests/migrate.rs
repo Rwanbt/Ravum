@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ravum_lang_ir::compile_source;
-use ravum_lang_jit::hot::{HotEngine, Refusal};
+use ravum_lang_jit::hot::{HotEngine, Refusal, RtRunner};
 
 struct Counting;
 static RT_ALLOCS: AtomicU64 = AtomicU64::new(0);
@@ -479,4 +479,85 @@ fn concurrent_withdrawals_never_leak_into_the_runner() {
         "allocations on the audio side"
     );
     assert_eq!(RT_FREES.load(SeqCst) - frees, 0, "frees on the audio side");
+}
+
+/// An unadopted migration keeps its own call table: an update that would give
+/// it another helper (here with another signature) is refused.
+#[test]
+fn an_unadopted_migration_is_never_given_another_call_table() {
+    let (mut engine, mut rt) =
+        HotEngine::start(&compile_source(V1).unwrap(), "process_sample").unwrap();
+    let with = |signature: &str, body: &str, call: &str| {
+        let src = v2(
+            &format!("return State {{ z1: old.z1, z2: old.z2, gain: {call} }};"),
+            "",
+        )
+        .replacen(
+            "fn init",
+            &format!("fn pick{signature} -> f32 effects() {{ {body} }}\n\nfn init"),
+            1,
+        );
+        compile_source(&src).unwrap()
+    };
+    let second = with("(x: f32)", "return x + 3.0;", "pick(3.0)");
+    let third = with("(x: f64, y: f64)", "return 100.0;", "pick(0.0, 0.0)");
+    assert!(engine.update(&second).unwrap().migration_pending);
+    match engine.update(&third) {
+        Err(Refusal::Invalid(m)) => assert!(m.contains("not adopted yet"), "{m}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(rt.poll());
+    engine.collect_migration().unwrap();
+    assert_eq!(f32::from_bits(rt.state_words()[1] as u32), 6.0);
+}
+
+/// `migrate` runs on the audio thread: a frame or a call chain over the stack
+/// budget is refused at update, before any of it can run.
+#[test]
+fn a_migrate_over_the_stack_budget_is_refused_at_update() {
+    let (mut engine, mut rt) =
+        HotEngine::start(&compile_source(V1).unwrap(), "process_sample").unwrap();
+    let arrays: String = (0..40)
+        .map(|i| format!("let a{i}: [f32; 4000] = [old.z1; 4000];\n    "))
+        .collect();
+    let sum: Vec<String> = (0..40).map(|i| format!("a{i}[{i}]")).collect();
+    let huge = v2(
+        &format!(
+            "{arrays}return State {{ z1: old.z1, z2: old.z2, gain: {} }};",
+            sum.join(" + ")
+        ),
+        "",
+    );
+    let deep = v2(MIGRATE, "").replacen("z2: old.z2, gain: 3.0", "z2: old.z2, gain: down(3)", 1)
+        .replacen(
+            "fn init",
+            "fn down(n: i32) -> f32 effects() { if n == 0 { return 3.0; } return down(n - 1); }\n\nfn init",
+            1,
+        );
+    // The runner is on a small audio-like thread; updates stay on this one.
+    let poll = |mut rt: RtRunner| {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let event = rt.poll_event();
+                rt.process_sample(1.0);
+                (rt, event)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    for src in [huge, deep] {
+        match engine.update(&compile_source(&src).unwrap()) {
+            Err(Refusal::Invalid(m)) => assert!(m.contains("stack"), "{m}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let (back, event) = poll(rt);
+        rt = back;
+        assert!(!event.adopted && !event.refused);
+    }
+    engine
+        .update(&compile_source(&v2(MIGRATE, "")).unwrap())
+        .unwrap();
+    assert!(poll(rt).1.migrated);
 }
