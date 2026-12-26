@@ -9,8 +9,10 @@ cd benchmarks/agent-productivity
 python3 run.py verify      # l'état initial échoue, la référence passe
 python3 run.py campaign --runner "python3 runners/fake.py" --model-label fake \
     --reps 2 --out results/dryrun-fake.jsonl   # essai à blanc, PAS un résultat
+G2_RAW_DIR=/chemin/hors-depot/brut python3 run.py campaign --runner "python3 runners/openai_local.py" \
+    --model-label local-A --out results/pilot.jsonl   # serveur local : runners/openai_local.py
 G2_LOCAL_MODEL=... python3 run.py campaign --runner "python3 runners/ollama.py" \
-    --model-label local-A --out /chemin/hors-depot/pilot.jsonl
+    --model-label local-A --out /chemin/hors-depot/pilot-ollama.jsonl
 python3 run.py report <fichier.jsonl>
 python3 run.py prepare <tâche> <condition> <dossier>   # agent interactif
 python3 run.py grade <tâche> <condition> <dossier>
