@@ -155,7 +155,7 @@ pub enum HeapStop {
 
 /// One entry of the object table. The generation goes up each time its object
 /// is freed, so that an older handle no longer matches. It starts at 1.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Slot {
     generation: u32,
     object: Option<Object>,
@@ -166,7 +166,9 @@ fn slot_of(h: u64) -> Option<usize> {
     (h as u32).checked_sub(1).map(|i| i as usize)
 }
 
-#[derive(Debug)]
+/// A clone keeps every handle valid and naming an equal object: the JIT uses
+/// it to run a call on a copy and drop it if the call fails.
+#[derive(Debug, Clone)]
 pub struct Heap {
     objects: Vec<Slot>,
     /// Indices of free slots.
@@ -307,6 +309,13 @@ impl Heap {
             .filter(|s| u64::from(s.generation) == h >> 32)
             .and_then(|s| s.object.as_mut())
             .ok_or(HeapStop::Fault("invalid object handle"))
+    }
+
+    /// No collection is wanted until the next [`Heap::collect`]: for an
+    /// engine that cannot name all its roots while code runs. The heap limit
+    /// still applies.
+    pub fn defer_collection(&mut self) {
+        self.next_collect = usize::MAX;
     }
 
     /// Whether enough was allocated for a collection to be worth it.

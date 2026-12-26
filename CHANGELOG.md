@@ -8,6 +8,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- Experimental, off by default (RFC-JIT-HEAP-STATE, `PROPOSED`):
+  `HotEngine::start_experimental_heap_state` lets a JIT `HostCall` `State`
+  keep `String`/`Vec` across calls, hot swaps and migrations.
 - LSP: `publishDiagnostics` carries the `version` of an open document (published
   again for each analysed version) and positioned notes as
   `relatedInformation`.
