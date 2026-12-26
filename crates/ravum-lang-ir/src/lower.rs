@@ -319,11 +319,18 @@ fn round_up(x: u32, a: u32) -> u32 {
 /// Layouts of the program's aggregates, from the checker's struct facts.
 pub struct Layouts<'a> {
     checked: &'a CheckedProgram,
+    /// The program calls `std::task::timeout`: one scan of every call, so
+    /// it is done once per lowering and not once per function.
+    timeouts: bool,
 }
 
 impl<'a> Layouts<'a> {
     pub fn new(checked: &'a CheckedProgram) -> Self {
-        Layouts { checked }
+        let timeouts =
+            checked.facts.calls.values().any(
+                |c| matches!(c, CallTarget::BuiltinFn { path } if path == "std::task::timeout"),
+            );
+        Layouts { checked, timeouts }
     }
 
     fn is_agg(t: &Type) -> bool {
@@ -1963,9 +1970,7 @@ impl<'a> FnLower<'a> {
             depth: 0,
             consuming: false,
             future: FutureUse::Stored,
-            timeouts: checked.facts.calls.values().any(
-                |c| matches!(c, CallTarget::BuiltinFn { path } if path == "std::task::timeout"),
-            ),
+            timeouts: layouts.timeouts,
             moved: false,
             draining: None,
             param_owners: Vec::new(),

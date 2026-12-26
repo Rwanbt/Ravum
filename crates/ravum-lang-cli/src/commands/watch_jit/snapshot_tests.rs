@@ -386,3 +386,36 @@ fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain + s
     assert_eq!(runner.process_sample(2.0), 2.0);
     fs::remove_file(file).unwrap();
 }
+
+/// Oracle: the IR of a warm session, syntax errors and refusals included,
+/// is the IR of a cold one, and an error does not drop the checked bodies.
+#[test]
+fn warm_ir_equals_cold_ir_across_syntax_errors_and_refusals() {
+    let program = |scale: &str, ty: &str, body: &str| {
+        format!(
+            "const SCALE: i64 = {scale};\nfn id<T: Copy>(x: T) -> T {{ x }}\n\
+             fn twice(x: {ty}) -> {ty} {{ id(x) + id(x) }}\n\
+             fn untouched(x: i64) -> i64 {{ x * SCALE }}\n\
+             fn check() -> i64 {{ {body} }}\n"
+        )
+    };
+    let base = program("2", "i64", "twice(untouched(1))");
+    let edits = [
+        base.clone(),
+        "fn check( {".to_string(),
+        program("3", "i64", "twice(untouched(1))"),
+        program("3", "i32", "twice(untouched(1))"),
+        program("3", "i32", "twice(2) as i64 + untouched(id(1))"),
+        "fn".to_string(),
+        format!("// moved\n{base}"),
+        base.clone(),
+    ];
+    let mut warm = None;
+    for (step, text) in edits.iter().enumerate() {
+        let had_state = warm.is_some();
+        let got = compile_incremental(text, Some("check"), &mut warm);
+        let cold = compile_incremental(text, Some("check"), &mut None);
+        assert_eq!(got, cold, "step {step}");
+        assert!(!had_state || warm.is_some(), "state dropped at step {step}");
+    }
+}
