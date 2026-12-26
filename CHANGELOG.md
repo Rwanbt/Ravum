@@ -35,7 +35,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   16 MiB, on all three engines (STD-17.9).
 - DSP `init` and `migrate` are checked for recursion and a 4 MiB stack bound
   (`E-RT-RECURSION`, `E-RT-STACK`, EFF-4.15); `ravum-patch-host` runs them on a
-  thread sized for it. The host still refuses a state over 64 KiB.
+  thread sized for it.
+- `ravum-patch-host` accepts a DSP state of up to 4 MiB (was 64 KiB). A live
+  migration of a current state over 64 KiB is refused
+  (`StateTooLargeForLiveMigration`), since it would copy it in the callback.
 - **Breaking**: `io::read_line` returns `Err("unexpected end of input")` when
   the input has ended, as STD-2.8 says, instead of `Ok("")`.
 - `io::read_line` returns `Err` past a 16 MiB line, and `fs::read_to_string`
@@ -77,6 +80,12 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- Profile `rt` accepted programs that panic with `index out of bounds`. The
+  bounded-loop rule compared names, so a `match` arm binding named like the
+  loop variable (or like the measured slice), and a `for mut i` variable
+  changed through `&mut i`, kept the proof. The index and the slice must now be
+  the loop's own bindings, never assigned or borrowed `&mut` in the body
+  (RFC-RT-TRAPS-1 rule unchanged).
 - An incremental check could miss `E-TYP-RECURSIVE` (endless generic
   instantiation) when an unchanged body took part in the cycle.
 - `ravum-daemon` starts `rustc` outside its current directory, so a project's

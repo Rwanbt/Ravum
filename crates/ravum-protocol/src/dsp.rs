@@ -58,7 +58,10 @@ pub const DSP3_ABI_VERSION: u32 = 3;
 pub const DSP3_SIGNATURE: &str = "block:f32->f32+state:opaque:v3";
 
 /// DSP3-3: largest state an ABI 3 host accepts, and largest alignment.
-pub const DSP3_MAX_STATE_BYTES: u32 = 64 * 1024;
+pub const DSP3_MAX_STATE_BYTES: u32 = 4 * 1024 * 1024;
+/// Largest state a live migration may snapshot (DEC-1225-14): the audio runner
+/// copies the state itself at a block boundary, so this bounds that copy.
+pub const DSP3_MAX_LIVE_SNAPSHOT_BYTES: u32 = 64 * 1024;
 pub const DSP3_MAX_STATE_ALIGN: u32 = 64;
 /// Stack `ravum_state_init` and `ravum_state_migrate` may use (DSP-1.8,
 /// EFF-4.15): the host calls them on a thread with at least this much free.

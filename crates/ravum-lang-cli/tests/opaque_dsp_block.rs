@@ -292,6 +292,74 @@ fn migrate(old: OldState) -> State effects() {{
     });
 }
 
+/// A block holding `len` samples; with `migrate`, one that migrates from it.
+fn large(len: usize, gain: &str) -> String {
+    // `rt` wants a literal index, not `len - 1`.
+    format!(
+        "struct State {{ line: [f32; {len}] }}\n\
+         fn init() -> State effects() {{ return State {{ line: [0.5; {len}] }}; }}\n\
+         fn process_sample(state: &mut State, input: f32) -> f32 effects() {{\n    \
+         return state.line[{}] * {gain};\n}}\nfn main() -> () effects() {{}}\n",
+        len - 1
+    )
+}
+
+fn grown(len: usize, migrate: bool) -> String {
+    let from = format!(
+        "struct Old {{ line: [f32; {len}] }}\n\
+         fn migrate(old: Old) -> State {{ return State {{ line: old.line, n: 1u32 }}; }}\n"
+    );
+    format!(
+        "{}struct State {{ line: [f32; {len}], n: u32 }}\n\
+         fn init() -> State effects() {{ return State {{ line: [0.5; {len}], n: 0u32 }}; }}\n\
+         fn process_sample(state: &mut State, input: f32) -> f32 effects() {{ return input; }}\n\
+         fn main() -> () effects() {{}}\n",
+        if migrate { from } else { String::new() }
+    )
+}
+
+/// DEC-1225-14: up to 64 KiB (16 384 samples) a live migration copies the state
+/// in the callback; one sample more and it is refused.
+#[test]
+fn a_live_migration_is_accepted_at_64_kib_and_refused_one_sample_past_it() {
+    let first = build("opaque-bound-at", &large(16_384, "1.0"));
+    let next = build("opaque-bound-at-next", &grown(16_384, true));
+    let (mut editor, _runner) = OpaqueBlock::start(load(&first)).unwrap().split();
+    assert_eq!(
+        update(&mut editor, &next),
+        Ok(OpaqueUpdate::WaitingForBlock)
+    );
+
+    // A state over 64 KiB swaps live when its schema is unchanged: nothing is
+    // copied.
+    let first = build("opaque-bound-past", &large(16_385, "1.0"));
+    let same = build("opaque-bound-past-same", &large(16_385, "2.0"));
+    let next = build("opaque-bound-past-next", &grown(16_385, true));
+    let unmigrated = build("opaque-bound-past-none", &grown(16_385, false));
+    let (mut editor, mut runner) = OpaqueBlock::start(load(&first)).unwrap().split();
+    assert_eq!(update(&mut editor, &same), Ok(OpaqueUpdate::Published));
+    assert_eq!(
+        update(&mut editor, &next),
+        Err(RejectReason::StateTooLargeForLiveMigration {
+            size: 65_540,
+            max: 65_536
+        })
+    );
+    // Without a matching `migrate`, the schema is the reason, whatever the size.
+    assert!(matches!(
+        update(&mut editor, &unmigrated),
+        Err(RejectReason::StateSchemaChanged { .. })
+    ));
+    let mut output = [0.0; FRAMES];
+    reset_thread_counter();
+    runner.process(&[0.0; FRAMES], &mut output);
+    assert_eq!(
+        (allocations_on_this_thread(), deallocations_on_this_thread()),
+        (0, 0)
+    );
+    assert_eq!(output, [1.0; FRAMES]);
+}
+
 #[test]
 fn same_digest_implies_the_same_c_layout_for_generated_states() {
     for count in [1, 2, 5, 9] {

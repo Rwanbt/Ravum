@@ -1,0 +1,12 @@
+{
+  "id": "effects/rt-trap-len-bound-shadowed-slice",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "RFC-RT-TRAPS-1 (T6): `0..a.len()` bounds the slice it measured, not another binding named `a`."
+}
