@@ -1,0 +1,7 @@
+fn add(a: i64, b: i64) -> i64 effects() {
+    return a + b;
+}
+
+fn main() -> () effects() {
+    let _x = ad(1, 2);
+}

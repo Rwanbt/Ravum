@@ -1,0 +1,5 @@
+mod util;
+
+fn main() -> () effects() {
+    let _x: i64 = util::one();
+}

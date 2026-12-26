@@ -37,8 +37,8 @@ continuous-development ideas to existing Rust code.
 | Language | Core 1.0 **DRAFT** subset; compiler and CLI implemented under `crates/ravum-lang-*` |
 | Toolchain | `check`, `build`, `run`, `watch`, `test`, `fmt`, `lint`, `doc`, `cache`, `lsp`, `doctor` |
 | Targets | Native binaries; `wasm32-wasip1` through Node.js WASI |
-| Conformance (`c08800e`) | 901 PASS / 0 FAIL / 2 SKIP (903 cases); `build_verified: true` |
-| Workspace tests (`c08800e`) | 2,785 passed / 0 failed / 24 ignored |
+| Conformance (`592b4b8`) | 919 PASS / 0 FAIL / 2 SKIP (921 cases); `build_verified: true` |
+| Workspace tests (`592b4b8`) | 2,802 passed / 0 failed / 24 ignored |
 | Three-engine parity (`c08800e`) | 205/205 lowered programs agree; 3 explicit IR refusals |
 | Coverage | The 100 % product-code target is **not met** (see the [gate matrix](docs/roadmap/CORE-1.0-GATE-MATRIX.md)) |
 | Edit latency (`1959cf1`) | LSP `didChange` p95 3.9 / 23.5 / 79.7 ms at 1k / 5k / 36k lines ([report](docs/reports/T10-2026-12-23.md)) |
@@ -117,8 +117,8 @@ the contract and remain the caller's responsibility.
 
 ## Conformance status
 
-The `check → build` contract is measured by the conformance run: at `c08800e`,
-901 PASS / 0 FAIL / 2 SKIP and `build_verified: true`.
+The `check → build` contract is measured by the conformance run: at `592b4b8`,
+919 PASS / 0 FAIL / 2 SKIP and `build_verified: true`.
 
 `build_verified` covers the build dimension only. The corpus is bounded and does
 not prove that no unknown form exists; it is not a formal proof. The

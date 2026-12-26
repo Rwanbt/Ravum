@@ -1,5 +1,8 @@
 # Décisions humaines encore ouvertes — dossier unique (Core 1.0)
 
+> **Dossier historique (14 novembre).** Le registre courant des décisions
+> ouvertes est en tête de [`DECISIONS_REQUIRED.md`](../../DECISIONS_REQUIRED.md).
+>
 > **Statut : dossier d'instruction et d'enregistrement. Aucune décision n'est
 > prise par ce document.** État au **2026-11-14 (vague 3)** : **15 fiches sont
 > tranchées** par les décisions du responsable S1–S8 et A1–A5 (dont une

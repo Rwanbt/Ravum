@@ -10,6 +10,14 @@
 
 ## État courant
 
+**25 décembre 2026 — [baseline et matrice des preuves](../reports/G0-BASELINE-2026-12-25.md)**
+sur `592b4b8` (CI) : conformance 919 PASS / 0 FAIL / 2 SKIP (921 cas), périmètre
+build 349/349 ; 2 802 tests Linux réussis, 0 échec, 24 ignorés. `must_audit.py` :
+3 MUST testables sans FeatureId (HR-2.4, STD-22.1, STD-22.5). Parité,
+recensement IR, mutation et différentiel long : `NOT_RUN` à ce SHA. Aucun
+statut de gate n'est changé. Depuis (26 décembre, PR #378) : les 3 MUST sont
+rattachés et `must_audit.py --strict` bloque en CI.
+
 **24 décembre 2026 — revue interne par agents (ce n'est pas un audit externe).**
 Elle a trouvé des défauts que les contrôles verts ne détectaient pas ; les
 corrections sont dans les PR #367, #368 et #369 (`dev` `c08800e`). Aucun état de
@@ -81,12 +89,11 @@ commandes.
 
 | Élément | Valeur |
 |---|---|
-| `main` (référence documentaire, pas une preuve de maturité) | `2f79a63` — fusion sans tag ni release (PR #101 → `dev` `a2b8db5`, PR #104 → `main` `94f3ac4`) |
-| `dev` (branche d'intégration) | `228abee` — après E1 (fermeture divergence `check → build`) et E2 (garde-fous Clippy/deny/Dependabot/CODEOWNERS/CHANGELOG/MSRV) |
-| Branche de travail E1/E2 | `goal/production-plan-2026-11-15`, fusionnée dans `dev` |
+| `main` (référence documentaire, pas une preuve de maturité) | `732270d8` (25 décembre) ; aucun tag ni release |
+| `dev` (branche d'intégration) | `592b4b8` (25 décembre) |
 | Toolchain testée | `rustc 1.95.0`, `cargo 1.95.0` ; `rust-version = "1.95.0"` |
 | Licence | `MIT OR Apache-2.0`, 23/23 membres du workspace |
-| CI `dev` | **8/8 runs verts** sur `228abee` (Linux, macOS, Windows evidence, MVP, coverage, contracts, docs, VS Code) |
+| CI `dev` | 9 workflows verts sur `592b4b8` (Linux, macOS, Windows, MVP, couverture, contrats, docs, TSan, VS Code) |
 
 > **Demande de décision finale E10 :** [`E10-FINAL-DECISION-REQUEST-2026-11-19.md`](../decision/E10-FINAL-DECISION-REQUEST-2026-11-19.md).
 
@@ -136,7 +143,7 @@ est [archivé](archive/CORE-1.0-GATE-DETAIL-PRE-V1.md).
 | D7 | Ratification de la frontière `unsafe`/FFI | **APPROUVÉE pour la frontière scalaire (2026-11-14, S4)** : `SAFETY.md` C-FFI-1 à 10 ; l'audit externe (D4) reste requis |
 | D8 | Arbitrage des codes de diagnostic | **RÉSOLUE** : « tout code absent est interdit » |
 | D9 | Custody de la clé de signature | **REPORTÉE** : procédure proposée [`KEY-CUSTODY.md`](../release/KEY-CUSTODY.md) |
-| D10 | Dénominateur de la traçabilité MUST | **RÉSOLUE (2026-11-14, S5)** : objectif 100 % du code produit + mutation ciblée ; les 344 MUST non mappés sont une **dette tracée**, pas un blocage ; T2 reste `PARTIAL` |
+| D10 | Dénominateur de la traçabilité MUST | **RÉSOLUE (2026-11-14, S5)** : objectif 100 % du code produit + mutation ciblée ; les 344 MUST non mappés étaient alors une **dette tracée** ; T2 a ensuite été passé à `PASS (V2)` par le responsable (2026-11-23) |
 | D12 | Disposition des divergences `check → build` | **RÉSOLUE (option (a))** : abaissement général par place, sans amendement de règle |
 | D13 | Provenance de `&'static str` à travers les agrégats | **RÉSOLUE et IMPLÉMENTÉE (2026-11-12)** : la preuve (`RFC-D13-STATICITY.md` §6) |
 

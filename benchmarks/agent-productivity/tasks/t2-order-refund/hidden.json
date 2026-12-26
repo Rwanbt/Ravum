@@ -1,0 +1,73 @@
+[
+ {
+  "args": [
+   "pay:7",
+   "ship",
+   "refund"
+  ],
+  "stdout": "paid 7\nshipped 7\nrefunded 7\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "refund",
+   "pay:2"
+  ],
+  "stdout": "created\npaid 2\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "cancel",
+   "refund"
+  ],
+  "stdout": "cancelled\ncancelled\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "pay:3",
+   "refund",
+   "ship",
+   "cancel",
+   "pay:9"
+  ],
+  "stdout": "paid 3\nrefunded 3\nrefunded 3\nrefunded 3\nrefunded 3\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "pay:4",
+   "ship",
+   "cancel",
+   "ship"
+  ],
+  "stdout": "paid 4\nshipped 4\nshipped 4\nshipped 4\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "ship",
+   "cancel",
+   "pay:1"
+  ],
+  "stdout": "created\ncancelled\ncancelled\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "pay:1",
+   "pay:2"
+  ],
+  "stdout": "paid 1\npaid 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "pay:1",
+   "nope"
+  ],
+  "stdout": "paid 1\n",
+  "exit": 1
+ }
+]

@@ -1,0 +1,14 @@
+{
+ "id": "t2-order-refund",
+ "category": "type-error+state-evolution",
+ "visible": [
+  {
+   "args": [
+    "pay:5",
+    "refund"
+   ],
+   "stdout": "paid 5\nrefunded 5\n",
+   "exit": 0
+  }
+ ]
+}

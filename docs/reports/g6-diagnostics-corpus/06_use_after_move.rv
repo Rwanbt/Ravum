@@ -1,0 +1,7 @@
+fn main() -> () effects(alloc) {
+    let s = String::new();
+    let t = s;
+    let u = s;
+    drop(t);
+    drop(u);
+}

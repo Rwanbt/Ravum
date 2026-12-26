@@ -1,0 +1,7 @@
+fn f(a: i64 -> i64 effects() {
+    return a;
+}
+
+fn main() -> () effects() {
+    let _x = f(1);
+}
