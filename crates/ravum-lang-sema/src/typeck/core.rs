@@ -1060,11 +1060,22 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             StmtKind::Expr { expr, semi } => {
                 let ty = self.check_expr(expr, None);
                 if *semi && !matches!(ty, Type::Unit | Type::Never | Type::Error) {
-                    self.error(
-                        "E-TYP-STATEMENT-VALUE",
-                        expr.span,
-                        format!("expression of type `{ty}` used as a statement; expected `()`"),
-                    );
+                    let message =
+                        format!("expression of type `{ty}` used as a statement; expected `()`");
+                    // A borrowed view cannot be bound by `let`: no advice then.
+                    if ty.to_string().contains('&') {
+                        self.error("E-TYP-STATEMENT-VALUE", expr.span, message);
+                    } else {
+                        self.error_note(
+                            "E-TYP-STATEMENT-VALUE",
+                            expr.span,
+                            message,
+                            "to discard the value, bind it to a name starting with `_`: \
+                             `let _ignored = ...;` (`let _ = ...` is not accepted); to use it, \
+                             bind it to a name and read that name",
+                            None,
+                        );
+                    }
                 }
                 ty
             }
@@ -1081,11 +1092,23 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.bind_local(&name.name, ty.clone(), *mutable, deferred, pat.span);
                 self.facts.pat_types.insert(pat.id, ty.clone());
             }
-            _ => {
-                self.error(
+            other => {
+                let note = match other {
+                    PatKind::Wild => {
+                        "to discard a value, write `let _ignored = ...;`: a name starting with `_` \
+                         is never reported as unused (the value is moved into it unless it is `Copy`)"
+                    }
+                    _ => {
+                        "bind the whole value to one name, then read its parts from that name \
+                         (`.0`, `.1` or a field)"
+                    }
+                };
+                self.error_note(
                     "E-PARSE-EXPECTED",
                     pat.span,
-                    "`let` binds exactly one identifier in Core 1.0".to_string(),
+                    "`let` binds exactly one identifier in Core 1.0",
+                    note,
+                    None,
                 );
                 self.facts.pat_types.insert(pat.id, ty.clone());
             }

@@ -946,28 +946,51 @@ impl<'a> OwnChecker<'a> {
         is_move: bool,
     ) {
         let name = self.display_place(place);
-        if is_move && st.moved && !st.used_since {
-            let first = st.move_span;
-            self.emit_diag(
-                E_DOUBLE_MOVE,
-                span,
-                format!("déplacement multiple de `{name}`"),
-                vec![("premier déplacement effectué ici".to_string(), first)],
-            );
+        // The whole binding was moved, even when only a field of it is read here.
+        let moved_name = self.display_place(&Place {
+            slot: place.slot,
+            steps: Vec::new(),
+        });
+        let first = st.move_span;
+        // A move written at or after this use can only reach it through a loop's
+        // back edge.
+        let from_loop =
+            !self.loop_stack.is_empty() && first.is_some_and(|moved| moved.start >= span.start);
+        let mut notes = Vec::new();
+        let (code, message) = if is_move && st.moved && !st.used_since {
+            notes.push(("first moved here".to_string(), first));
+            (E_DOUBLE_MOVE, format!("`{name}` is moved more than once"))
         } else {
-            let first = st.move_span;
             let note = if st.maybe_moved && !st.moved {
-                "déplacement possible sur un autre chemin (analyse conservatrice)"
+                "may have been moved here, on another path (conservative analysis)"
             } else {
-                "déplacement effectué ici"
+                "moved here"
             };
-            self.emit_diag(
+            notes.push((note.to_string(), first));
+            (
                 E_USE_AFTER_MOVE,
-                span,
-                format!("utilisation de `{name}` après son déplacement"),
-                vec![(note.to_string(), first)],
-            );
+                format!("use of `{name}` after it was moved"),
+            )
+        };
+        if from_loop {
+            notes.push((
+                format!(
+                    "an earlier iteration of the loop may have moved `{moved_name}`: leave the loop \
+                     right after the move (`break` or `return`), or, if its type supports \
+                     `clone`, move `{moved_name}.clone()` instead"
+                ),
+                None,
+            ));
+        } else {
+            notes.push((
+                format!(
+                    "if its type supports `clone`, moving `{moved_name}.clone()` instead keeps \
+                     `{moved_name}` usable"
+                ),
+                None,
+            ));
         }
+        self.emit_diag(code, span, message, notes);
     }
 
     pub(super) fn report_partial_use_after_move(
@@ -978,27 +1001,20 @@ impl<'a> OwnChecker<'a> {
         is_move: bool,
     ) {
         let name = self.display_place(place);
-        if is_move && !rec.used_since {
-            self.emit_diag(
-                E_DOUBLE_MOVE,
-                span,
-                format!("déplacement multiple de `{name}`"),
-                vec![(
-                    "déplacement partiel effectué ici".to_string(),
-                    Some(rec.span),
-                )],
-            );
+        let (code, message) = if is_move && !rec.used_since {
+            (E_DOUBLE_MOVE, format!("`{name}` is moved more than once"))
         } else {
-            self.emit_diag(
+            (
                 E_USE_AFTER_MOVE,
-                span,
-                format!("utilisation de `{name}` après son déplacement"),
-                vec![(
-                    "déplacement partiel effectué ici".to_string(),
-                    Some(rec.span),
-                )],
-            );
-        }
+                format!("use of `{name}` after it was moved"),
+            )
+        };
+        self.emit_diag(
+            code,
+            span,
+            message,
+            vec![("partially moved here".to_string(), Some(rec.span))],
+        );
     }
 
     pub(super) fn report_partial_move(

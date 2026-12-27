@@ -20,8 +20,8 @@
 //!   (itération silencieuse puis passe finale qui émet les diagnostics). Le
 //!   corps d'une boucle est donc analysé comme s'il pouvait être exécuté après
 //!   lui-même : un mobile déplacé dans une boucle est refusé à l'itération
-//!   suivante (`E-OWN-USE-AFTER-MOVE`, note « déplacement possible à
-//!   l'itération précédente »).
+//!   suivante (`E-OWN-USE-AFTER-MOVE`, avec une note sur l'itération
+//!   précédente).
 //! * **Prêts** : un prêt `&place` / `&mut place` reste actif jusqu'à la fin de
 //!   l'instruction englobante ; les prêts créés dans les arguments ou le
 //!   récepteur d'un appel expirent à la fin de cet appel (`spec/language/
