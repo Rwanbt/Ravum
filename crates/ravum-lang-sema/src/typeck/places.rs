@@ -167,11 +167,26 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         ret
                     }
                     None => {
-                        self.error(
-                            "E-RES-UNKNOWN",
-                            *name_span,
-                            format!("no builtin method `{name}` on type `{base}`"),
-                        );
+                        let message = format!("no builtin method `{name}` on type `{base}`");
+                        let copy_text = match base {
+                            _ if !matches!(name, "to_string" | "to_owned") || !args.is_empty() => {
+                                None
+                            }
+                            Type::Str => Some(
+                                "to make a `String` from text, write `String::from(text)`, for \
+                                 example `String::from(\"gold\")` (effect `alloc`)",
+                            ),
+                            Type::String => {
+                                Some("to copy a `String`, write `.clone()` (effect `alloc`)")
+                            }
+                            _ => None,
+                        };
+                        match copy_text {
+                            Some(note) => {
+                                self.error_note("E-RES-UNKNOWN", *name_span, message, note, None)
+                            }
+                            None => self.error("E-RES-UNKNOWN", *name_span, message),
+                        }
                         for arg in args {
                             self.check_expr(arg, None);
                         }
