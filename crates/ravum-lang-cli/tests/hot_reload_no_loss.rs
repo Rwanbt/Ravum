@@ -38,7 +38,7 @@ fn on(event: &str, action: &str) -> String {
 
 const PANIC: &str = "panic(\"no\")";
 const DIE: &str = "process::exit(1)";
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const HANG: &str = "loop {}";
 
 /// The same journal on a wider schema, with a `migrate` from the narrow one.
@@ -396,7 +396,7 @@ fn a_closed_standard_output_does_not_kill_the_host() {
     assert!(!work.exists());
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn signal(session: &Session, name: &str) {
     let status = Command::new("kill")
         .args([name, &session.child.id().to_string()])
