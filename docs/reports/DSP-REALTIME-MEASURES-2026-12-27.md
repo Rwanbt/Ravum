@@ -5,8 +5,9 @@
   produit modifié.
 - **Machine** : AMD Ryzen 7 2700 (16 processeurs logiques), Linux 7.0, rustc
   1.95.0, gouverneur `schedutil`.
-- **Statut : indicatif.** La machine était partagée (charge moyenne 2,4 à 2,9
-  « au repos ») et le verrou de mesure exclusif n'a pas pu être obtenu. Ce ne
+- **Statut : indicatif.** La machine était partagée (charge moyenne sur une
+  minute : au repos 2,4 à 2,9 pour les séries JIT et 3,1 à 4,7 pour les séries
+  natives `--release` ; sous charge jusqu'à 6,6 en JIT et 5,4 en natif) et le verrou de mesure exclusif n'a pas pu être obtenu. Ce ne
   sont pas des mesures au calme.
 - **Périphérique audio réel : `NOT_RUN`.** Aucun pilote, aucune priorité temps
   réel, aucun XRUN. Un maximum observé n'est pas un WCET. Rien ici ne qualifie
@@ -31,7 +32,7 @@ processeurs.
 Les commandes ci-dessus passent (dont la campagne de stress de
 `dsp_stress.rs`). La sonde `ravum-audio-probe` exige un périphérique Windows :
 `NOT_RUN`. `ravum-jitter`, période 1 333 µs, 4 000 réveils : retard p50 64 µs,
-p99 91 µs, max 127 µs, aucune période manquée.
+p99 91 µs, max 127 µs, aucune période manquée (sortie brute non conservée).
 
 ## Temps de traitement par bloc
 
@@ -68,14 +69,21 @@ réveil compris. `jit` est le runner JIT, `native` un bloc ABI 3 construit avec
 | native/fir64 | 512 | 41 / 54 / 60 / 113 | 0/1112 | 18 / 22 / 23 / 23 | 4/1112 | 184 / 2985 µs |
 | native/fir64 | 1024 | 83 / 107 / 128 / 128 | 0/555 | 38 / 44 / 50 / 50 | 0/555 | 1672 / 2920 µs |
 
-- Aucune allocation ni désallocation dans le rappel sur les 192 séries.
-- Aucun traitement seul n'a dépassé sa période : les dépassements viennent du
-  réveil tardif d'un fil sans priorité temps réel (jusqu'à plusieurs ms).
+- Aucune allocation ni désallocation comptée dans le rappel sur les 192 séries
+  (JIT et natif `--release`), pour le runner JIT et le code côté hôte du chemin
+  natif seulement : voir les limites.
+- Dans ces 192 séries, aucun traitement seul n'a dépassé sa période : leurs
+  dépassements viennent du réveil tardif d'un fil sans priorité temps réel
+  (jusqu'à plusieurs ms). En `opt-level=0`, deux séries `native/fir64` l'ont
+  dépassée par le traitement seul : 32 trames à 192 kHz au repos (267 µs pour
+  167 µs) et 1 024 trames à 192 kHz sous charge (5,96 ms pour 5,33 ms).
+- Le coût des appels à `Instant` n'est pas soustrait : les durées inférieures à
+  la microseconde ne sont que des ordres de grandeur.
 - La fréquence d'échantillonnage change la période, pas le coût par bloc.
 - Les valeurs « sous charge » inférieures au repos tiennent vraisemblablement à
   la fréquence du processeur (`schedutil`) ; non vérifié.
 - `build --emit dsp-block` sans `--release` compile en `opt-level=0` : `fir64`
-  à 1 024 trames coûte alors environ 2 à 3 ms au lieu de 0,08 ms
+  à 1 024 trames coûte alors environ 2 à 2,5 ms au lieu de 0,08 ms
   (`native-opt0-*.jsonl`). À utiliser avec `--release` pour toute mesure.
 
 ## Remplacement et migration
@@ -89,12 +97,12 @@ réveil compris. `jit` est le runner JIT, `native` un bloc ABI 3 construit avec
 | JIT, point sûr avec `migrate`, 1 mot | audio | 0,23 / 0,32 / 0,82 | 0,21 / 0,33 / 0,41 |
 | JIT, point sûr avec `migrate`, 1 024 `f32` | audio | 5,4 / 9,6 / 10 | 6,1 / 10 / 12 |
 | JIT, point sûr avec `migrate`, 4 000 `f32` | audio | 21 / 41 / 46 | 22 / 43 / 6 031 |
-| JIT, compilation avec `migrate`, 4 000 `f32` | éditeur | 40 174 / 49 617 / 53 488 | 102 491 / 139 219 / 180 474 |
+| JIT, compilation avec `migrate`, 4 000 `f32` | éditeur | 40 174 / 49 618 / 53 489 | 102 491 / 139 219 / 180 474 |
 | JIT, boucle sans fin : piège, retour arrière, réexécution | audio | 241 / 668 / 671 | 240 / 6 242 / 9 268 |
 | JIT, `migrate` sans fin : refus au point sûr | audio | 241 / 650 / 668 | 239 / 6 242 / 10 242 |
-| Natif, `replace` avec migration, 1 mot | appelant | 58 / 4 001 / 4 757 | 99 / 151 / 308 |
-| Natif, `replace` avec migration, 144 000 `f32` | appelant | 121 / 3 099 / 3 891 | 310 / 449 / 478 |
-| Natif, bloc de 64 pendant un fondu de 256 trames | audio | 0,64 / 0,74 / 6,6 | 0,61 / 0,92 / 5,7 |
+| Natif, `replace` avec migration, 1 mot | appelant | 99 / 151 / 308 | 58 / 4 001 / 4 757 |
+| Natif, `replace` avec migration, 144 000 `f32` | appelant | 310 / 449 / 478 | 121 / 3 099 / 3 891 |
+| Natif, bloc de 64 pendant un fondu de 256 trames | audio | 0,61 / 0,92 / 5,7 | 0,64 / 0,74 / 6,6 |
 
 Coût par bloc du JIT selon l'état (bloc de 64, repos, p50 / p99) : 4 o 1,6 /
 1,6 µs ; 1 Kio 4,5 / 4,5 µs ; 4 Kio 5,1 / 8,0 µs ; 16 000 o 19 / 31 µs. Le
@@ -105,7 +113,7 @@ passe en natif, pas sous le JIT.
 
 Le coût d'adoption à chaud par `OpaqueRunner` (seul chemin natif à chaud, même
 schéma) n'est pas mesuré ici : il demande un appel `unsafe` qui n'est pas ajouté
-pour une mesure. `opaque_dsp_block.rs` couvre son absence d'allocation.
+pour une mesure. `opaque_dsp_block.rs` couvre son absence d'allocation côté hôte.
 
 ## Continuité de l'état et fondu
 
@@ -146,5 +154,7 @@ pour une mesure. `opaque_dsp_block.rs` couvre son absence d'allocation.
 Cadence simulée, machine partagée, une seule exécution par condition, séries de
 1,5 s (64 blocs seulement pour 1 024 trames à 44,1 kHz : p99 = maximum), deux
 charges de traitement petites. Les compteurs voient l'allocateur Rust, pas les
-fautes de page. Les blocages ne sont pas instrumentés ; aucune collecte n'existe
+fautes de page. Une
+bibliothèque `dsp-block` a son propre allocateur, que les compteurs de l'hôte ne
+voient pas : ces mesures ne disent rien des allocations du code du bloc natif. Les blocages ne sont pas instrumentés ; aucune collecte n'existe
 sur ces chemins (INV-05). Windows, macOS, aarch64 : `NOT_RUN`.
