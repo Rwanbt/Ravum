@@ -821,7 +821,7 @@ async function runScenario(ctx, scenario, attempt) {
       for (const page of ctx.resources.pages) {
         const file = path.join(
           ctx.screenshotsDir,
-          `${String(scenario.id).padStart(2, '0')}-${slug}-${page.label}.png`,
+          `${String(scenario.id).padStart(2, '0')}-${slug}-${page.label}${attempt === 1 ? '' : `-attempt-${attempt}`}.png`,
         );
         try {
           state.screenshots.push(await page.screenshot(file));

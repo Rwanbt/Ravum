@@ -58,8 +58,13 @@ fn record(dirs: &mut Vec<PathBuf>, dir: &Path, created: bool) {
 /// Remove this session's old build directories, except the `protected` ones
 /// (running and rollback versions). Best effort: retried after the next build.
 pub fn prune(root: &Path, protected: &[&Path]) {
+    let mut dirs = session();
+    // Nothing to remove: do not create `.ravum/` for it.
+    if dirs.len() <= KEEP {
+        return;
+    }
     if let Ok(cache) = crate::util::ensure_cache_dir(root) {
-        prune_dirs(&cache, &mut session(), protected);
+        prune_dirs(&cache, &mut dirs, protected);
     }
 }
 
