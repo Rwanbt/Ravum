@@ -775,25 +775,18 @@ fn run_tcp_server(config: DaemonConfig, address: &str) -> ! {
     let _ = std::io::stdout().flush();
     let stop = Arc::new(AtomicBool::new(false));
     let mut connections: Vec<std::thread::JoinHandle<()>> = Vec::new();
-    let _ = listener.set_nonblocking(true);
+    // `accept` blocks, so an idle daemon never wakes up; the connection that
+    // requests `shutdown` unblocks it by connecting to the listener.
     loop {
-        if stop.load(Ordering::SeqCst) {
-            break;
-        }
         match listener.accept() {
+            Ok(_) if stop.load(Ordering::SeqCst) => break,
             Ok((stream, _peer)) => {
-                // On Windows an accepted socket can inherit the listener's
-                // non-blocking flag: force blocking for the per-connection reader.
-                let _ = stream.set_nonblocking(false);
                 let daemon = daemon.clone();
                 let stop = Arc::clone(&stop);
                 let token = Arc::clone(&token);
                 connections.push(std::thread::spawn(move || {
                     handle_connection(daemon, stream, stop, &token);
                 }));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(error) => {
                 eprintln!("ravum-daemon: accept failed: {error}");
@@ -862,6 +855,7 @@ fn handle_connection(
                 let shutdown = handle(&daemon, &value, &mut writer);
                 if shutdown {
                     stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    wake_listener(&writer);
                     break;
                 }
             }
@@ -877,6 +871,16 @@ fn handle_connection(
         }
     }
     let _ = writer.flush();
+}
+
+/// Unblock the `accept` of the server loop: an accepted socket's local address
+/// is the listener's.
+fn wake_listener(accepted: &std::net::TcpStream) {
+    let woken = accepted.local_addr().and_then(std::net::TcpStream::connect);
+    if let Err(error) = woken {
+        eprintln!("ravum-daemon: cannot wake the listener: {error}");
+        std::process::exit(1);
+    }
 }
 
 /// The opening line of a connection must carry the per-run token. Nothing else

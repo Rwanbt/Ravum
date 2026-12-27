@@ -416,3 +416,25 @@ fn warm_ir_equals_cold_ir_across_syntax_errors_and_refusals() {
         assert!(!had_state || warm.is_some(), "state dropped at step {step}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn package_files_are_canonical_and_listed_once() {
+    let base = std::env::temp_dir().join(format!("watch-files-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("package/src/sub")).unwrap();
+    for file in ["package/ravum.toml", "package/src/sub/a.rv", "outside.rv"] {
+        fs::write(base.join(file), "").unwrap();
+    }
+    std::os::unix::fs::symlink(base.join("outside.rv"), base.join("package/src/link.rv")).unwrap();
+    std::os::unix::fs::symlink(base.join("package"), base.join("alias")).unwrap();
+
+    let real = base.canonicalize().unwrap();
+    let mut watch = PackageWatch::new(base.join("alias"));
+    watch.loaded_paths.insert(real.join("package/src/sub/a.rv"));
+    assert_eq!(
+        watch.files(),
+        ["outside.rv", "package/ravum.toml", "package/src/sub/a.rv"].map(|file| real.join(file))
+    );
+    fs::remove_dir_all(base).unwrap();
+}
