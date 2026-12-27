@@ -5,158 +5,15 @@
 //! The final state is printed by the host when its input ends, so every
 //! assertion is on the exact state, never on timing.
 
+mod reload_session;
+
+#[cfg(unix)]
+use reload_session::slow_rustc;
+use reload_session::{Session, COUNTER, WAIT};
+#[cfg(unix)]
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::io::Write;
 use std::time::Duration;
-
-const WAIT: Duration = Duration::from_secs(240);
-
-const COUNTER: &str = r#"struct State { count: i64 }
-
-fn init() -> State effects(alloc) {
-    State { count: 0 }
-}
-
-fn step(state: State, line: String) -> State effects(alloc) {
-    drop(line);
-    State { count: state.count + 1 }
-}
-
-fn main() -> () effects(alloc) {
-    drop(step(init(), String::from("x")));
-}
-"#;
-
-struct Session {
-    root: PathBuf,
-    child: Child,
-    input: Option<ChildStdin>,
-    messages: Receiver<String>,
-    log: Vec<String>,
-    edits: usize,
-}
-
-impl Session {
-    fn start(tag: &str, source: &str) -> Session {
-        Session::start_with(tag, source, &[])
-    }
-
-    fn start_with(tag: &str, source: &str, envs: &[(&str, &str)]) -> Session {
-        let root =
-            std::env::temp_dir().join(format!("ravum-hot-reload-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(
-            root.join("ravum.toml"),
-            "[package]\nname = \"counter\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n",
-        )
-        .unwrap();
-        fs::write(root.join("src/main.rv"), source).unwrap();
-        Session::open(root, envs)
-    }
-
-    /// Start a host on an existing package.
-    fn open(root: PathBuf, envs: &[(&str, &str)]) -> Session {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
-            .args(["watch", "--reload", "."])
-            .current_dir(&root)
-            .envs(envs.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start ravum-lang watch --reload");
-        let input = child.stdin.take();
-        let stderr = child.stderr.take().unwrap();
-        let (tx, messages) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    return;
-                }
-            }
-        });
-        let mut session = Session {
-            root,
-            child,
-            input,
-            messages,
-            log: Vec::new(),
-            edits: 0,
-        };
-        session.wait_for("reload: started");
-        session
-    }
-
-    fn wait_for(&mut self, needle: &str) -> String {
-        loop {
-            match self.messages.recv_timeout(WAIT) {
-                Ok(line) => {
-                    self.log.push(line.clone());
-                    if line.contains(needle) {
-                        return line;
-                    }
-                }
-                Err(_) => panic!("`{needle}` never came; host said:\n{}", self.log.join("\n")),
-            }
-        }
-    }
-
-    /// SIGKILL the host: no cleanup runs. The package stays on disk.
-    fn crash(mut self) -> PathBuf {
-        self.child.kill().unwrap();
-        self.child.wait().unwrap();
-        self.root.clone()
-    }
-
-    /// Module copies the running host keeps on disk.
-    fn module_copies(&self) -> usize {
-        let dir = self
-            .root
-            .join(".ravum/watch")
-            .join(format!("reload-{}", self.child.id()));
-        fs::read_dir(dir).unwrap().count()
-    }
-
-    fn events(&mut self, count: usize, text: &str) {
-        let input = self.input.as_mut().unwrap();
-        for _ in 0..count {
-            writeln!(input, "{text}").unwrap();
-        }
-        input.flush().unwrap();
-    }
-
-    /// Replace the source. A trailing comment that grows with each edit makes
-    /// the size differ, so the poller sees the change even within one mtime tick.
-    fn edit(&mut self, source: &str) {
-        self.edits += 1;
-        let text = format!("{source}// edit {}\n", "#".repeat(self.edits));
-        fs::write(self.root.join("src/main.rv"), text).unwrap();
-    }
-
-    fn finish(mut self) -> String {
-        drop(self.input.take());
-        let line = self.wait_for("reload: final state");
-        let status = self.child.wait().unwrap();
-        assert!(
-            status.success(),
-            "host exit {status:?}; log:\n{}",
-            self.log.join("\n")
-        );
-        let _ = fs::remove_dir_all(&self.root);
-        line.split("final state ").nth(1).unwrap().to_string()
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 /// 10 000 events, 20 compatible edits applied while they flow: the count is exact.
 #[test]
@@ -171,7 +28,8 @@ fn twenty_compatible_edits_lose_no_event() {
     assert_eq!(session.finish(), "{10000;}");
 }
 
-/// HR-2.4: a line at the limit is an event; one byte more ends the stream.
+/// HR-2.4: a line at the limit is an event; one byte more ends the stream,
+/// which is a failure.
 #[test]
 fn an_event_line_past_the_limit_closes_the_input() {
     let mut session = Session::start("long-line", COUNTER);
@@ -180,7 +38,10 @@ fn an_event_line_past_the_limit_closes_the_input() {
     // The host may stop reading before the newline.
     let _ = writeln!(session.input.as_mut().unwrap(), "{line}a");
     session.wait_for("line longer than 16777216 bytes");
-    assert_eq!(session.finish(), "{1;}");
+    let (log, code) = session.close();
+    assert_eq!(code, Some(1), "{log}");
+    assert!(log.contains("1 event(s) processed before it"), "{log}");
+    assert!(log.contains("state at exit {1;}"), "{log}");
 }
 
 /// HR-2.4: a line that is not UTF-8 is reported and ends the stream; the event
@@ -194,7 +55,10 @@ fn an_event_line_that_is_not_utf8_closes_the_input() {
     let _ = input.write_all(b"\xff\ntick\n");
     let _ = input.flush();
     session.wait_for("UTF-8");
-    assert_eq!(session.finish(), "{1;}");
+    let (log, code) = session.close();
+    assert_eq!(code, Some(1), "{log}");
+    assert!(log.contains("1 event(s) processed before it"), "{log}");
+    assert!(log.contains("state at exit {1;}"), "{log}");
 }
 
 /// A changed `State` without `migrate` is refused; the old module keeps counting.
@@ -475,23 +339,12 @@ fn a_killed_host_restarts_from_init_with_the_current_sources() {
     assert_eq!(session.finish(), "{300;}");
 }
 
-/// A `rustc` that takes two more seconds, so that an edit lands during a build.
-#[cfg(unix)]
-fn slow_rustc(tag: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
-    let shim = std::env::temp_dir().join(format!("ravum-slow-{tag}-{}", std::process::id()));
-    fs::write(&shim, "#!/bin/sh\nsleep 2\nexec rustc \"$@\"\n").unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    shim
-}
-
 /// A build whose sources changed while it ran is discarded: neither its code
 /// nor its `migrate` ever touches the state.
 #[cfg(unix)]
 #[test]
 fn a_build_superseded_while_it_ran_is_never_activated() {
-    let shim = slow_rustc("stale");
+    let shim = slow_rustc("stale", 2);
     let mut session =
         Session::start_with("stale", COUNTER, &[("RAVUM_RUSTC", shim.to_str().unwrap())]);
     session.events(3, "tick");
@@ -510,7 +363,7 @@ fn a_build_superseded_while_it_ran_is_never_activated() {
 #[cfg(unix)]
 #[test]
 fn events_queued_during_a_build_run_before_the_next_build() {
-    let shim = slow_rustc("queued");
+    let shim = slow_rustc("queued", 2);
     let mut session = Session::start_with(
         "queued",
         &probed(1),

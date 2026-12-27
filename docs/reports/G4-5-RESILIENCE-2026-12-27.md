@@ -73,20 +73,49 @@ l'ordre des événements.
 
 ## 4. Limites constatées, non corrigées
 
-- L'état vit dans le processus module : après le premier événement réussi d'un
-  nouveau module, sa mort brutale arrête l'hôte et l'état est perdu. Un hôte
-  tué repart de `init`.
+- Un hôte tué repart de `init` : la copie de l'état (HR-1.10) est en mémoire de l'hôte.
 - Un hôte tué laisse son répertoire `.ravum/watch/reload-<pid>`.
 - Des éditions plus rapides que le build, sans pause, retardent indéfiniment
   l'activation (comme `watch`).
 - JIT : le code d'une version refusée ou retirée reste chargé jusqu'à ce que le
   runner ait adopté deux versions plus récentes. Cent `migrate` fautifs
   d'affilée ont donné 101 modules, récupérés ensuite.
-- Un événement peut encore être abandonné (comportement antérieur, permis par HR-1.5) : après un
-  échange avec migration, une panique sur un événement ultérieur ne peut pas être rejouée par le
-  module précédent, dont le schéma d'état diffère ; de même pour une seconde panique après un retour
-  arrière. L'événement est signalé par un message.
-- Une interruption (Ctrl+C ou demande d'arrêt) abandonne les événements encore en file.
+
+**Corrigé après cette campagne** (DEC-1227-1, HR-1.10, HR-1.11,
+`hot_reload_no_loss.rs`) : la mort d'un module après son premier événement
+arrêtait l'hôte et perdait l'état ; un événement pouvait être abandonné (après
+un échange avec migration, ou après une seconde panique) ; Ctrl+C abandonnait
+la file.
+
+Coût de la copie d'état, par événement (Linux x86-64, 16 cœurs, `rustc`
+1.95.0, `watch --reload --release`, médiane de 5 passes, événements lus d'un
+tube, charge concurrente sur la machine ; avant = `b762653`) :
+
+| `State` | Avant | Après |
+|---|---|---|
+| un `i64` | 22 µs | 31 µs |
+| `Vec<i64>` de 100 | 23 µs | 31 µs |
+| `Vec<i64>` de 10 000 | 31 µs | 0,49 ms |
+| `Vec<i64>` de 100 000 | 73 µs | 4,2 ms |
+
+Le coût est linéaire en la taille du texte canonique de l'état.
+
+Une relecture a ensuite reproduit et fait corriger : une sortie de programme
+prise pour une réponse du module (état forgé), une sortie standard fermée ou
+bloquée qui tuait ou retenait l'hôte, un module en boucle survivant à
+SIGHUP/SIGQUIT, un second Ctrl+C ignoré pendant une construction, une ligne
+d'entrée rejetée rendant un succès, et une ligne lue mais non encore comptée à
+la fin d'un vidage (HR-1.11, HR-1.12). Sous Unix chaque module se réveille deux
+fois par seconde pour vérifier que son hôte vit ; sous Windows il n'y a pas
+cette protection.
+
+**Autres chemins, non modifiés.** `watch --backend jit` en ligne de commande
+n'a pas de flux d'événements. Dans l'hôte du JIT (`RtRunner::process_sample`),
+un échantillon qui trappe est rejoué par la version précédente ; s'il échoue
+aussi ou s'il n'y en a pas, la sortie vaut 0,0, l'état est inchangé et
+l'échantillon est abandonné. Dans `ravum-patch-host`, une panique dans un bloc
+compilé traverse une frontière `extern "C"` et arrête le processus hôte : état
+et échantillons sont perdus (lu dans le code, non exécuté).
 
 ## 5. Non couvert (`NOT_RUN`)
 

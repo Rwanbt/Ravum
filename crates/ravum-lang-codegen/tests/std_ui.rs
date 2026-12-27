@@ -248,11 +248,11 @@ fn main() {}
         },
     )
     .unwrap();
-    let run = rustc_run_with_input(&rust, "reload-ui", "init\nstep x\nstep x\nquit\n");
+    let run = rustc_run_with_input(&rust, "reload-ui", "n init\nn step x\nn step x\n");
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     assert_eq!(
-        run.stdout.matches("\u{1}rvr ok").count(),
+        run.stdout.matches("\u{1}rvr n ok ").count(),
         3,
         "{}",
         run.stdout
