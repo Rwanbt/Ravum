@@ -254,6 +254,9 @@ const MIGRATE_STACK: u64 = u64::MAX - 1;
 /// Stack a `migrate` may need on a real-time runner (the audio bound of
 /// EFF-4.14): the thread calling [`RtRunner::poll`] must have this much free.
 pub const MIGRATE_RT_STACK_LIMIT: u64 = 256 * 1024;
+/// Stack one `process_sample`, `f32`/`f64` entry may need on a real-time
+/// runner (the audio bound of EFF-4.14).
+pub const ENTRY_RT_STACK_LIMIT: u64 = 256 * 1024;
 /// Return address, saved frame pointer and native helpers, per frame.
 const FRAME_OVERHEAD: u64 = 256;
 
@@ -339,6 +342,97 @@ pub struct UpdateReport {
     /// Functions whose previous machine code is reused as is.
     pub reused: usize,
     pub compile_time: Duration,
+}
+
+/// Stack bytes a function and its callees need, from the frame sizes of the
+/// compiled code.
+struct StackWalk<'a> {
+    ir: &'a Module,
+    frame: &'a dyn Fn(usize) -> u64,
+    limit: u64,
+    /// Count a recursive cycle once instead of refusing it.
+    recursion: bool,
+    /// `None` while the function is on the walked chain.
+    seen: BTreeMap<usize, Option<u64>>,
+}
+
+impl<'a> StackWalk<'a> {
+    fn new(ir: &'a Module, frame: &'a dyn Fn(usize) -> u64, limit: u64, recursion: bool) -> Self {
+        StackWalk {
+            ir,
+            frame,
+            limit,
+            recursion,
+            seen: BTreeMap::new(),
+        }
+    }
+
+    /// The error says why the need of `root` is refused. The walk keeps its
+    /// own chain: a long one must not overflow the editor's stack.
+    fn need(&mut self, root: usize) -> Result<u64, String> {
+        if let Some(Some(need)) = self.seen.get(&root) {
+            return Ok(*need);
+        }
+        let mut chain = vec![self.enter(root)];
+        loop {
+            let depth = chain.len() as u64;
+            let top = chain.last_mut().expect("the root returns below");
+            if let Some(callee) = top.calls.pop() {
+                match self.seen.get(&callee) {
+                    Some(Some(need)) => top.deepest = top.deepest.max(*need),
+                    Some(None) if self.recursion => {}
+                    Some(None) => return Err("recursion".into()),
+                    None if depth >= self.limit / FRAME_OVERHEAD => {
+                        return Err("call chain too large".into());
+                    }
+                    None => {
+                        let next = self.enter(callee);
+                        chain.push(next);
+                    }
+                }
+                continue;
+            }
+            // 16 bytes per parameter: arguments a caller may pass on the stack.
+            let (f, deepest) = (top.function, top.deepest);
+            let params = 16 * u64::from(self.ir.functions[f].params);
+            let need = (self.frame)(f) + FRAME_OVERHEAD + params + deepest;
+            if need > self.limit {
+                return Err(format!("it needs {need} bytes"));
+            }
+            self.seen.insert(f, Some(need));
+            chain.pop();
+            match chain.last_mut() {
+                Some(caller) => caller.deepest = caller.deepest.max(need),
+                None => return Ok(need),
+            }
+        }
+    }
+
+    fn enter(&mut self, function: usize) -> Walked {
+        self.seen.insert(function, None);
+        let insts = self.ir.functions[function]
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts);
+        Walked {
+            function,
+            calls: insts
+                .filter_map(|i| match i {
+                    Inst::Call { func, .. } => Some(*func as usize),
+                    _ => None,
+                })
+                .collect(),
+            deepest: 0,
+        }
+    }
+}
+
+/// One function of the chain [`StackWalk::need`] is walking.
+struct Walked {
+    function: usize,
+    /// Callees not looked at yet.
+    calls: Vec<usize>,
+    deepest: u64,
 }
 
 /// Editor-side owner of all compiled code.
@@ -893,6 +987,15 @@ impl HotEngine {
             }
             return Err(Refusal::Invalid("source changed during compilation".into()));
         }
+        if let Err(why) = self.check_entry_stack(ir, &slot_of, &frames) {
+            if let Some(module) = compiled {
+                raw::free_module(module);
+            }
+            for message in self.messages.drain(message_count..) {
+                self.msg_ids.remove(&message);
+            }
+            return Err(Refusal::Invalid(why));
+        }
         if let Some(module) = compiled {
             self.modules.insert(generation, module);
         }
@@ -994,7 +1097,14 @@ impl HotEngine {
             crate::STACK_BUDGET as u64
         };
         let id = ir.func_id("migrate").expect("checked by check_migration");
-        let stack = self.stack_need(ir, id as usize, &mut BTreeMap::new(), limit)?;
+        let frame = |f: usize| self.frames[self.slots[&ir.functions[f].name] as usize];
+        let stack = StackWalk::new(ir, &frame, limit, false)
+            .need(id as usize)
+            .map_err(|why| {
+                Refusal::Invalid(format!(
+                    "migrate cannot run on the runner's stack ({why}; limit {limit} bytes)"
+                ))
+            })?;
         let st = require_state(ir, &self.entry, self.heap_state)?;
         let words = (st.size as usize).div_ceil(8).max(1);
         let slot = self.slots["migrate"] as usize;
@@ -1015,46 +1125,33 @@ impl HotEngine {
         })
     }
 
-    /// Stack bytes function `f` and its callees need, from the frame sizes of
-    /// the compiled code. Recursion, or more than `limit`, is refused: the
-    /// stack guard runs after the prologue has already touched the frame.
-    fn stack_need(
+    /// The stack guard runs after the prologue has already touched the frame,
+    /// so what the entry needs is checked before a version is published.
+    /// Recursion stays accepted (the guard traps it, DEC-1225-10 only warns),
+    /// but each frame and each chain, a cycle counted once, must fit.
+    /// No-argument entries are not checked.
+    fn check_entry_stack(
         &self,
         ir: &Module,
-        f: usize,
-        seen: &mut BTreeMap<usize, Option<u64>>,
-        limit: u64,
-    ) -> Result<u64, Refusal> {
-        let refused = |why: &str| {
-            Refusal::Invalid(format!(
-                "migrate cannot run on the runner's stack ({why}; limit {limit} bytes)"
-            ))
+        slot_of: &[u32],
+        frames: &[u64],
+    ) -> Result<(), String> {
+        let limit = match self.kind {
+            EntryKind::DspF32 | EntryKind::F32ToF32 | EntryKind::F64ToF64 => ENTRY_RT_STACK_LIMIT,
+            EntryKind::HostCall => crate::STACK_BUDGET as u64,
+            EntryKind::Nullary(_) => return Ok(()),
         };
-        match seen.get(&f) {
-            Some(Some(need)) => return Ok(*need),
-            Some(None) => return Err(refused("recursion")),
-            None => {}
+        let Some(id) = ir.func_id(&self.entry) else {
+            return Ok(());
+        };
+        let frame = |f: usize| frames[slot_of[f] as usize];
+        match StackWalk::new(ir, &frame, limit, true).need(id as usize) {
+            Ok(_) => Ok(()),
+            Err(why) => Err(format!(
+                "`{}` cannot run on the runner's stack ({why}; limit {limit} bytes)",
+                self.entry
+            )),
         }
-        // The walk itself must not run out of stack on a long call chain.
-        if seen.len() >= (limit / FRAME_OVERHEAD) as usize {
-            return Err(refused("call chain too large"));
-        }
-        seen.insert(f, None);
-        let mut deepest = 0;
-        for inst in ir.functions[f].blocks.iter().flat_map(|b| &b.insts) {
-            if let Inst::Call { func, .. } = inst {
-                deepest = deepest.max(self.stack_need(ir, *func as usize, seen, limit)?);
-            }
-        }
-        let slot = self.slots[&ir.functions[f].name] as usize;
-        // 16 bytes per parameter: arguments a caller may pass on the stack.
-        let need =
-            self.frames[slot] + FRAME_OVERHEAD + 16 * u64::from(ir.functions[f].params) + deepest;
-        if need > limit {
-            return Err(refused(&format!("it needs {need} bytes")));
-        }
-        seen.insert(f, Some(need));
-        Ok(need)
     }
 
     /// Whether a published migration has not been run by the runner yet.
