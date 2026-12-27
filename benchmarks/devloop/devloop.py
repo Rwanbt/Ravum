@@ -107,6 +107,7 @@ class Host:
             stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True,
         )
         self.q: queue.Queue = queue.Queue()
+        self.detected: float | None = None
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -122,6 +123,8 @@ class Host:
             except queue.Empty:
                 raise TimeoutError(f"no {needles} in {seen[-8:]}") from None
             seen.append(line)
+            if "change detected" in line and self.detected is None:
+                self.detected = at
             if any(n in line for n in needles):
                 return at, line, seen
             if time.perf_counter() > deadline:
@@ -199,10 +202,13 @@ class Run:
         time.sleep(self.rng.uniform(0.0, 0.1))  # sample the 100 ms poll phase
         before = host.usage()
         t0 = write(path, text)
+        host.detected = None
         at, line, seen = host.until("[ravum] jit:", "rejected by the checker",
                                     "[ravum] refused", "not supported", "internal lowering",
                                     "no function")
         row = dict(ctx, scenario=scenario, wall_ms=(at - t0) * 1e3)
+        if host.detected is not None:
+            row["detect_ms"] = (host.detected - t0) * 1e3
         for s in seen:
             if "[ravum] check:" in s:
                 words = s.split("check:", 1)[1].split()
@@ -224,6 +230,11 @@ class Run:
                 row["divergence"] = int(not any(contains in s for s in output))
             row["output"] = "\n".join(s for s in output if not s.startswith("[ravum]"))[-400:]
             row["result_line"] = result
+            if os.environ.get("RAVUM_WATCH_TIMINGS") == "1":
+                _, times, _ = host.until("timings_ms:", timeout=5)
+                for item in times.split("timings_ms:", 1)[1].split():
+                    name, value = item.split("=")
+                    row[f"stage_{name}_ms"] = float(value)
         else:
             row["outcome"] = "rejected"
             # drain the diagnostic lines that follow
@@ -647,7 +658,8 @@ class Run:
         for r in self.rows:
             if r.get("accepted", True):
                 groups.setdefault((r["group"], r["corpus"], r["profile"], r["scenario"]), []).append(r)
-        metrics = ("wall_ms", "observed_ms", "front_ms", "jit_ms", "cpu_ms")
+        metrics = ("wall_ms", "observed_ms", "front_ms", "jit_ms", "cpu_ms", "detect_ms",
+                   *sorted({k for r in self.rows for k in r if k.startswith("stage_")}))
         fields = ["group", "corpus", "profile", "scenario", "outcomes", "metric", "n", "p50", "p95", "p99", "max",
                   "recompiled_max", "reused_min", "bodies_checked_max", "bodies_reused_min",
                   "divergences", "lost_updates", "rolled_back", "peak_rss_mb", "artifact_bytes_max",

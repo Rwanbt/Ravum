@@ -41,7 +41,13 @@ use ravum_lang_sema::{check, CheckOptions, Profile};
 
 use crate::util;
 
-const POLL: Duration = Duration::from_millis(100);
+const MIN_POLL: Duration = Duration::from_millis(25);
+const MAX_POLL: Duration = Duration::from_millis(100);
+/// Idle time between two source scans per unit of time one scan took: scanning
+/// stays near 1 % of a core, up to [`MAX_POLL`].
+const IDLE_PER_SCAN: u32 = 100;
+/// Set to `1` to print the wall time of each stage of an accepted rebuild.
+const TIMINGS_ENV: &str = "RAVUM_WATCH_TIMINGS";
 const DSP_ENTRY: &str = "process_sample";
 /// Samples processed after each accepted version of a DSP block.
 const DSP_SAMPLES: usize = 4096;
@@ -50,6 +56,43 @@ fn say(line: &str) {
     use std::io::Write;
     println!("{line}");
     let _ = std::io::stdout().flush();
+}
+
+/// Stage times of one rebuild; records nothing unless [`TIMINGS_ENV`] is set.
+struct Stages {
+    since: Option<Instant>,
+    done: Vec<(&'static str, Duration)>,
+}
+
+impl Stages {
+    fn from_env() -> Self {
+        let on = std::env::var_os(TIMINGS_ENV).is_some_and(|v| v == "1");
+        Stages {
+            since: on.then(Instant::now),
+            done: Vec::new(),
+        }
+    }
+
+    /// Close the stage that started at the previous mark.
+    fn mark(&mut self, name: &'static str) {
+        if let Some(since) = &mut self.since {
+            let now = Instant::now();
+            self.done.push((name, now - *since));
+            *since = now;
+        }
+    }
+
+    fn report(&self) {
+        if self.since.is_none() {
+            return;
+        }
+        let times: Vec<String> = self
+            .done
+            .iter()
+            .map(|(name, t)| format!("{name}={:.1}", t.as_secs_f64() * 1e3))
+            .collect();
+        say(&format!("[ravum] timings_ms: {}", times.join(" ")));
+    }
 }
 
 fn source_file(path: &Path) -> Result<PathBuf, String> {
@@ -184,6 +227,7 @@ fn compile_incremental(
     src: &str,
     entry: Option<&str>,
     state: &mut Option<ravum_lang_incr::package::PackageState>,
+    stages: &mut Stages,
 ) -> Result<ravum_lang_ir::Module, CompileError> {
     let mut sources = SourceMap::new();
     let id = sources.add("src/lib.rv", src);
@@ -199,12 +243,14 @@ fn compile_incremental(
         profile: Profile::Core,
         edition: LANGUAGE_EDITION.to_string(),
     };
+    stages.mark("load");
     let (result, next, stats) = ravum_lang_incr::package::check_package(
         state.as_ref(),
         &parsed.program,
         &sources,
         &options,
     );
+    stages.mark("check");
     *state = Some(next);
     say(&format!(
         "[ravum] check: {} bodies reused, {} checked{}",
@@ -222,7 +268,11 @@ fn compile_incremental(
         .map(|d| d.code.clone())
         .collect();
     match result.checked {
-        Some(checked) if errors.is_empty() => lower_for_session(&checked, entry),
+        Some(checked) if errors.is_empty() => {
+            let ir = lower_for_session(&checked, entry);
+            stages.mark("lower");
+            ir
+        }
         _ => Err(CompileError::Rejected(errors)),
     }
 }
@@ -334,6 +384,7 @@ fn compile_package(
     snapshot: &Snapshot,
     entry: Option<&str>,
     state: &mut Option<ravum_lang_incr::package::PackageState>,
+    stages: &mut Stages,
 ) -> Result<ravum_lang_ir::Module, PackageFailure> {
     let options = LoadOptions {
         locked: false,
@@ -393,12 +444,14 @@ fn compile_package(
         profile: Profile::Core,
         edition: LANGUAGE_EDITION.to_string(),
     };
+    stages.mark("load");
     let (result, next, stats) = ravum_lang_incr::package::check_package(
         state.as_ref(),
         program,
         &package.sources,
         &options,
     );
+    stages.mark("check");
     *state = Some(next);
     say(&format!(
         "[ravum] check: {} bodies reused, {} checked{}",
@@ -412,7 +465,9 @@ fn compile_package(
     let errors = render(&package.sources, &mut result.diags.iter());
     match result.checked {
         Some(checked) if errors.is_empty() => {
-            lower_for_session(&checked, entry).map_err(|e| PackageFailure::Error(e, Vec::new()))
+            let ir = lower_for_session(&checked, entry);
+            stages.mark("lower");
+            ir.map_err(|e| PackageFailure::Error(e, Vec::new()))
         }
         _ => Err(rejected(errors)),
     }
@@ -530,6 +585,12 @@ fn rebuild(
     false
 }
 
+/// Wait before the next scan, from what the last one cost: a small package
+/// sees a save sooner, a large one keeps its idle cost.
+fn poll_interval(scan: Duration) -> Duration {
+    scan.saturating_mul(IDLE_PER_SCAN).clamp(MIN_POLL, MAX_POLL)
+}
+
 /// Same contents as the last snapshot are skipped only once it settled; an
 /// exhausted rebuild leaves it unsettled so the next poll retries it.
 fn skip_poll(settled: bool, bytes: &Snapshot, seen: &Snapshot) -> bool {
@@ -589,9 +650,10 @@ fn attempt(
     mut fresh: impl FnMut(&Target) -> bool,
 ) -> bool {
     let started = Instant::now();
+    let mut stages = Stages::from_env();
     let status = refusal_status(session.as_ref());
     let compiled = match target {
-        Target::Package(w) => match compile_package(w, snapshot, entry_opt, incr) {
+        Target::Package(w) => match compile_package(w, snapshot, entry_opt, incr, &mut stages) {
             Ok(ir) => Ok(ir),
             Err(PackageFailure::Error(e, lines)) => Err((e, lines)),
             Err(PackageFailure::NewInputs) => {
@@ -610,7 +672,7 @@ fn attempt(
                 say(&format!("[ravum] cannot read {}; {status}", file.display()));
                 return false;
             };
-            compile_incremental(src, entry_opt, incr).map_err(|e| {
+            compile_incremental(src, entry_opt, incr, &mut stages).map_err(|e| {
                 let lines = match e {
                     CompileError::Rejected(_) => diagnostics(file, src),
                     _ => Vec::new(),
@@ -696,6 +758,7 @@ fn attempt(
         }
         Some(s) => match s.engine.update_if(&ir, || fresh(target)) {
             Ok(report) => {
+                stages.mark("publish");
                 // H2: an edit may land between publication and adoption.
                 if withdraw_if_stale(&mut s.engine, || fresh(target)) {
                     return false;
@@ -710,6 +773,7 @@ fn attempt(
                     say("[ravum] state migrated with `migrate` (HR-1.7)");
                 }
                 s.engine.collect();
+                stages.mark("adopt");
                 let names = if report.recompiled.is_empty() {
                     "none".to_string()
                 } else {
@@ -723,6 +787,8 @@ fn attempt(
                     report.compile_time.as_secs_f64() * 1e3
                 ));
                 s.exercise();
+                stages.mark("run");
+                stages.report();
                 s.unwarned = true;
                 true
             }
@@ -774,8 +840,10 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
         return util::EXIT_OK;
     }
     let mut changes: u64 = 0;
+    let mut wait = MIN_POLL;
     loop {
-        std::thread::sleep(POLL);
+        std::thread::sleep(wait);
+        let scan = Instant::now();
         // A one-file package that gains a dependency needs the package load.
         if is_package
             && matches!(target, Target::File(_))
@@ -787,6 +855,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
             settled = false;
         }
         let now = target.stamps();
+        wait = poll_interval(scan.elapsed());
         if settled && now == last {
             continue;
         }

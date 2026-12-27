@@ -11,6 +11,16 @@ fn observe(session: &mut Option<Session>) -> (u64, String) {
 }
 
 #[test]
+fn the_poll_interval_follows_the_scan_cost_within_its_bounds() {
+    let us = Duration::from_micros;
+    assert_eq!(poll_interval(us(0)), MIN_POLL);
+    assert_eq!(poll_interval(us(100)), MIN_POLL);
+    assert_eq!(poll_interval(us(400)), Duration::from_millis(40));
+    assert_eq!(poll_interval(us(2_000)), MAX_POLL);
+    assert_eq!(poll_interval(Duration::MAX), MAX_POLL);
+}
+
+#[test]
 fn stale_start_error_and_restore_match_cold() {
     let file = std::env::temp_dir().join(format!("watch-snapshot-{}.rv", std::process::id()));
     let mut target = Target::File(file.clone());
@@ -410,8 +420,8 @@ fn warm_ir_equals_cold_ir_across_syntax_errors_and_refusals() {
     let mut warm = None;
     for (step, text) in edits.iter().enumerate() {
         let had_state = warm.is_some();
-        let got = compile_incremental(text, Some("check"), &mut warm);
-        let cold = compile_incremental(text, Some("check"), &mut None);
+        let got = compile_incremental(text, Some("check"), &mut warm, &mut Stages::from_env());
+        let cold = compile_incremental(text, Some("check"), &mut None, &mut Stages::from_env());
         assert_eq!(got, cold, "step {step}");
         assert!(!had_state || warm.is_some(), "state dropped at step {step}");
     }
