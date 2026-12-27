@@ -213,8 +213,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether an error at `span` would only repeat an earlier one: same
+    /// position, or right after text the lexer already refused.
+    fn follows_error(&self, span: Span) -> bool {
+        let previous = self
+            .pos
+            .checked_sub(1)
+            .map_or(0, |i| self.tokens[i].span.start);
+        self.diags.iter().any(|d| {
+            (d.code.starts_with("E-PARSE") && d.span.start == span.start)
+                || (d.code == "E-LEX-STRING"
+                    && previous <= d.span.start
+                    && d.span.start <= span.start)
+        })
+    }
+
     pub(super) fn expected(&mut self, what: &str) {
         let span = self.cur_span();
+        if self.follows_error(span) {
+            return;
+        }
         let found = self.describe_token();
         self.diags.error(
             "E-PARSE-EXPECTED",

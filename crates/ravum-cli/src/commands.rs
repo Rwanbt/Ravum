@@ -69,12 +69,16 @@ pub fn load_snapshot(file: &str) -> Result<SourceSnapshot, String> {
     SourceSnapshot::from_file(Path::new(file)).map_err(|e| format!("cannot read {file}: {e}"))
 }
 
+const MAX_SHOWN: usize = 100;
+
 pub fn render_diagnostics(set: &DiagnosticSet) -> String {
     if set.diagnostics.is_empty() {
         return format!("no diagnostic ({} {})", set.tool, set.tool_version);
     }
-    set.diagnostics
+    let mut shown = set
+        .diagnostics
         .iter()
+        .take(MAX_SHOWN)
         .map(|d| {
             let code = d.code.clone().unwrap_or_default();
             let place = d
@@ -84,8 +88,14 @@ pub fn render_diagnostics(set: &DiagnosticSet) -> String {
                 .unwrap_or_else(|| "<no span>".to_owned());
             format!("{}[{}] {}: {}", d.level.as_str(), code, place, d.message)
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect::<Vec<_>>();
+    if let Some(more) = set.diagnostics.len().checked_sub(MAX_SHOWN + 1) {
+        shown.push(format!(
+            "{} more diagnostics not shown (--json lists all)",
+            more + 1
+        ));
+    }
+    shown.join("\n")
 }
 
 pub fn check(args: &[String]) -> u8 {

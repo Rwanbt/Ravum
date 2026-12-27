@@ -1596,3 +1596,17 @@ fn invariant_negative_cases() {
     assert!(r.diags.iter().any(|d| d.code == "E-LEX-RESERVED-IDENT"));
     parse_ok("fn f() -> () effects() {\n    let invariant = 1;\n}\n");
 }
+
+#[test]
+fn one_cause_is_not_reported_twice() {
+    let codes = |src: &str| -> Vec<(String, u32)> {
+        diags_of(src).into_iter().map(|d| (d.0, d.1)).collect()
+    };
+    let unclosed = codes("fn f(a: i64 -> i64 effects() {\n}\n");
+    let mut starts: Vec<u32> = unclosed.iter().map(|d| d.1).collect();
+    starts.dedup();
+    assert_eq!(starts.len(), unclosed.len(), "{unclosed:?}");
+    let string = codes("fn f() -> () effects() {\n    let s = \"abc;\n}\n");
+    assert_eq!(string.len(), 1, "{string:?}");
+    assert_eq!(string[0].0, "E-LEX-STRING");
+}

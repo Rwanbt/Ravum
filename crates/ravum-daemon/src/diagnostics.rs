@@ -92,6 +92,66 @@ impl Diagnostic {
     }
 }
 
+/// Most diagnostics returned in one report.
+pub const MAX_REPORTED: usize = 100;
+const MAX_MESSAGE: usize = 4096;
+
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... ({} more bytes)", &text[..end], text.len() - end)
+}
+
+/// Bounds what a report sends back: errors are kept first, the original order
+/// is preserved and a final note says how many diagnostics were left out.
+pub fn bound_for_report(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    for diagnostic in &mut diagnostics {
+        diagnostic.message = clip(&diagnostic.message, MAX_MESSAGE);
+    }
+    if diagnostics.len() <= MAX_REPORTED {
+        return diagnostics;
+    }
+    let total = diagnostics.len();
+    let errors = diagnostics.iter().filter(|d| d.severity.is_error()).count();
+    let mut error_room = errors.min(MAX_REPORTED);
+    let mut other_room = MAX_REPORTED - error_room;
+    let mut omitted_errors = 0;
+    diagnostics.retain(|d| {
+        let room = if d.severity.is_error() {
+            &mut error_room
+        } else {
+            &mut other_room
+        };
+        if *room > 0 {
+            *room -= 1;
+            true
+        } else {
+            omitted_errors += usize::from(d.severity.is_error());
+            false
+        }
+    });
+    let omitted = total - diagnostics.len();
+    diagnostics.push(Diagnostic {
+        severity: Severity::Note,
+        code: Some("diagnostics-omitted".to_owned()),
+        message: format!(
+            "{omitted} more diagnostics not reported ({omitted_errors} of them errors)"
+        ),
+        file: None,
+        line: None,
+        column: None,
+        end_line: None,
+        end_column: None,
+        rendered: None,
+    });
+    diagnostics
+}
+
 /// Sorted signature set: order-independent comparison between modes.
 pub fn signature_set(diagnostics: &[Diagnostic]) -> Vec<String> {
     let mut set: Vec<String> = diagnostics.iter().map(Diagnostic::signature).collect();
@@ -165,11 +225,7 @@ pub fn parse_rustc_json(
 
     if !exit_success && !parsed.has_errors() {
         let detail = parsed.raw_lines.join(" | ");
-        let detail = if detail.len() > 800 {
-            format!("{}...", &detail[..800])
-        } else {
-            detail
-        };
+        let detail = clip(&detail, 800);
         let message = if detail.is_empty() {
             "rustc exited with a failure status and produced no output at all".to_owned()
         } else {
@@ -226,13 +282,10 @@ fn diagnostic_from_message(message: &Value, root: Option<&str>) -> Option<Diagno
                 .find(|span| span.get("is_primary").and_then(Value::as_bool) == Some(true))
                 .or_else(|| spans.iter().find(|span| span.get("file_name").is_some()))
         });
-    let rendered = message.get("rendered").and_then(Value::as_str).map(|text| {
-        if text.len() > 8192 {
-            format!("{}...", &text[..8192])
-        } else {
-            text.to_owned()
-        }
-    });
+    let rendered = message
+        .get("rendered")
+        .and_then(Value::as_str)
+        .map(|text| clip(text, 8192));
     let file = span
         .and_then(|span| span.get("file_name"))
         .and_then(Value::as_str)
@@ -320,6 +373,37 @@ mod tests {
         assert!(parsed.has_errors());
         assert_eq!(parsed.diagnostics[0].code.as_deref(), Some("no-diagnostic"));
         assert!(parsed.diagnostics[0].message.contains("linker exploded"));
+    }
+
+    #[test]
+    fn a_report_is_bounded_and_says_what_it_left_out() {
+        let one = |severity| Diagnostic {
+            severity,
+            code: None,
+            message: "é".repeat(MAX_MESSAGE),
+            file: None,
+            line: None,
+            column: None,
+            end_line: None,
+            end_column: None,
+            rendered: None,
+        };
+        let mut all = vec![one(Severity::Warning); 150];
+        all.extend(vec![one(Severity::Error); 30]);
+        let bounded = bound_for_report(all);
+        assert_eq!(bounded.len(), MAX_REPORTED + 1);
+        assert_eq!(bounded.iter().filter(|d| d.severity.is_error()).count(), 30);
+        assert!(bounded[0].message.len() < MAX_MESSAGE + 40);
+        assert_eq!(
+            bounded[MAX_REPORTED].message,
+            "80 more diagnostics not reported (0 of them errors)"
+        );
+    }
+
+    #[test]
+    fn a_long_multibyte_failure_output_does_not_panic() {
+        let parsed = parse_rustc_json(&format!("a{}", "é".repeat(500)), None, false);
+        assert!(parsed.diagnostics[0].message.contains("more bytes"));
     }
 
     #[test]

@@ -825,3 +825,46 @@ fn an_edit_introducing_recursion_is_refused_incrementally_under_rt() {
     let (warm, _, _) = check_package(Some(&state), &program, &sources, &rt);
     assert!(warm.diags.iter().any(|d| d.code == "E-RT-RECURSION"));
 }
+
+/// Cached and new diagnostics together can pass a file's budget: the warm
+/// check must keep the same ones as a full check, with the same count.
+#[test]
+fn a_file_over_its_diagnostic_budget_equals_a_full_check() {
+    let root = std::env::temp_dir().join(format!("rv-incr-budget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("ravum.toml"),
+        "[package]\nname = \"budget\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n",
+    )
+    .unwrap();
+    let body: String = (0..90)
+        .map(|i| format!("fn f{i}() -> () effects() {{\n    let v = {i};\n}}\n"))
+        .collect();
+    let base = BTreeMap::from([(
+        "main.rv",
+        format!("fn main() -> () effects() {{\n}}\n{body}"),
+    )]);
+    std::fs::write(root.join("src/main.rv"), &base["main.rv"]).unwrap();
+    let mut ids = BTreeMap::new();
+    let mut cache = ParseCache::default();
+    let b = load(&root, &base, &mut cache, &mut ids);
+    let (r0, state, _) = check_package(None, b.program.as_ref().unwrap(), &b.sources, &options());
+    assert!(r0.checked.is_some());
+
+    let more: String = (0..30).map(|i| format!("    let w{i} = 0;\n")).collect();
+    let files = BTreeMap::from([(
+        "main.rv",
+        format!(
+            "{}fn extra() -> () effects() {{\n{more}}}\n",
+            base["main.rv"]
+        ),
+    )]);
+    let w = load(&root, &files, &mut cache, &mut ids);
+    let program = w.program.as_ref().unwrap();
+    let (warm, _, _) = check_package(Some(&state), program, &w.sources, &options());
+    let cold = check(program, &w.sources, &options());
+    assert_eq!(norm_diags(&warm), norm_diags(&cold));
+    assert_eq!(warm.diags.reported(), 101 + 20);
+    let _ = std::fs::remove_dir_all(&root);
+}

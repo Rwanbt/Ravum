@@ -125,7 +125,21 @@ impl Server {
             let message = match rpc::read_message(&mut reader) {
                 Ok(Some(message)) => message,
                 Ok(None) => return Ok(()),
-                Err(error) => return Err(error),
+                Err(error) => {
+                    let Some(invalid) = error
+                        .get_ref()
+                        .filter(|inner| inner.is::<rpc::InvalidJson>())
+                    else {
+                        return Err(error);
+                    };
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": { "code": -32700, "message": invalid.to_string() },
+                    });
+                    rpc::write_message(&mut writer, &reply)?;
+                    continue;
+                }
             };
             let outgoing = self.handle(&message);
             for value in outgoing {
@@ -674,6 +688,25 @@ mod tests {
 
     fn full_change(text: &str) -> Value {
         json!({ "text": text })
+    }
+
+    #[test]
+    fn invalid_json_is_answered_and_serving_continues() {
+        let request = r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#;
+        let input: String = ["{not json", request]
+            .iter()
+            .map(|body| format!("Content-Length: {}\r\n\r\n{body}", body.len()))
+            .collect();
+        let mut output = Vec::new();
+        Server::new()
+            .run(input.as_bytes(), &mut output)
+            .expect("serves to the end of the stream");
+        let mut reader = output.as_slice();
+        let mut next = || rpc::read_message(&mut reader).unwrap().unwrap();
+        let refused = next();
+        assert_eq!(refused["error"]["code"], -32700);
+        assert_eq!(refused["id"], Value::Null);
+        assert_eq!(next()["id"], 1);
     }
 
     #[test]

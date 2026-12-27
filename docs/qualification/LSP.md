@@ -35,6 +35,9 @@ des octets de protocole n'est écrit sur `stdout` ; les erreurs vont sur `stderr
 Le serveur répond par une **erreur JSON-RPC** (`-32601 method not found`), jamais
 par un succès simulé :
 
+Un corps correctement cadré mais qui n’est pas du JSON reçoit `-32700` (`id` nul)
+et le serveur continue. Un en-tête invalide ferme toujours le flux.
+
 - `textDocument/codeAction`
 - `textDocument/semanticTokens`
 - `textDocument/inlayHint`

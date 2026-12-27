@@ -39,7 +39,7 @@ use ravum_lang_sema::facts::{
     CallTarget, Effect, EffectSet, Facts, MethodTarget, Resolution, ReusedBody,
 };
 use ravum_lang_sema::syntax::ast::{Item, ItemKind, NodeId, Program};
-use ravum_lang_sema::syntax::diag::{Diagnostic, Severity};
+use ravum_lang_sema::syntax::diag::{Diagnostic, DiagnosticBag, Severity, DIAGNOSTIC_BUDGET};
 use ravum_lang_sema::syntax::source::SourceMap;
 use ravum_lang_sema::syntax::token::{Token, TokenKind};
 use ravum_lang_sema::syntax::{lexer, Span};
@@ -546,7 +546,28 @@ pub fn check_package_with_facts(
         })
     };
     let generic_transfer = !df.generic_transfer_fns.is_empty();
-    if !reused.is_empty() && (outside(&result) || static_changed(&df) || generic_transfer) {
+    // Which diagnostics a file's budget keeps depends on the order they
+    // arrive in, which only a full check reproduces.
+    let over_budget = |r: &CheckResult, reused: &BTreeSet<NodeId>| {
+        let mut per_file: BTreeMap<_, usize> = BTreeMap::new();
+        let cached = reused
+            .iter()
+            .filter_map(|id| prev.and_then(|p| p.fns.get(id)))
+            .flat_map(|c| c.diags.iter());
+        for d in r.diags.iter().chain(cached) {
+            *per_file.entry(d.span.file).or_default() += 1;
+        }
+        r.diags
+            .iter()
+            .any(|d| DiagnosticBag::omitted_count(d).is_some())
+            || per_file.values().any(|n| *n > DIAGNOSTIC_BUDGET)
+    };
+    if !reused.is_empty()
+        && (outside(&result)
+            || static_changed(&df)
+            || generic_transfer
+            || over_budget(&result, &reused))
+    {
         full = Some("package-wide stop, changed `&'static str` status or a generic channel".into());
         reused.clear();
         if let Some(program) = back
@@ -576,7 +597,10 @@ pub fn check_package_with_facts(
             &b.message,
         ))
     });
-    let mut bag = ravum_lang_sema::syntax::diag::DiagnosticBag::new();
+    let omitted = diags
+        .iter()
+        .any(|d| DiagnosticBag::omitted_count(d).is_some());
+    let mut bag = DiagnosticBag::new();
     for d in diags.iter().cloned() {
         bag.push(d);
     }
@@ -657,6 +681,10 @@ pub fn check_package_with_facts(
             let Some(direct) = df.direct_effects.get(id) else {
                 continue;
             };
+            // Its diagnostics may be incomplete.
+            if omitted {
+                continue;
+            }
             let mine: Vec<Diagnostic> = diags
                 .iter()
                 .filter(|d| inside(*span, d.span))

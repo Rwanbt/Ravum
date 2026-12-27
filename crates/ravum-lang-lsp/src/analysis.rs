@@ -189,14 +189,17 @@ impl Analysis {
         }
 
         let mut collected = diags.into_vec();
+        // Same order and deduplication as `DiagnosticBag::sort` (CLI).
         collected.sort_by(|a, b| {
-            (a.span.file, a.span.start, a.span.end, &a.code).cmp(&(
+            (a.span.file, a.span.start, a.span.end, &a.code, &a.message).cmp(&(
                 b.span.file,
                 b.span.start,
                 b.span.end,
                 &b.code,
+                &b.message,
             ))
         });
+        collected.dedup();
         Self {
             root: root.to_path_buf(),
             package,

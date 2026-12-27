@@ -74,9 +74,62 @@ impl Diagnostic {
 
 /// DIAG-1.7 / DIAG-4.3 (MUST): the per-file diagnostic budget is 100. Beyond it
 /// exactly one `E-PARSE-TOO-LARGE` is reported for that file and every later
-/// diagnostic for the same file is dropped, so a pathological input cannot turn
-/// one mistake into thousands of lines of output.
+/// diagnostic for the same file is only counted (the marker says how many),
+/// so a pathological input cannot turn one mistake into thousands of lines of
+/// output.
 pub const DIAGNOSTIC_BUDGET: usize = 100;
+/// Longest message or note kept, in characters.
+pub const MESSAGE_BUDGET: usize = 1000;
+/// Most notes kept on one diagnostic.
+pub const NOTE_BUDGET: usize = 20;
+/// Longest source line shown by [`DiagnosticBag::render`], in characters.
+const LINE_BUDGET: usize = 200;
+
+const BUDGET_CODE: &str = "E-PARSE-TOO-LARGE";
+const BUDGET_PREFIX: &str = "more than 100 diagnostics in this file; ";
+
+fn clip(text: &mut String) {
+    let Some((cut, _)) = text.char_indices().nth(MESSAGE_BUDGET) else {
+        return;
+    };
+    let more = text[cut..].chars().count();
+    text.truncate(cut);
+    let _ = write!(text, "... ({more} more characters)");
+}
+
+fn bound(d: &mut Diagnostic) {
+    clip(&mut d.message);
+    if d.notes.len() > NOTE_BUDGET {
+        let more = d.notes.len() - NOTE_BUDGET;
+        d.notes.truncate(NOTE_BUDGET);
+        d.notes.push(Note {
+            message: format!("{more} more notes not shown"),
+            span: None,
+        });
+    }
+    for note in &mut d.notes {
+        clip(&mut note.message);
+    }
+}
+
+/// The part of a long source line around byte offset `at`, with that offset in
+/// the returned text.
+fn excerpt(text: &str, at: usize) -> (String, usize) {
+    if text.chars().nth(LINE_BUDGET).is_none() {
+        return (text.to_string(), at);
+    }
+    let before = text.get(..at).unwrap_or(text);
+    let skip = before.chars().count().saturating_sub(LINE_BUDGET / 4);
+    let start = text.char_indices().nth(skip).map_or(text.len(), |(i, _)| i);
+    let end = text[start..]
+        .char_indices()
+        .nth(LINE_BUDGET)
+        .map_or(text.len(), |(i, _)| start + i);
+    let head = if start > 0 { "..." } else { "" };
+    let tail = if end < text.len() { "..." } else { "" };
+    let shown = format!("{head}{}{tail}", &text[start..end]);
+    (shown, head.len() + before.len().saturating_sub(start))
+}
 
 /// Accumulates diagnostics; the driver decides when a phase is fatal.
 #[derive(Debug, Default, Clone)]
@@ -84,8 +137,9 @@ pub struct DiagnosticBag {
     diags: Vec<Diagnostic>,
     /// Diagnostics already accepted per file, to enforce [`DIAGNOSTIC_BUDGET`].
     per_file: std::collections::BTreeMap<FileId, usize>,
-    /// Files whose budget was exhausted; a single `E-PARSE-TOO-LARGE` exists.
-    exhausted: std::collections::BTreeSet<FileId>,
+    /// Diagnostics not stored because their file's budget was exhausted, with
+    /// the position of the first one.
+    omitted: std::collections::BTreeMap<FileId, (Span, usize)>,
 }
 
 impl DiagnosticBag {
@@ -93,31 +147,62 @@ impl DiagnosticBag {
         Self::default()
     }
 
-    /// Applies the per-file budget, then stores the diagnostic.
+    /// Applies the per-file and size budgets, then stores the diagnostic.
     ///
     /// The budget counts every diagnostic of a file. When the 101st arrives the
-    /// bag stores one `E-PARSE-TOO-LARGE` for that file and drops the rest,
-    /// including the 101st: the observable stream is 100 diagnostics plus the
-    /// marker, never a cascade whose length depends on the input size.
-    pub fn push(&mut self, d: Diagnostic) {
-        let file = d.span.file;
-        if self.exhausted.contains(&file) {
+    /// bag stores one `E-PARSE-TOO-LARGE` for that file and only counts the
+    /// rest, including the 101st: the observable stream is 100 diagnostics plus
+    /// the marker, never a cascade whose length depends on the input size.
+    pub fn push(&mut self, mut d: Diagnostic) {
+        // A marker coming from another bag keeps its count.
+        if let Some(count) = Self::omitted_count(&d) {
+            self.add_omitted(d.span, count);
             return;
         }
-        let seen = self.per_file.entry(file).or_insert(0);
+        let seen = self.per_file.entry(d.span.file).or_insert(0);
         if *seen >= DIAGNOSTIC_BUDGET {
-            self.exhausted.insert(file);
-            self.diags.push(Diagnostic::error(
-                "E-PARSE-TOO-LARGE",
-                d.span,
-                format!(
-                    "more than {DIAGNOSTIC_BUDGET} diagnostics in this file; further analysis of the file stopped"
-                ),
-            ));
+            self.add_omitted(d.span, 1);
             return;
         }
         *seen += 1;
+        bound(&mut d);
         self.diags.push(d);
+    }
+
+    /// Records `count` diagnostics of the file of `span` that are not stored.
+    fn add_omitted(&mut self, span: Span, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let entry = self.omitted.entry(span.file).or_insert((span, 0));
+        entry.1 += count;
+        let (at, total) = *entry;
+        let message = format!("{BUDGET_PREFIX}{total} more not reported");
+        match self
+            .diags
+            .iter_mut()
+            .rev()
+            .find(|d| d.span.file == at.file && Self::is_budget_marker(d))
+        {
+            Some(marker) => marker.message = message,
+            None => self.diags.push(Diagnostic::error(BUDGET_CODE, at, message)),
+        }
+    }
+
+    fn is_budget_marker(d: &Diagnostic) -> bool {
+        Self::omitted_count(d).is_some()
+    }
+
+    /// The number carried by the marker [`Self::add_omitted`] stores (the
+    /// parser's own size limits share its code, not its message).
+    pub fn omitted_count(d: &Diagnostic) -> Option<usize> {
+        let rest = d.message.strip_prefix(BUDGET_PREFIX)?;
+        (d.code == BUDGET_CODE).then(|| rest.split(' ').next()?.parse().ok())?
+    }
+
+    /// Number of diagnostics received, stored or not.
+    pub fn reported(&self) -> usize {
+        self.diags.len() + self.omitted.values().map(|(_, n)| n).sum::<usize>()
     }
 
     pub fn error(&mut self, code: impl Into<String>, span: Span, message: impl Into<String>) {
@@ -208,16 +293,15 @@ impl DiagnosticBag {
             let _ = writeln!(out, "  --> {loc}");
             if let Some(file) = sources.file(d.span.file) {
                 let (line, col) = file.line_byte_col(d.span.start);
-                let text = file.line_text(line);
+                let (text, at) = excerpt(file.line_text(line), col.saturating_sub(1) as usize);
                 let _ = writeln!(out, "   |");
                 let _ = writeln!(out, "{line:>3} | {text}");
                 let width = d.span.len().max(1) as usize;
                 // One space per character before the span, so the caret sits
                 // under it whatever the UTF-8 width of what precedes it.
-                let before = text.get(..col.saturating_sub(1) as usize).unwrap_or(text);
+                let before = text.get(..at).unwrap_or(&text);
                 let pad = " ".repeat(before.chars().count());
-                let caret =
-                    "^".repeat(width.min(text.len().saturating_sub(col as usize - 1).max(1)));
+                let caret = "^".repeat(width.min(text.len().saturating_sub(at).max(1)));
                 let _ = writeln!(out, "   | {pad}{caret}");
             }
             for note in &d.notes {
@@ -238,5 +322,58 @@ impl DiagnosticBag {
             let _ = writeln!(out);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(start: u32) -> Diagnostic {
+        Diagnostic::error("E-RES-UNKNOWN", Span::new(0, start, start + 1), "x")
+    }
+
+    #[test]
+    fn the_marker_counts_what_is_left_out_across_merges() {
+        let mut first = DiagnosticBag::new();
+        (0..150).for_each(|i| first.push(at(i)));
+        let mut merged = DiagnosticBag::new();
+        merged.extend(first.clone());
+        merged.push(at(200));
+        let mut rebuilt = DiagnosticBag::new();
+        merged.into_vec().into_iter().for_each(|d| rebuilt.push(d));
+        assert_eq!(first.len(), 101);
+        assert_eq!(rebuilt.len(), 101);
+        assert_eq!(rebuilt.reported(), 101 + 51);
+        assert!(rebuilt.as_slice()[100]
+            .message
+            .ends_with("51 more not reported"));
+    }
+
+    #[test]
+    fn messages_notes_and_source_lines_are_bounded() {
+        let mut sources = SourceMap::new();
+        let line = "é".repeat(100_000);
+        let file = sources.add("a.rv", line.as_str());
+        let mut d = Diagnostic::error(
+            "E-RES-UNKNOWN",
+            Span::new(file, 100_000, 100_002),
+            "n".repeat(5000),
+        );
+        for _ in 0..50 {
+            d = d.with_note("note", None);
+        }
+        let mut bag = DiagnosticBag::new();
+        bag.push(d);
+        let stored = &bag.as_slice()[0];
+        assert!(stored.message.ends_with("... (4000 more characters)"));
+        assert_eq!(stored.notes.len(), NOTE_BUDGET + 1);
+        assert_eq!(stored.notes[NOTE_BUDGET].message, "30 more notes not shown");
+        let text = bag.render(&sources);
+        assert!(text.len() < 3000, "{}", text.len());
+        let mut lines = text.lines().skip(3);
+        let (shown, caret) = (lines.next().unwrap(), lines.next().unwrap());
+        assert!(shown.contains("...é") && shown.ends_with("é..."), "{shown}");
+        assert_eq!(caret.chars().position(|c| c == '^'), Some(5 + 3 + 50));
     }
 }
