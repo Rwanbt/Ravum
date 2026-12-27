@@ -475,16 +475,23 @@ fn a_killed_host_restarts_from_init_with_the_current_sources() {
     assert_eq!(session.finish(), "{300;}");
 }
 
+/// A `rustc` that takes two more seconds, so that an edit lands during a build.
+#[cfg(unix)]
+fn slow_rustc(tag: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let shim = std::env::temp_dir().join(format!("ravum-slow-{tag}-{}", std::process::id()));
+    fs::write(&shim, "#!/bin/sh\nsleep 2\nexec rustc \"$@\"\n").unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    shim
+}
+
 /// A build whose sources changed while it ran is discarded: neither its code
 /// nor its `migrate` ever touches the state.
 #[cfg(unix)]
 #[test]
 fn a_build_superseded_while_it_ran_is_never_activated() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let shim = std::env::temp_dir().join(format!("ravum-slow-rustc-{}", std::process::id()));
-    fs::write(&shim, "#!/bin/sh\nsleep 2\nexec rustc \"$@\"\n").unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let shim = slow_rustc("stale");
     let mut session =
         Session::start_with("stale", COUNTER, &[("RAVUM_RUSTC", shim.to_str().unwrap())]);
     session.events(3, "tick");
@@ -495,6 +502,34 @@ fn a_build_superseded_while_it_ran_is_never_activated() {
     session.wait_for("reload: applied (state kept)");
     session.events(1, "tick");
     assert_eq!(session.finish(), "{13;}");
+    let _ = fs::remove_file(shim);
+}
+
+/// Back-to-back edits do not starve events: those queued during a build are
+/// handled before the next one starts.
+#[cfg(unix)]
+#[test]
+fn events_queued_during_a_build_run_before_the_next_build() {
+    let shim = slow_rustc("queued");
+    let mut session = Session::start_with(
+        "queued",
+        &probed(1),
+        &[("RAVUM_RUSTC", shim.to_str().unwrap())],
+    );
+    session.edit(&probed(2));
+    session.wait_for("reload: change detected");
+    session.events(5, "probe");
+    session.edit(&probed(3));
+    session.wait_for("reload: sources changed during the build");
+    let from = session.log.len();
+    session.wait_for("reload: change detected");
+    let answered = session.log[from..]
+        .iter()
+        .filter(|line| line.starts_with("version "))
+        .count();
+    assert_eq!(answered, 5, "{}", session.log.join("\n"));
+    session.wait_for("reload: applied (state kept)");
+    assert_eq!(session.finish(), "{5;}");
     let _ = fs::remove_file(shim);
 }
 

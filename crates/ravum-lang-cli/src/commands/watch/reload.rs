@@ -363,7 +363,8 @@ pub(crate) fn run(path: &Path, release: bool) -> i32 {
         }
     };
 
-    let (events, inbox) = mpsc::channel::<Option<String>>();
+    // Bounded: a reader ahead of the module waits instead of queueing.
+    let (events, inbox) = mpsc::sync_channel::<Option<String>>(1024);
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         loop {
@@ -413,6 +414,9 @@ pub(crate) fn run(path: &Path, release: bool) -> i32 {
             note("change detected");
             host.try_swap(path, release, || source_snapshot(scan(&root)) == snapshot);
             host.prune();
+            // Events queued during the build get a full interval before the
+            // next scan, even when another edit is already waiting.
+            last_scan = Instant::now();
             // An edit during the build is picked up on the next tick.
             snapshot = {
                 let after = source_snapshot(scan(&root));
