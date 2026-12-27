@@ -1,0 +1,35 @@
+[
+ {
+  "rule": "take does not create an unknown item",
+  "ravum": [
+   "io::print(\"unknown \");\n            io::println(name);",
+   "io::print(\"unknown \");\n            io::println(name);\n            items.push(Item { name: name.clone(), qty: 9 });"
+  ],
+  "rust": [
+   "None => println!(\"unknown {name}\"),",
+   "None => report(name, 0),"
+  ]
+ },
+ {
+  "rule": "short take changes nothing",
+  "ravum": [
+   "items[i].qty < n",
+   "items[i].qty < 0"
+  ],
+  "rust": [
+   "items[i].qty < n",
+   "items[i].qty < 0"
+  ]
+ },
+ {
+  "rule": "taking everything is allowed",
+  "ravum": [
+   "items[i].qty < n",
+   "items[i].qty <= n"
+  ],
+  "rust": [
+   "items[i].qty < n",
+   "items[i].qty <= n"
+  ]
+ }
+]

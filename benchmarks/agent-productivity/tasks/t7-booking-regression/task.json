@@ -1,0 +1,51 @@
+{
+ "id": "t7-booking-regression",
+ "category": "regression",
+ "visible": [
+  {
+   "args": [
+    "book:9:10",
+    "book:10:11",
+    "book:8:9"
+   ],
+   "stdout": "ok\nok\nok\nbooked 3\nhours 3\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "book:5:5",
+    "book:6:4",
+    "book:23:25"
+   ],
+   "stdout": "bad\nbad\nbad\nbooked 0\nhours 0\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "book:1:4",
+    "cancel:1:3",
+    "cancel:1:4",
+    "cancel:1:4"
+   ],
+   "stdout": "ok\nnone\ncancelled\nnone\nbooked 0\nhours 0\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "book:2:6",
+    "cancel:2:6",
+    "book:3:5"
+   ],
+   "stdout": "ok\ncancelled\nok\nbooked 1\nhours 2\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "book:1:2",
+    "move:1:2"
+   ],
+   "stdout": "ok\n",
+   "exit": 1
+  }
+ ]
+}

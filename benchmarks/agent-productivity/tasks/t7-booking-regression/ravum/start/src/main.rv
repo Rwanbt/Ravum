@@ -1,0 +1,85 @@
+use std::env;
+use std::io;
+use std::string;
+
+struct Booking {
+    start: i64,
+    end: i64,
+    active: bool,
+}
+
+fn valid(start: i64, end: i64) -> bool {
+    start >= 0 && end <= 24 && start <= end
+}
+
+fn overlaps(b: &Booking, start: i64, end: i64) -> bool {
+    start <= b.end && b.start <= end
+}
+
+fn book(list: &mut Vec<Booking>, start: i64, end: i64) {
+    if !valid(start, end) {
+        io::println("bad");
+        return;
+    }
+    let mut i: usize = 0;
+    while i < list.len() {
+        if overlaps(&list[i], start, end) {
+            io::println("busy");
+            return;
+        }
+        i = i + 1;
+    }
+    list.push(Booking { start: start, end: end, active: true });
+    io::println("ok");
+}
+
+fn cancel(list: &mut Vec<Booking>, start: i64, end: i64) {
+    let mut i: usize = 0;
+    while i < list.len() {
+        if list[i].active && list[i].start == start {
+            list[i].active = false;
+            io::println("cancelled");
+            return;
+        }
+        i = i + 1;
+    }
+    io::println("none");
+}
+
+fn summary(list: &Vec<Booking>) {
+    let mut count: i64 = 0;
+    let mut hours: i64 = 0;
+    let mut i: usize = 0;
+    while i < list.len() {
+        if list[i].active {
+            count = count + 1;
+        }
+        hours = hours + list[i].end - list[i].start;
+        i = i + 1;
+    }
+    io::print("booked ");
+    io::println(&count.to_string());
+    io::print("hours ");
+    io::println(&hours.to_string());
+}
+
+fn main() -> Result<(), Error> {
+    let args = env::args();
+    let mut list: Vec<Booking> = Vec::new();
+    let mut i: usize = 1;
+    while i < args.len() {
+        let parts = args[i].split(":");
+        let start = string::parse_i64(&parts[1])?;
+        let end = string::parse_i64(&parts[2])?;
+        if parts[0] == "book" {
+            book(&mut list, start, end);
+        } else if parts[0] == "cancel" {
+            cancel(&mut list, start, end);
+        } else {
+            return Err(Error::new("unknown operation"));
+        }
+        i = i + 1;
+    }
+    summary(&list);
+    Ok(())
+}

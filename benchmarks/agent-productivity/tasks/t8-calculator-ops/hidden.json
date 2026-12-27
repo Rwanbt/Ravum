@@ -1,0 +1,81 @@
+[
+ {
+  "args": [],
+  "stdout": "depth 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "20",
+   "3",
+   "/"
+  ],
+  "stdout": "20\n3\n6\ndepth 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "-9",
+   "2",
+   "/"
+  ],
+  "stdout": "-9\n2\n-4\ndepth 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "5",
+   "dup",
+   "dup",
+   "+",
+   "swap",
+   "/"
+  ],
+  "stdout": "5\n5\n5\n10\n5\n2\ndepth 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "0",
+   "0",
+   "/",
+   "swap",
+   "dup"
+  ],
+  "stdout": "0\n0\nerror\n0\n0\ndepth 3\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "swap",
+   "+",
+   "/"
+  ],
+  "stdout": "error\nerror\nerror\ndepth 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "8",
+   "2",
+   "swap",
+   "/",
+   "4",
+   "*"
+  ],
+  "stdout": "8\n2\n8\n0\n4\n0\ndepth 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "1",
+   "2",
+   "3",
+   "swap",
+   "-",
+   "-"
+  ],
+  "stdout": "1\n2\n3\n2\n1\n0\ndepth 1\n",
+  "exit": 0
+ }
+]

@@ -1,0 +1,35 @@
+[
+ {
+  "rule": "refund of a shipped order",
+  "ravum": [
+   "Event::Refund => State::Refunded(amount),\n            _",
+   "Event::Refund => State::Shipped(amount),\n            _"
+  ],
+  "rust": [
+   "Event::Refund => State::Refunded(amount),\n            _",
+   "Event::Refund => State::Shipped(amount),\n            _"
+  ]
+ },
+ {
+  "rule": "refund on created changes nothing",
+  "ravum": [
+   "Event::Refund => State::Created",
+   "Event::Refund => State::Cancelled"
+  ],
+  "rust": [
+   "Event::Refund => State::Created",
+   "Event::Refund => State::Cancelled"
+  ]
+ },
+ {
+  "rule": "shipped order stays shipped on other events",
+  "ravum": [
+   "_ => State::Shipped(amount)",
+   "Event::Cancel => State::Cancelled,\n            _ => State::Shipped(amount)"
+  ],
+  "rust": [
+   "_ => State::Shipped(amount)",
+   "Event::Cancel => State::Cancelled,\n            _ => State::Shipped(amount)"
+  ]
+ }
+]

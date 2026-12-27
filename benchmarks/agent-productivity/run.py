@@ -7,9 +7,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 MAX_CYCLES, MAX_WALL_S, MAX_TOKENS, CASE_TIMEOUT_S, BUILD_TIMEOUT_S = 6, 900, 300_000, 10, 180
 LANGS = {"ravum": (".rv", "src/main.rv"), "rust": (".rs", "src/main.rs")}
-CONDITIONS = {"ravum-nodoc": ("ravum", False), "ravum-doc": ("ravum", True), "rust": ("rust", False)}
 DOC_PACK = ["docs/guide/GETTING-STARTED.md", "spec/language/stdlib.md",
             "skills/ravum/SKILL.md", "skills/ravum/references/errors.md"]
+COMPACT_PACK = ["benchmarks/agent-productivity/ravum-notes.md"]
+CONDITIONS = {"ravum-nodoc": ("ravum", []), "ravum-compact": ("ravum", COMPACT_PACK),
+              "ravum-doc": ("ravum", DOC_PACK), "rust": ("rust", [])}
 
 
 def sandbox(cmd, work, ro=(), writable=False):
@@ -42,7 +44,7 @@ def check_outside(ws, tasks_dir):
             sys.exit(f"workspace {ws} must be outside {forbidden}")
 
 
-def prepare(args, task, lang, doc, ws):
+def prepare(args, task, lang, docs, ws):
     check_outside(ws, args.tasks)
     shutil.copytree(args.tasks / task / lang / "start", ws, dirs_exist_ok=True)
     meta = json.loads((args.tasks / task / "task.json").read_text())
@@ -50,10 +52,9 @@ def prepare(args, task, lang, doc, ws):
     for case in meta["visible"]:
         text += f"- {shlex.join(case['args'])!r} -> {case['stdout']!r}\n"
     (ws / "TASK.md").write_text(text)
-    if doc:
-        for rel in DOC_PACK:
-            (ws / "reference-docs").mkdir(exist_ok=True)
-            shutil.copy(REPO / rel, ws / "reference-docs" / pathlib.Path(rel).name)
+    for rel in docs:
+        (ws / "reference-docs").mkdir(exist_ok=True)
+        shutil.copy(REPO / rel, ws / "reference-docs" / pathlib.Path(rel).name)
     return meta, text
 
 
@@ -150,7 +151,7 @@ def machine_lock(waited):
 
 
 def run_one(args, task, condition, rep):
-    lang, doc = CONDITIONS[condition]
+    lang, docs = CONDITIONS[condition]
     ext, main = LANGS[lang]
     rec = {"task": task, "condition": condition, "rep": rep, "success": False, "cycles": 0,
            "model_calls": 0, "tool_calls": 0, "model_s": 0.0, "build_s": 0.0, "test_s": 0.0,
@@ -160,12 +161,12 @@ def run_one(args, task, condition, rep):
     start, cpu, waited = time.monotonic(), children_cpu_s(), [0.0]
     with tempfile.TemporaryDirectory(prefix="g2-ws-") as tmp:
         ws = pathlib.Path(tmp)
-        meta, statement = prepare(args, task, lang, doc, ws)
+        meta, statement = prepare(args, task, lang, docs, ws)
         system = (f"You are editing a small {'Ravum (.rv)' if lang == 'ravum' else 'Rust (.rs)'} program. "
                   "Reply with every file you change, complete, as a line 'FILE: <path>' followed by a "
                   "fenced code block. No new dependencies.")
         user = statement + "".join(f"\nFILE: {main}\n```\n{(ws / main).read_text()}```\n")
-        if doc:
+        if docs:
             user += "".join(f"\n--- {p.name} ---\n{p.read_text()}" for p in sorted((ws / "reference-docs").iterdir()))
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         tokens = 0
@@ -293,6 +294,22 @@ def cmd_verify(args):
                       f"failed={res['failed']}/{res['cases']}")
                 if not ok:
                     print(res.get("diagnostics"), *res.get("failures", []), sep="\n")
+        mutants = args.tasks / task / "mutants.json"
+        for mutant in json.loads(mutants.read_text()) if mutants.is_file() else []:
+            for lang, (_, main) in LANGS.items():
+                old, new = mutant[lang]
+                text = (args.tasks / task / lang / "reference" / main).read_text()
+                with tempfile.TemporaryDirectory(prefix="g2-verify-") as tmp:
+                    ws = pathlib.Path(tmp)
+                    (ws / "src").mkdir()
+                    (ws / main).write_text(text.replace(old, new))
+                    res = grade(args, task, lang, ws, meta["visible"])
+                ok = old in text and res["build_ok"] and res["failed"] > 0
+                bad += not ok
+                print(f"{'OK ' if ok else 'BAD'} {task} {lang} mutant '{mutant['rule']}': build="
+                      f"{res['build_ok']} visible failed={res['failed']}/{res['cases']}")
+                if not res["build_ok"]:
+                    print(res.get("diagnostics"))
     return 1 if bad else 0
 
 
@@ -361,6 +378,33 @@ def compare(runs, base, other):
         print(f"{base}/{other} {metric} per success: {point:.3f} ci95=[{draws[125]:.3f},{draws[4874]:.3f}]")
 
 
+def pooled(runs, condition):
+    """Secondary, defined as soon as one run succeeds: all cost, failures included, per success."""
+    mine = [r for r in runs if r["condition"] == condition and "infra_error" not in r]
+    wins = sum(r["success"] for r in mine)
+    line = f"pooled {condition}: success {wins}/{len(mine)} wilson95={wilson(wins, len(mine))}"
+    for metric in ("input", "output", "total_s", "cycles"):
+        values = [r.get(metric, r["usage"].get(metric)) for r in mine]
+        line += f" {metric}/success=" + ("NA" if not wins or any(v is None for v in values)
+                                         else f"{sum(values) / wins:.1f}")
+    print(line)
+
+
+def rate_difference(runs, base, other):
+    """Secondary: success-rate difference, mean over tasks, runs resampled inside each cell."""
+    tasks = sorted({r["task"] for r in runs})
+    cells = [[[int(r["success"]) for r in runs if r["task"] == t and r["condition"] == c
+               and "infra_error" not in r] for c in (base, other)] for t in tasks]
+    if not all(a and b for a, b in cells):
+        return
+
+    def diff(pick):
+        return sum(statistics.fmean(pick(a)) - statistics.fmean(pick(b)) for a, b in cells) / len(cells)
+    rng = random.Random(0)
+    draws = sorted(diff(lambda c: rng.choices(c, k=len(c))) for _ in range(5000))
+    print(f"{base}-{other} success rate: {diff(lambda c: c):+.3f} ci95=[{draws[125]:+.3f},{draws[4874]:+.3f}]")
+
+
 def cmd_report(args):
     rows = [json.loads(line) for line in args.out.read_text().splitlines()]
     header, runs = rows[0]["header"], rows[1:]
@@ -378,8 +422,13 @@ def cmd_report(args):
             else:
                 line += f" {metric}=" + (f"{values[0]:.2f}" if values else "NA")
         print(line)
-    for base in ("ravum-doc", "ravum-nodoc"):
-        compare(runs, base, "rust")
+    present = {r["condition"] for r in runs}
+    for condition in sorted(present):
+        pooled(runs, condition)
+    for base in ("ravum-doc", "ravum-compact", "ravum-nodoc"):
+        if base in present:
+            compare(runs, base, "rust")
+            rate_difference(runs, base, "rust")
     return 0
 
 
@@ -417,10 +466,10 @@ def main():
         return cmd_campaign(args)
     if args.cmd == "report":
         return cmd_report(args)
-    lang, doc = CONDITIONS[args.condition]
+    lang, docs = CONDITIONS[args.condition]
     if args.cmd == "prepare":
         args.dir.mkdir(parents=True)
-        prepare(args, args.task, lang, doc, args.dir)
+        prepare(args, args.task, lang, docs, args.dir)
         print(args.dir)
         return 0
     meta = json.loads((args.tasks / args.task / "task.json").read_text())

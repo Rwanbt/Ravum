@@ -1,0 +1,35 @@
+[
+ {
+  "rule": "partial last chunk",
+  "ravum": [
+   "values.len() == size || i + 1 == args.len()",
+   "values.len() == size"
+  ],
+  "rust": [
+   "values.len() == size || i + 1 == args.len()",
+   "values.len() == size"
+  ]
+ },
+ {
+  "rule": "lowest index on tie",
+  "ravum": [
+   "sums[i] > sums[best]",
+   "sums[i] >= sums[best]"
+  ],
+  "rust": [
+   "sums[i] > sums[best]",
+   "sums[i] >= sums[best]"
+  ]
+ },
+ {
+  "rule": "no max line without numbers",
+  "ravum": [
+   "if sums.len() > 0 {",
+   "if true {"
+  ],
+  "rust": [
+   "if !sums.is_empty() {",
+   "if true {"
+  ]
+ }
+]
