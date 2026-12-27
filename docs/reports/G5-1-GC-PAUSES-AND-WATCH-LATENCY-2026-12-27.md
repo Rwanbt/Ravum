@@ -33,9 +33,10 @@ included**. Pauses in µs.
 | 1 000 000 | JIT | 16 | 37 443 | 56 938 | 56 938 | 82 | 250 |
 | 1 000 000 | interpreter | 16 | 41 410 | 46 939 | 46 939 | 82 | 248 |
 
-- Pauses grow with the live set: about 40 to 60 µs per thousand live strings
+- Pauses grow with the live set: about 37 to 48 µs per thousand live strings
   from 100 000 up. A floor of about 0.3 ms remains with nothing live (the sweep
-  of the 1 MiB allocated between two collections).
+  of the 1 MiB allocated between two collections; inferred, not measured separately). The load range and
+  the idle CPU table of section 3 have no committed raw data.
 - Peak RSS does not grow with the number of iterations (10⁵, 10⁶, 10⁷:
   17.2 to 17.5 MB).
 - Process RSS is up to three times the counted bytes at 10⁶ objects: the
@@ -92,8 +93,10 @@ between 25 and 100 ms, instead of always 100 ms. Idle CPU over 40 s:
 
 Only packages whose scan is cheap get the shorter wait; large ones stay at
 100 ms and keep the previous latency. A save written in place (truncate, then
-write) has a slightly higher chance of being read half-written; it is then
-refused and the complete file is picked up at the next scan.
+write) or a multi-file save can be read in an intermediate state. If that state
+still compiles, it **is activated and runs** until the next scan; otherwise it is
+refused. This predates the change, but at 25 ms a scan is up to about four times
+as likely to fall inside such a window. Saving by rename avoids it for one file.
 
 ## Added switches
 
