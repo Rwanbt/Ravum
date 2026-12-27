@@ -21,8 +21,14 @@ fn package(name: &str, src: &str) -> PathBuf {
 }
 
 fn spawn(args: &[&str]) -> (Child, Receiver<String>) {
+    spawn_with(args, &[])
+}
+
+fn spawn_with(args: &[&str], envs: &[(&str, &str)]) -> (Child, Receiver<String>) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
         .args(args)
+        .env_remove("RAVUM_WATCH_TIMINGS")
+        .envs(envs.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -80,6 +86,45 @@ fn edit(file: &Path, from: &str, to: &str) {
 }
 
 const PROGRAM: &str = "fn square(x: i64) -> i64 effects() {\n    return x * x;\n}\n\nfn offset() -> i64 effects() {\n    return 1;\n}\n\nfn check() -> i64 effects() {\n    return square(6) + offset();\n}\n";
+
+#[test]
+fn watch_jit_prints_stage_times_only_when_asked() {
+    for (name, envs, wanted) in [
+        ("timings-on", &[("RAVUM_WATCH_TIMINGS", "1")][..], true),
+        ("timings-off", &[][..], false),
+    ] {
+        let dir = package(name, PROGRAM);
+        let file = dir.join("src/main.rv");
+        let (mut child, rx) = spawn_with(
+            &[
+                "watch",
+                "--backend",
+                "jit",
+                "--entry",
+                "check",
+                "--max-rebuilds",
+                "1",
+                dir.to_str().unwrap(),
+            ],
+            envs,
+        );
+        until(&rx, "check() -> ");
+        edit(&file, "return 1;", "return 2;");
+        let mut seen = until(&rx, "check() -> ");
+        assert!(child.wait().unwrap().success());
+        while let Ok(line) = rx.recv_timeout(Duration::from_secs(5)) {
+            seen.push(line);
+        }
+        let line = seen.iter().find(|l| l.contains("timings_ms:"));
+        assert_eq!(line.is_some(), wanted, "{seen:?}");
+        if let Some(line) = line {
+            for stage in ["load=", "check=", "lower=", "publish=", "adopt=", "run="] {
+                assert!(line.contains(stage), "{line}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 
 #[test]
 fn watch_jit_recompiles_only_the_edited_function_and_keeps_the_last_good_version() {
