@@ -1,7 +1,8 @@
 //! One reloadable module process and its line protocol.
 
-use super::super::stop_count;
-use super::announce_stop;
+use super::{announce_stop, output};
+use crate::commands::watch::stop_count;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -10,6 +11,13 @@ use std::time::Duration;
 
 /// Prefix of a protocol reply on the module's standard output.
 const REPLY: &str = "\u{1}rvr ";
+
+/// A value the program cannot guess. Each command carries a new one and only a
+/// reply bearing it is a reply: everything else is program output.
+fn nonce() -> String {
+    let word = |salt: u8| RandomState::new().hash_one(salt);
+    format!("{:016x}{:016x}", word(0), word(1))
+}
 
 /// How often a wait for a reply looks for a forced stop and a dead process.
 const TICK: Duration = Duration::from_millis(100);
@@ -31,6 +39,13 @@ impl std::fmt::Display for Failure {
             Failure::Forced => f.write_str("forced stop"),
         }
     }
+}
+
+fn forward(text: String) -> Result<(), Failure> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    output::stdout().send(text).map_err(|_| Failure::Forced)
 }
 
 /// A terminal Ctrl+C is for the host alone: it drains its events first.
@@ -109,7 +124,9 @@ impl Module {
 
     /// Send one command and wait for its reply, forwarding program output.
     fn request(&mut self, command: &str) -> Result<String, Failure> {
-        writeln!(self.input, "{command}")
+        let nonce = nonce();
+        let marker = format!("{REPLY}{nonce} ");
+        writeln!(self.input, "{nonce} {command}")
             .and_then(|()| self.input.flush())
             .map_err(|error| Failure::Died(format!("the module stopped: {error}")))?;
         let exited = || Failure::Died("the module exited".to_string());
@@ -120,14 +137,12 @@ impl Module {
                     let complete = line.ends_with('\n');
                     let text = line.trim_end_matches(['\n', '\r']);
                     // Output without a newline precedes the reply on its line.
-                    if let Some((printed, reply)) = text.split_once(REPLY) {
-                        print!("{printed}");
-                        let _ = std::io::stdout().flush();
+                    if let Some((printed, reply)) = text.split_once(&marker) {
+                        forward(printed.to_string())?;
                         // A truncated reply is a death, never a state.
                         return complete.then(|| reply.to_string()).ok_or_else(exited);
                     }
-                    println!("{text}");
-                    let _ = std::io::stdout().flush();
+                    forward(format!("{text}\n"))?;
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err(exited()),
                 Err(RecvTimeoutError::Timeout) => {
@@ -158,8 +173,6 @@ impl Module {
 
 impl Drop for Module {
     fn drop(&mut self) {
-        let _ = writeln!(self.input, "quit");
-        let _ = self.input.flush();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

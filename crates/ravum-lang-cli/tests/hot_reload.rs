@@ -7,10 +7,11 @@
 
 mod reload_session;
 
+#[cfg(unix)]
+use reload_session::slow_rustc;
 use reload_session::{Session, COUNTER, WAIT};
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// 10 000 events, 20 compatible edits applied while they flow: the count is exact.
@@ -26,7 +27,8 @@ fn twenty_compatible_edits_lose_no_event() {
     assert_eq!(session.finish(), "{10000;}");
 }
 
-/// HR-2.4: a line at the limit is an event; one byte more ends the stream.
+/// HR-2.4: a line at the limit is an event; one byte more ends the stream,
+/// which is a failure.
 #[test]
 fn an_event_line_past_the_limit_closes_the_input() {
     let mut session = Session::start("long-line", COUNTER);
@@ -35,7 +37,10 @@ fn an_event_line_past_the_limit_closes_the_input() {
     // The host may stop reading before the newline.
     let _ = writeln!(session.input.as_mut().unwrap(), "{line}a");
     session.wait_for("line longer than 16777216 bytes");
-    assert_eq!(session.finish(), "{1;}");
+    let (log, code) = session.close();
+    assert_eq!(code, Some(1), "{log}");
+    assert!(log.contains("1 event(s) processed before it"), "{log}");
+    assert!(log.contains("state at exit {1;}"), "{log}");
 }
 
 /// HR-2.4: a line that is not UTF-8 is reported and ends the stream; the event
@@ -49,7 +54,10 @@ fn an_event_line_that_is_not_utf8_closes_the_input() {
     let _ = input.write_all(b"\xff\ntick\n");
     let _ = input.flush();
     session.wait_for("UTF-8");
-    assert_eq!(session.finish(), "{1;}");
+    let (log, code) = session.close();
+    assert_eq!(code, Some(1), "{log}");
+    assert!(log.contains("1 event(s) processed before it"), "{log}");
+    assert!(log.contains("state at exit {1;}"), "{log}");
 }
 
 /// A changed `State` without `migrate` is refused; the old module keeps counting.
@@ -330,23 +338,12 @@ fn a_killed_host_restarts_from_init_with_the_current_sources() {
     assert_eq!(session.finish(), "{300;}");
 }
 
-/// A `rustc` that takes two more seconds, so that an edit lands during a build.
-#[cfg(unix)]
-fn slow_rustc(tag: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
-    let shim = std::env::temp_dir().join(format!("ravum-slow-{tag}-{}", std::process::id()));
-    fs::write(&shim, "#!/bin/sh\nsleep 2\nexec rustc \"$@\"\n").unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    shim
-}
-
 /// A build whose sources changed while it ran is discarded: neither its code
 /// nor its `migrate` ever touches the state.
 #[cfg(unix)]
 #[test]
 fn a_build_superseded_while_it_ran_is_never_activated() {
-    let shim = slow_rustc("stale");
+    let shim = slow_rustc("stale", 2);
     let mut session =
         Session::start_with("stale", COUNTER, &[("RAVUM_RUSTC", shim.to_str().unwrap())]);
     session.events(3, "tick");
@@ -365,7 +362,7 @@ fn a_build_superseded_while_it_ran_is_never_activated() {
 #[cfg(unix)]
 #[test]
 fn events_queued_during_a_build_run_before_the_next_build() {
-    let shim = slow_rustc("queued");
+    let shim = slow_rustc("queued", 2);
     let mut session = Session::start_with(
         "queued",
         &probed(1),

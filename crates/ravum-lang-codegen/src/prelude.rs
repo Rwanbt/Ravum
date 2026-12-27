@@ -2825,16 +2825,31 @@ pub fn rv_canon_parse<T: RvCanon>(text: &str) -> Result<T, String> {
 /// Marker of a protocol reply on stdout; any other line is program output.
 const RV_REPLY: &str = "\u{1}rvr ";
 
-fn rv_reply(text: &str) {
+fn rv_reply(nonce: &str, text: &str) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{}{}", RV_REPLY, text);
+    let _ = writeln!(out, "{}{} {}", RV_REPLY, nonce, text);
     let _ = out.flush();
 }
 
-fn rv_reply_state<T: RvCanon>(state: &T) {
-    rv_reply(&format!("ok {}", rv_canon_text(state)));
+fn rv_ok<T: RvCanon>(state: &T) -> String {
+    format!("ok {}", rv_canon_text(state))
 }
+
+/// A host killed with no cleanup must not leave a module spinning.
+#[cfg(unix)]
+fn rv_exit_with_parent() {
+    let parent = std::os::unix::process::parent_id();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if std::os::unix::process::parent_id() != parent {
+            std::process::exit(1);
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn rv_exit_with_parent() {}
 
 fn rv_one_line(text: &str) -> String {
     text.replace('\n', " ").replace('\r', " ")
@@ -2848,8 +2863,8 @@ fn rv_guard<R>(body: impl FnOnce() -> R) -> Result<R, String> {
     }
 }
 
-/// Module side of the reload protocol. One command per stdin line; one reply
-/// per command. The state lives here between two `step` commands (HR-1.2); a
+/// Module side of the reload protocol. One command per stdin line, led by the
+/// host's nonce; one reply per command, bearing that nonce. The state lives here between two `step` commands (HR-1.2); a
 /// panic in `step` or `migrate` leaves the previous state in place (HR-1.5).
 /// A success replies `ok <state>`: the host keeps that copy (HR-1.10).
 pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
@@ -2860,6 +2875,7 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
     migrate: Option<fn(O) -> S>,
 ) -> std::process::ExitCode {
     crate::rv_install_test_panic_hook();
+    rv_exit_with_parent();
     let stdin = std::io::stdin();
     let mut state: Option<S> = None;
     let mut line = String::new();
@@ -2871,12 +2887,14 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
         }
         let command = line.strip_suffix('\n').unwrap_or(&line);
         let command = command.strip_suffix('\r').unwrap_or(command);
+        let (nonce, command) = command.split_once(' ').unwrap_or((command, ""));
+        let reply = |text: &str| rv_reply(nonce, text);
         let (verb, rest) = match command.find(' ') {
             Some(at) => (&command[..at], &command[at + 1..]),
             None => (command, ""),
         };
         match verb {
-            "schema" => rv_reply(&format!("schema {} {}", schema, old_schema.unwrap_or("-"))),
+            "schema" => reply(&format!("schema {} {}", schema, old_schema.unwrap_or("-"))),
             "init" => match rv_guard(|| {
                 crate::rv_ui_reset();
                 let value = init();
@@ -2884,21 +2902,21 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
                 value
             }) {
                 Ok(value) => {
-                    rv_reply_state(&value);
+                    reply(&rv_ok(&value));
                     state = Some(value);
                 }
-                Err(text) => rv_reply(&format!("panic {}", rv_one_line(&text))),
+                Err(text) => reply(&format!("panic {}", rv_one_line(&text))),
             },
             "load" => match rv_canon_parse::<S>(rest) {
                 Ok(value) => {
-                    rv_reply_state(&value);
+                    reply(&rv_ok(&value));
                     state = Some(value);
                 }
-                Err(text) => rv_reply(&format!("err {}", rv_one_line(&text))),
+                Err(text) => reply(&format!("err {}", rv_one_line(&text))),
             },
             "migrate" => match (migrate, rv_canon_parse::<O>(rest)) {
-                (None, _) => rv_reply("err this module has no `migrate`"),
-                (Some(_), Err(text)) => rv_reply(&format!("err {}", rv_one_line(&text))),
+                (None, _) => reply("err this module has no `migrate`"),
+                (Some(_), Err(text)) => reply(&format!("err {}", rv_one_line(&text))),
                 (Some(convert), Ok(old)) => match rv_guard(move || {
                     crate::rv_ui_reset();
                     let value = convert(old);
@@ -2906,14 +2924,14 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
                     value
                 }) {
                     Ok(value) => {
-                        rv_reply_state(&value);
+                        reply(&rv_ok(&value));
                         state = Some(value);
                     }
-                    Err(text) => rv_reply(&format!("panic {}", rv_one_line(&text))),
+                    Err(text) => reply(&format!("panic {}", rv_one_line(&text))),
                 },
             },
             "step" => match &state {
-                None => rv_reply("err no state"),
+                None => reply("err no state"),
                 Some(current) => {
                     let before = current.clone();
                     let event = rest.to_string();
@@ -2924,15 +2942,14 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
                         value
                     }) {
                         Ok(value) => {
-                            rv_reply_state(&value);
+                            reply(&rv_ok(&value));
                             state = Some(value);
                         }
-                        Err(text) => rv_reply(&format!("panic {}", rv_one_line(&text))),
+                        Err(text) => reply(&format!("panic {}", rv_one_line(&text))),
                     }
                 }
             },
-            "quit" => return std::process::ExitCode::SUCCESS,
-            other => rv_reply(&format!("err unknown command `{}`", rv_one_line(other))),
+            other => reply(&format!("err unknown command `{}`", rv_one_line(other))),
         }
     }
 }

@@ -672,6 +672,9 @@ mod signal {
         1 // TRUE: handled; the poll loop exits and reaps the child.
     }
 
+    /// Closing the console already ends the modules attached to it.
+    pub fn install_hangup() {}
+
     pub fn install() {
         // SAFETY: `handler` has the exact `HandlerRoutine` signature and has
         // static lifetime; the return value is ignored on purpose (best-effort).
@@ -699,6 +702,27 @@ mod signal {
     unsafe extern "C" fn handler(_sig: i32) {
         STOP.store(true, Ordering::SeqCst);
         STOPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // SAFETY: as `handler`. A hang-up or a quit allows no drain: it counts as
+    // a second stop request at once.
+    unsafe extern "C" fn forced(_sig: i32) {
+        STOP.store(true, Ordering::SeqCst);
+        STOPS.fetch_add(2, Ordering::SeqCst);
+    }
+
+    /// SIGHUP and SIGQUIT force the exit, so no module outlives the host.
+    pub fn install_hangup() {
+        const IGNORED: usize = 1; // SIG_IGN
+        for sig in [1, 3] {
+            // SAFETY: `forced` is a valid function pointer for `signal`, and a
+            // signal ignored by the parent (`nohup`) is put back as it was.
+            unsafe {
+                if signal(sig, forced as *const () as usize) == IGNORED {
+                    signal(sig, IGNORED);
+                }
+            }
+        }
     }
 
     pub fn install() {

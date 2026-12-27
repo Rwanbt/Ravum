@@ -100,6 +100,15 @@ tube, charge concurrente sur la machine ; avant = `b762653`) :
 
 Le coût est linéaire en la taille du texte canonique de l'état.
 
+Une relecture a ensuite reproduit et fait corriger : une sortie de programme
+prise pour une réponse du module (état forgé), une sortie standard fermée ou
+bloquée qui tuait ou retenait l'hôte, un module en boucle survivant à
+SIGHUP/SIGQUIT, un second Ctrl+C ignoré pendant une construction, une ligne
+d'entrée rejetée rendant un succès, et une ligne lue mais non encore comptée à
+la fin d'un vidage (HR-1.11, HR-1.12). Sous Unix chaque module se réveille deux
+fois par seconde pour vérifier que son hôte vit ; sous Windows il n'y a pas
+cette protection.
+
 **Autres chemins, non modifiés.** `watch --backend jit` en ligne de commande
 n'a pas de flux d'événements. Dans l'hôte du JIT (`RtRunner::process_sample`),
 un échantillon qui trappe est rejoué par la version précédente ; s'il échoue

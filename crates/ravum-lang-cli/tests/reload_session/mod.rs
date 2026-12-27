@@ -58,12 +58,16 @@ impl Session {
 
     /// Start a host on an existing package.
     pub fn open(root: PathBuf, envs: &[(&str, &str)]) -> Session {
+        Session::open_with_stdout(root, envs, Stdio::null())
+    }
+
+    pub fn open_with_stdout(root: PathBuf, envs: &[(&str, &str)], stdout: Stdio) -> Session {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
             .args(["watch", "--reload", "."])
             .current_dir(&root)
             .envs(envs.iter().copied())
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()
             .expect("start ravum-lang watch --reload");
@@ -135,6 +139,22 @@ impl Session {
         fs::write(self.root.join("src/main.rv"), text).unwrap();
     }
 
+    /// Close the input and return every message with the exit code.
+    pub fn close(mut self) -> (String, Option<i32>) {
+        drop(self.input.take());
+        self.ended()
+    }
+
+    /// Wait for the host to exit on its own.
+    pub fn ended(mut self) -> (String, Option<i32>) {
+        while let Ok(line) = self.messages.recv_timeout(WAIT) {
+            self.log.push(line);
+        }
+        let status = self.child.wait().unwrap();
+        let _ = fs::remove_dir_all(&self.root);
+        (self.log.join("\n"), status.code())
+    }
+
     pub fn finish(mut self) -> String {
         drop(self.input.take());
         let line = self.wait_for("reload: final state");
@@ -154,4 +174,20 @@ impl Drop for Session {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// A `rustc` that takes `seconds` more, so that something happens during a
+/// build.
+#[cfg(unix)]
+pub fn slow_rustc(tag: &str, seconds: u64) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let shim = std::env::temp_dir().join(format!("ravum-slow-{tag}-{}", std::process::id()));
+    fs::write(
+        &shim,
+        format!("#!/bin/sh\nsleep {seconds}\nexec rustc \"$@\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    shim
 }

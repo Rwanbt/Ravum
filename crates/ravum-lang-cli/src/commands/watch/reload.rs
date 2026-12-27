@@ -29,6 +29,7 @@
 
 mod input;
 mod module;
+mod output;
 
 use super::{scan, signal, source_snapshot, stop_count, watch_root, POLL_INTERVAL};
 use crate::pipeline::{self, BuildOptions};
@@ -39,14 +40,21 @@ use ravum_lang_sema::Profile;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-/// How often a drain checks that nothing is left to read.
-const DRAIN_TICK: Duration = Duration::from_millis(20);
+/// How often a wait for a build looks for a forced stop.
+const BUILD_TICK: Duration = Duration::from_millis(100);
 
 fn note(line: &str) {
-    eprintln!("[ravum] reload: {line}");
+    message(format!("[ravum] reload: {line}\n"));
+}
+
+/// Write to standard error, in order with the module's own, without ever
+/// blocking a forced exit or failing on a closed stream.
+fn message(text: String) {
+    let errors = output::stderr();
+    let _ = errors.send(text).and_then(|()| errors.flush());
 }
 
 /// Whether the current stop request has been announced.
@@ -84,7 +92,7 @@ fn build(path: &Path, release: bool, dir: &Path, counter: u64) -> Result<PathBuf
     let mut frontend = pipeline::analyze(path, Profile::Core, false);
     let contract = pipeline::reload_contract(&mut frontend);
     if !frontend.success() {
-        eprint!("{}", pipeline::render_diags(&frontend));
+        message(pipeline::render_diags(&frontend));
         return Err("the program has errors".to_string());
     }
     let options = BuildOptions {
@@ -105,6 +113,39 @@ fn build(path: &Path, release: bool, dir: &Path, counter: u64) -> Result<PathBuf
     Ok(copy)
 }
 
+/// Build on another thread, so a second stop request is honoured meanwhile.
+fn build_apart(
+    path: &Path,
+    release: bool,
+    dir: &Path,
+    counter: u64,
+) -> Result<Result<PathBuf, String>, Forced> {
+    let (done, result) = mpsc::channel();
+    let (path, dir) = (path.to_path_buf(), dir.to_path_buf());
+    let spawned = std::thread::Builder::new()
+        .stack_size(crate::STACK_BYTES)
+        .spawn(move || {
+            let _ = done.send(build(&path, release, &dir, counter));
+        });
+    if let Err(error) = spawned {
+        return Ok(Err(format!("cannot start the compiler thread: {error}")));
+    }
+    loop {
+        let built = result.recv_timeout(BUILD_TICK);
+        announce_stop();
+        if stop_count() > 1 {
+            return Err(Forced);
+        }
+        match built {
+            Ok(built) => return Ok(built),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Ok(Err("the compiler failed".to_string()))
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 impl Host {
     fn start(root: &Path, path: &Path, release: bool) -> Result<Host, String> {
         let dir = root
@@ -113,7 +154,8 @@ impl Host {
             .join(format!("reload-{}", std::process::id()));
         let relative = Path::new("watch").join(format!("reload-{}", std::process::id()));
         util::ensure_in_cache(root, &relative)?;
-        let binary = build(path, release, &dir, 0)?;
+        let binary =
+            build_apart(path, release, &dir, 0).map_err(|Forced| "forced exit".to_string())??;
         let mut current = Module::spawn(root, &binary).map_err(|e| e.to_string())?;
         let state = current
             .state_after("init")
@@ -163,7 +205,7 @@ impl Host {
             ));
             Ok(())
         };
-        let binary = match build(path, release, &self.dir, self.counter) {
+        let binary = match build_apart(path, release, &self.dir, self.counter)? {
             Ok(binary) => binary,
             Err(message) => return refused(message),
         };
@@ -306,21 +348,43 @@ impl Host {
         Ok(())
     }
 
-    /// Exit: success only when every event read was processed.
+    /// Exit: success only when the whole input was read and processed, and the
+    /// program output delivered.
     fn finish(self, events: &Events) -> i32 {
-        let unprocessed = usize::from(self.held.is_some()) + events.waiting();
-        if unprocessed == 0 {
-            note(&format!("final state {}", self.state));
-            return util::EXIT_OK;
+        let delivered = output::stdout().flush().is_ok() && !output::stdout().lost();
+        if !delivered {
+            note("some program output was not delivered");
         }
-        let rest = if events.closed() {
-            ""
+        if events.partial() {
+            note("an incomplete input line was not processed");
+        }
+        let held = usize::from(self.held.is_some());
+        let unprocessed = held + events.waiting();
+        if events.rejected() {
+            note(&format!(
+                "input rejected: 1 line could not be read and nothing after it was; \
+                 {} event(s) processed before it",
+                events.taken() - held
+            ));
+        }
+        if unprocessed > 0 {
+            let rest = if events.closed() {
+                ""
+            } else {
+                " (input not read yet is not counted)"
+            };
+            note(&format!("{unprocessed} unprocessed event(s){rest}"));
+        }
+        if unprocessed > 0 || events.rejected() {
+            note(&format!("state at exit {}", self.state));
+            return util::EXIT_FAIL;
+        }
+        note(&format!("final state {}", self.state));
+        if delivered {
+            util::EXIT_OK
         } else {
-            " (input not read yet is not counted)"
-        };
-        note(&format!("{unprocessed} unprocessed event(s){rest}"));
-        note(&format!("state at exit {}", self.state));
-        util::EXIT_FAIL
+            util::EXIT_FAIL
+        }
     }
 }
 
@@ -339,6 +403,7 @@ pub(crate) fn run(path: &Path, release: bool) -> i32 {
     super::reset_stop();
     ANNOUNCED.store(false, Ordering::SeqCst);
     signal::install();
+    signal::install_hangup();
     let snapshot = source_snapshot(scan(&root));
     let mut host = match Host::start(&root, path, release) {
         Ok(host) => host,
@@ -385,10 +450,13 @@ fn serve(
                 return;
             }
             std::thread::sleep(wait);
-        } else if draining && events.drained() {
-            return;
         } else {
-            match events.next(if draining { DRAIN_TICK } else { wait }) {
+            let next = if draining {
+                events.next_draining()
+            } else {
+                events.next(wait)
+            };
+            match next {
                 Ok(line) => {
                     if host.deliver(line).is_err() {
                         note("forced exit");

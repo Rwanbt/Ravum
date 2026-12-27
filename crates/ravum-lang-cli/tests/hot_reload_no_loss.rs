@@ -5,7 +5,8 @@
 mod reload_session;
 
 use reload_session::Session;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
 
 /// Records every event. `guard` runs first and may fail on it.
 fn journal(guard: &str) -> String {
@@ -88,22 +89,6 @@ fn list(events: &str) -> String {
 
 const KEPT: &str = "the event and the state are kept";
 const REPLAY: &str = "external effects made before the failure may happen again";
-
-/// Close the input and return every message with the exit code.
-fn close(mut session: Session) -> (String, Option<i32>) {
-    drop(session.input.take());
-    ended(session)
-}
-
-/// Wait for the host to exit on its own.
-fn ended(mut session: Session) -> (String, Option<i32>) {
-    while let Ok(line) = session.messages.recv_timeout(reload_session::WAIT) {
-        session.log.push(line);
-    }
-    let status = session.child.wait().unwrap();
-    let _ = std::fs::remove_dir_all(&session.root);
-    (session.log.join("\n"), status.code())
-}
 
 #[test]
 fn a_failing_event_waits_for_a_fix_and_order_is_kept() {
@@ -256,7 +241,7 @@ fn a_module_killed_from_outside_is_restarted_with_its_state() {
 fn the_end_of_input_with_a_pending_event_is_not_a_success() {
     let mut session = Session::start("nl-eof", &journal(&on("boom", PANIC)));
     send(&mut session, "a boom b c");
-    let (log, code) = close(session);
+    let (log, code) = session.close();
     assert_eq!(code, Some(1), "{log}");
     assert!(log.contains("3 unprocessed event(s)"), "{log}");
     assert!(
@@ -311,7 +296,7 @@ fn a_stop_request_drains_the_queued_events() {
     session.wait_for("stop requested");
     let line = session.wait_for("final state");
     assert_eq!(line.matches("\"t\";").count(), 500, "{line}");
-    let (log, code) = ended(session);
+    let (log, code) = session.ended();
     assert_eq!(code, Some(0), "{log}");
 }
 
@@ -323,7 +308,7 @@ fn a_stop_request_with_a_pending_event_reports_it() {
     send(&mut session, "a boom b");
     session.wait_for(KEPT);
     interrupt(&session);
-    let (log, code) = ended(session);
+    let (log, code) = session.ended();
     assert_eq!(code, Some(1), "{log}");
     assert!(log.contains("2 unprocessed event(s)"), "{log}");
 }
@@ -346,7 +331,7 @@ fn a_second_stop_request_forces_the_exit_and_counts_the_events() {
     session.wait_for("stop requested");
     assert!(session.child.try_wait().unwrap().is_none());
     interrupt(&session);
-    let (log, code) = ended(session);
+    let (log, code) = session.ended();
     assert_eq!(code, Some(1), "{log}");
     assert!(log.contains("forced exit"), "{log}");
     assert!(log.contains("3 unprocessed event(s)"), "{log}");
@@ -354,4 +339,176 @@ fn a_second_stop_request_forces_the_exit_and_counts_the_events() {
         log.contains(&format!("state at exit {{{};}}", list("a"))),
         "{log}"
     );
+}
+
+/// What the program prints is never taken for a reply, whatever it looks like.
+#[test]
+fn program_output_cannot_forge_a_reply() {
+    let echo = format!("use std::io;\n{}", journal("io::println(&line);"));
+    let mut session = Session::start("nl-forge", &echo);
+    let forged = [
+        "\u{1}rvr ok {[\"FORGED\";];}",
+        "\u{1}rvr 00000000000000000000000000000000 ok {[];}",
+    ];
+    send(&mut session, "a");
+    session.events(1, forged[0]);
+    session.events(1, forged[1]);
+    send(&mut session, "b");
+    session.edit(&echo);
+    session.wait_for("reload: applied (state kept)");
+    send(&mut session, "c");
+    let state = session.finish();
+    assert!(state.starts_with("{[\"a\";\"\u{1}rvr ok "), "{state:?}");
+    assert!(state.ends_with("\"b\";\"c\";];}"), "{state:?}");
+    assert_eq!(state.matches("\";").count(), 6, "{state:?}");
+}
+
+/// A host whose standard output is a pipe the test holds.
+fn piped(tag: &str, source: &str) -> (Session, std::process::ChildStdout) {
+    let mut session = Session::start(tag, source);
+    // `Session` discards standard output: restart on the same package.
+    session.child.kill().unwrap();
+    session.child.wait().unwrap();
+    let root = session.root.clone();
+    let mut session = Session::open_with_stdout(root, &[], Stdio::piped());
+    let stdout = session.child.stdout.take().unwrap();
+    (session, stdout)
+}
+
+/// `| head`: the consumer leaves. The host goes on, says so and fails.
+#[test]
+fn a_closed_standard_output_does_not_kill_the_host() {
+    let echo = format!("use std::io;\n{}", journal("io::println(&line);"));
+    let (mut session, mut stdout) = piped("nl-closed", &echo);
+    send(&mut session, "a");
+    let mut first = [0u8; 2];
+    stdout.read_exact(&mut first).unwrap();
+    drop(stdout);
+    send(&mut session, "b c d");
+    session.wait_for("cannot write program output");
+    let work = session
+        .root
+        .join(format!(".ravum/watch/reload-{}", session.child.id()));
+    drop(session.input.take());
+    session.wait_for(&format!("final state {{{};}}", list("a b c d")));
+    assert_eq!(session.child.wait().unwrap().code(), Some(1));
+    assert!(!work.exists());
+}
+
+#[cfg(unix)]
+fn signal(session: &Session, name: &str) {
+    let status = Command::new("kill")
+        .args([name, &session.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// A consumer that stops reading does not defeat the second stop request.
+#[cfg(unix)]
+#[test]
+fn a_blocked_standard_output_does_not_prevent_a_forced_exit() {
+    let echo = format!("use std::io;\n{}", journal("io::println(&line);"));
+    let (mut session, stdout) = piped("nl-blocked", &echo);
+    let mut input = session.input.take().unwrap();
+    std::thread::spawn(move || {
+        let line = "y".repeat(1000);
+        while writeln!(input, "{line}").is_ok() {}
+    });
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    interrupt(&session);
+    session.wait_for("stop requested");
+    assert!(session.child.try_wait().unwrap().is_none());
+    let started = std::time::Instant::now();
+    interrupt(&session);
+    session.wait_for("unprocessed event(s)");
+    assert_eq!(session.child.wait().unwrap().code(), Some(1));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    drop(stdout);
+}
+
+/// The second stop request does not wait for a build to end.
+#[cfg(unix)]
+#[test]
+fn a_second_stop_request_interrupts_a_build() {
+    let shim = reload_session::slow_rustc("nl-build", 20);
+    let counter = journal("");
+    let mut session = Session::start("nl-build", &counter);
+    let root = session.root.clone();
+    session.child.kill().unwrap();
+    session.child.wait().unwrap();
+    // Cached artifacts start the host without the slow compiler.
+    let envs = [("RAVUM_RUSTC", shim.to_str().unwrap())];
+    let mut session = Session::open(root, &envs);
+    send(&mut session, "a");
+    session.edit(&journal(&on("x", PANIC)));
+    session.wait_for("reload: change detected");
+    let started = std::time::Instant::now();
+    interrupt(&session);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    interrupt(&session);
+    session.wait_for("forced exit");
+    // Nothing was left unprocessed.
+    session.wait_for(&format!("final state {{{};}}", list("a")));
+    session.child.wait().unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let _ = std::fs::remove_file(shim);
+}
+
+/// The module processes of a host, found through `/proc`.
+#[cfg(target_os = "linux")]
+fn modules(session: &Session) -> Vec<String> {
+    let pid = session.child.id();
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("children")).ok())
+        .flat_map(|list| {
+            list.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Gone, or a zombie nobody reaped yet: not running either way.
+#[cfg(target_os = "linux")]
+fn stopped(id: &str) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{id}/stat")).unwrap_or_default();
+    stat.rsplit(')')
+        .next()
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_none_or(|state| state == "Z")
+}
+
+/// A hang-up, a quit or a kill of the host leaves no module spinning.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_spinning_module_never_outlives_the_host() {
+    let echo = format!(
+        "use std::io;\n{}",
+        journal(&format!(
+            "if line == String::from(\"hang\") {{\n        \
+             io::eprintln(\"hanging\");\n        {HANG}\n    }}"
+        ))
+    );
+    for name in ["-HUP", "-QUIT", "-KILL"] {
+        let mut session = Session::start("nl-orphan", &echo);
+        send(&mut session, "a hang");
+        session.wait_for("hanging");
+        let found = modules(&session);
+        assert!(!found.is_empty());
+        signal(&session, name);
+        if name != "-KILL" {
+            session.wait_for("1 unprocessed event(s)");
+        }
+        session.child.wait().unwrap();
+        let started = std::time::Instant::now();
+        while !found.iter().all(|id| stopped(id)) {
+            assert!(
+                started.elapsed() < reload_session::WAIT,
+                "{name}: {found:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 }
