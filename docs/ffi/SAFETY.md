@@ -128,7 +128,7 @@ pour le commit `30085ea` et doit être revérifié après intégration.
 **Confinement vérifié mécaniquement (2026-11-14)** : `python tools/unsafe_audit.py`
 → PASS. Les quatre crates du langage portent `#![forbid(unsafe_code)]` ; le CLI
 porte `#![deny(unsafe_code)]` et exactement deux `#[allow(unsafe_code)]`, sur
-`commands::watch::signal`, avec commentaires `// SAFETY:` sur les six sites.
+`commands::watch::signal`, avec commentaires `// SAFETY:` sur les huit sites.
 L'inventaire complet est [`UNSAFE-INVENTORY.md`](UNSAFE-INVENTORY.md) ; le script
 tourne dans `gate-contracts.yml` et a 7 tests. Le lint du compilateur rend
 l'ajout d'un `unsafe` non listé impossible à compiler dans ces crates.
