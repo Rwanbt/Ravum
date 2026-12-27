@@ -82,6 +82,10 @@ pub const DIAGNOSTIC_BUDGET: usize = 100;
 pub const MESSAGE_BUDGET: usize = 1000;
 /// Most notes kept on one diagnostic.
 pub const NOTE_BUDGET: usize = 20;
+/// Room for the sentence saying how much of a message was cut. A diagnostic is
+/// stored again when bags are merged: an already cut text must stay under the
+/// threshold, or its count would be overwritten.
+const CLIP_MARKER_ROOM: usize = 64;
 /// Longest source line shown by [`DiagnosticBag::render`], in characters.
 const LINE_BUDGET: usize = 200;
 
@@ -92,7 +96,7 @@ const BUDGET_PREFIX: &str = "more than 100 diagnostics in this file; ";
 /// what was found last.
 fn clip(text: &mut String) {
     let length = text.chars().count();
-    if length <= MESSAGE_BUDGET {
+    if length <= MESSAGE_BUDGET + CLIP_MARKER_ROOM {
         return;
     }
     let tail = MESSAGE_BUDGET / 4;
@@ -104,7 +108,8 @@ fn clip(text: &mut String) {
 
 fn bound(d: &mut Diagnostic) {
     clip(&mut d.message);
-    if d.notes.len() > NOTE_BUDGET {
+    // One more than the budget: the note counting the others.
+    if d.notes.len() > NOTE_BUDGET + 1 {
         let more = d.notes.len() - NOTE_BUDGET;
         d.notes.truncate(NOTE_BUDGET);
         d.notes.push(Note {
@@ -405,6 +410,30 @@ mod tests {
         bag.error("E-TYP-MISMATCH", Span::new(0, 0, 1), message);
         assert!(bag.as_slice()[0].message.starts_with("expected é"));
         assert!(bag.as_slice()[0].message.ends_with("é, found bool"));
+    }
+
+    #[test]
+    fn storing_a_bounded_diagnostic_again_changes_nothing() {
+        let span = Span::new(0, 0, 1);
+        let mut d = Diagnostic::error("E-RES-UNKNOWN", span, "n".repeat(5000));
+        for _ in 0..50 {
+            d = d.with_note("m".repeat(5000), None);
+        }
+        let mut first = DiagnosticBag::new();
+        first.push(d);
+        let mut merged = DiagnosticBag::new();
+        merged.extend(first.clone());
+        let mut rebuilt = DiagnosticBag::new();
+        merged
+            .clone()
+            .into_vec()
+            .into_iter()
+            .for_each(|d| rebuilt.push(d));
+        assert_eq!(merged.as_slice(), first.as_slice());
+        assert_eq!(rebuilt.as_slice(), first.as_slice());
+        let stored = &rebuilt.as_slice()[0];
+        assert!(stored.message.contains("(4000 more characters)"));
+        assert_eq!(stored.notes[NOTE_BUDGET].message, "30 more notes not shown");
     }
 
     #[test]

@@ -12,4 +12,9 @@ Nothing is left out without being counted.
 | `ravum check` text output (Rust line) | 100 lines, errors first | omitted errors and warnings; `--json` lists all |
 | `ravum-daemon` report | 100 diagnostics, errors first; a message is cut at 4096 bytes | `diagnostics-omitted`: omitted errors and warnings |
 
+When a file is over its budget, an error replaces a stored warning, which is
+then counted with the omitted ones.
+
+A message or note is cut only above 1064 characters.
+
 There is no bound over all the files of a package.
