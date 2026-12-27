@@ -21,6 +21,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- **Breaking** (DEC-1227-1, HR-1.10, HR-1.11): `watch --reload` loses no event.
+  A failing event is kept and replayed after a fix (its external effects may
+  repeat), a dead module is restarted with its state, Ctrl+C drains the queue
+  and a second one forces the exit. The host exits with a non-zero code when
+  events are left unprocessed.
 - `tools/unsafe_audit.py` checks every Rust file against a counted registry in
   `UNSAFE-INVENTORY.md`; a new unlisted `unsafe` site fails CI in any crate.
 - Fixed: the language server buffered an endless header line without limit; it

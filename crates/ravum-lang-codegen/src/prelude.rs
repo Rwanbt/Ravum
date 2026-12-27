@@ -2832,6 +2832,10 @@ fn rv_reply(text: &str) {
     let _ = out.flush();
 }
 
+fn rv_reply_state<T: RvCanon>(state: &T) {
+    rv_reply(&format!("ok {}", rv_canon_text(state)));
+}
+
 fn rv_one_line(text: &str) -> String {
     text.replace('\n', " ").replace('\r', " ")
 }
@@ -2847,6 +2851,7 @@ fn rv_guard<R>(body: impl FnOnce() -> R) -> Result<R, String> {
 /// Module side of the reload protocol. One command per stdin line; one reply
 /// per command. The state lives here between two `step` commands (HR-1.2); a
 /// panic in `step` or `migrate` leaves the previous state in place (HR-1.5).
+/// A success replies `ok <state>`: the host keeps that copy (HR-1.10).
 pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
     schema: &str,
     old_schema: Option<&str>,
@@ -2879,15 +2884,15 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
                 value
             }) {
                 Ok(value) => {
+                    rv_reply_state(&value);
                     state = Some(value);
-                    rv_reply("ok");
                 }
                 Err(text) => rv_reply(&format!("panic {}", rv_one_line(&text))),
             },
             "load" => match rv_canon_parse::<S>(rest) {
                 Ok(value) => {
+                    rv_reply_state(&value);
                     state = Some(value);
-                    rv_reply("ok");
                 }
                 Err(text) => rv_reply(&format!("err {}", rv_one_line(&text))),
             },
@@ -2901,8 +2906,8 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
                     value
                 }) {
                     Ok(value) => {
+                        rv_reply_state(&value);
                         state = Some(value);
-                        rv_reply("ok");
                     }
                     Err(text) => rv_reply(&format!("panic {}", rv_one_line(&text))),
                 },
@@ -2919,16 +2924,12 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
                         value
                     }) {
                         Ok(value) => {
+                            rv_reply_state(&value);
                             state = Some(value);
-                            rv_reply("ok");
                         }
                         Err(text) => rv_reply(&format!("panic {}", rv_one_line(&text))),
                     }
                 }
-            },
-            "dump" => match &state {
-                None => rv_reply("err no state"),
-                Some(current) => rv_reply(&format!("state {}", rv_canon_text(current))),
             },
             "quit" => return std::process::ExitCode::SUCCESS,
             other => rv_reply(&format!("err unknown command `{}`", rv_one_line(other))),

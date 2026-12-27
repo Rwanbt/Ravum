@@ -3,12 +3,13 @@
 //!
 //! The host owns the event stream: every line on its standard input is one
 //! event, handed to the module as `step(state, line)`. The module is a child
-//! process built by the pipeline with the reload runtime; it keeps `State` in
-//! memory and answers one protocol command at a time on its standard output
-//! (lines that start with `\u{1}rvr `; every other line is program output and
-//! is forwarded). Messages of the host go to standard error.
+//! process built by the pipeline with the reload runtime; it answers one
+//! protocol command at a time on its standard output (lines that start with
+//! `\u{1}rvr `; every other line is program output and is forwarded), and
+//! each successful command returns the state, which the host keeps a copy of.
+//! Messages of the host go to standard error.
 //!
-//! Guarantees, each tested by `crates/ravum-lang-cli/tests/hot_reload.rs`:
+//! Guarantees, each tested by `crates/ravum-lang-cli/tests/hot_reload*.rs`:
 //! * HR-1.2 — a swap happens only between two events: the event loop and the
 //!   swap run on the same thread, and a command waits for its reply;
 //! * HR-1.3 — a module whose state schema digest differs from the current one
@@ -16,129 +17,66 @@
 //!   (HR-1.7); the old module keeps running;
 //! * HR-1.4 — a build failure (diagnostics, contract, rustc) changes nothing,
 //!   and a build whose sources changed meanwhile is never activated;
-//! * HR-1.5 — a panic in `step` leaves the state of before the call (the
-//!   module restores it) and the event is replayed on the previous module.
+//! * HR-1.5, HR-1.10 — no event and no state update is lost (DEC-1227-1): a
+//!   failing event is replayed on the previous module or kept until a fix, a
+//!   dead module is restarted from the host's copy of the state;
+//! * HR-1.11 — a stop request drains the events already read; a second one
+//!   forces the exit and reports how many were not processed.
 //!
 //! No process-level unsafe code and no dynamic loading: the state crosses a
 //! swap as its canonical text (§3 of the RFC), produced by the old module and
 //! parsed by the new one.
 
-use super::{scan, signal, source_snapshot, stop_requested, watch_root, POLL_INTERVAL};
+mod input;
+mod module;
+
+use super::{scan, signal, source_snapshot, stop_count, watch_root, POLL_INTERVAL};
 use crate::pipeline::{self, BuildOptions};
 use crate::util;
-use ravum_lang_codegen::bounded_read::{rv_bounded_line, RV_STDIN_MAX_LINE};
+use input::Events;
+use module::{Failure, Module};
 use ravum_lang_sema::Profile;
-use std::io::{BufRead, BufReader, Write};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
 
-/// Prefix of a protocol reply on the module's standard output.
-const REPLY: &str = "\u{1}rvr ";
+/// How often a drain checks that nothing is left to read.
+const DRAIN_TICK: Duration = Duration::from_millis(20);
 
 fn note(line: &str) {
     eprintln!("[ravum] reload: {line}");
 }
 
-/// One running module.
-struct Module {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    binary: PathBuf,
-    digest: String,
-    old_digest: Option<String>,
-}
+/// Whether the current stop request has been announced.
+static ANNOUNCED: AtomicBool = AtomicBool::new(false);
 
-impl Module {
-    fn spawn(root: &Path, binary: &Path) -> Result<Module, String> {
-        let mut child = Command::new(binary)
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| format!("cannot start `{}`: {error}", binary.display()))?;
-        let input = child.stdin.take().ok_or("no module stdin")?;
-        let output = BufReader::new(child.stdout.take().ok_or("no module stdout")?);
-        let mut module = Module {
-            child,
-            input,
-            output,
-            binary: binary.to_path_buf(),
-            digest: String::new(),
-            old_digest: None,
-        };
-        let reply = module.request("schema")?;
-        let mut parts = reply.split(' ');
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some("schema"), Some(digest), Some(old)) => {
-                module.digest = digest.to_string();
-                module.old_digest = (old != "-").then(|| old.to_string());
-                Ok(module)
-            }
-            _ => Err(format!("unexpected reply to `schema`: {reply}")),
-        }
-    }
-
-    /// Send one command and wait for its reply, forwarding program output.
-    fn request(&mut self, command: &str) -> Result<String, String> {
-        writeln!(self.input, "{command}")
-            .and_then(|()| self.input.flush())
-            .map_err(|error| format!("the module stopped: {error}"))?;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match self.output.read_line(&mut line) {
-                Ok(0) => return Err("the module exited".to_string()),
-                Err(error) => return Err(format!("the module stopped: {error}")),
-                Ok(_) => {}
-            }
-            let text = line.trim_end_matches(['\n', '\r']);
-            if let Some(reply) = text.strip_prefix(REPLY) {
-                return Ok(reply.to_string());
-            }
-            println!("{text}");
-            let _ = std::io::stdout().flush();
-        }
-    }
-
-    fn dump(&mut self) -> Result<String, String> {
-        let reply = self.request("dump")?;
-        reply
-            .strip_prefix("state ")
-            .map(str::to_string)
-            .ok_or_else(|| format!("unexpected reply to `dump`: {reply}"))
-    }
-
-    fn expect_ok(&mut self, command: &str) -> Result<(), String> {
-        match self.request(command)?.as_str() {
-            "ok" => Ok(()),
-            other => Err(other.to_string()),
-        }
+/// Say once that a stop request is being served, even while a command runs.
+fn announce_stop() {
+    if stop_count() > 0 && !ANNOUNCED.swap(true, Ordering::SeqCst) {
+        note("stop requested; processing queued events (stop again to force the exit)");
     }
 }
 
-impl Drop for Module {
-    fn drop(&mut self) {
-        let _ = writeln!(self.input, "quit");
-        let _ = self.input.flush();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
+/// A second stop request interrupted a command.
+struct Forced;
 
 struct Host {
     root: PathBuf,
     dir: PathBuf,
     counter: u64,
     current: Module,
-    /// The module replaced by the last swap, kept alive with the state of the
-    /// swap until the new module completes one event (HR-1.5 after `migrate`).
-    probation: Option<Module>,
+    /// Canonical text of the state after the last successful command: the
+    /// authority, so a dead module loses nothing.
+    state: String,
+    /// The module replaced by the last swap, with the state of the swap, until
+    /// the new module completes one event (HR-1.5 after `migrate`).
+    probation: Option<(Module, String)>,
     /// Artifact and digest of the previous module, for a later reversion.
     previous: Option<(PathBuf, String)>,
+    /// The event no module could process yet. Later events wait behind it.
+    held: Option<String>,
 }
 
 /// Build one reloadable module and copy it into the session directory.
@@ -176,9 +114,9 @@ impl Host {
         let relative = Path::new("watch").join(format!("reload-{}", std::process::id()));
         util::ensure_in_cache(root, &relative)?;
         let binary = build(path, release, &dir, 0)?;
-        let mut current = Module::spawn(root, &binary)?;
-        current
-            .expect_ok("init")
+        let mut current = Module::spawn(root, &binary).map_err(|e| e.to_string())?;
+        let state = current
+            .state_after("init")
             .map_err(|reply| format!("`init` failed: {reply}"))?;
         note(&format!(
             "started (state schema {})",
@@ -189,8 +127,10 @@ impl Host {
             dir,
             counter: 1,
             current,
+            state,
             probation: None,
             previous: None,
+            held: None,
         })
     }
 
@@ -199,7 +139,7 @@ impl Host {
         let keep = [
             Some(&self.current.binary),
             self.previous.as_ref().map(|(binary, _)| binary),
-            self.probation.as_ref().map(|module| &module.binary),
+            self.probation.as_ref().map(|(module, _)| &module.binary),
         ];
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             if !keep.contains(&Some(&entry.path())) {
@@ -209,134 +149,178 @@ impl Host {
     }
 
     /// A new build: accept it only if its state schema is compatible, and only
-    /// if `fresh` says the sources did not change while it was built.
-    fn try_swap(&mut self, path: &Path, release: bool, fresh: impl FnOnce() -> bool) {
+    /// if `fresh` says the sources did not change while it was built. A held
+    /// event is then replayed on it.
+    fn try_swap(
+        &mut self,
+        path: &Path,
+        release: bool,
+        fresh: impl FnOnce() -> bool,
+    ) -> Result<(), Forced> {
+        let refused = |message: String| {
+            note(&format!(
+                "refused: {message}; the previous module keeps running"
+            ));
+            Ok(())
+        };
         let binary = match build(path, release, &self.dir, self.counter) {
             Ok(binary) => binary,
-            Err(message) => {
-                note(&format!(
-                    "refused: {message}; the previous module keeps running"
-                ));
-                return;
-            }
+            Err(message) => return refused(message),
         };
         self.counter += 1;
         if !fresh() {
             note("sources changed during the build; discarding that result");
-            return;
+            return Ok(());
         }
         let mut next = match Module::spawn(&self.root, &binary) {
             Ok(module) => module,
-            Err(message) => {
-                note(&format!(
-                    "refused: {message}; the previous module keeps running"
-                ));
-                return;
-            }
+            Err(Failure::Forced) => return Err(Forced),
+            Err(failure) => return refused(failure.to_string()),
         };
         let migrating = next.digest != self.current.digest;
         if migrating && next.old_digest.as_deref() != Some(self.current.digest.as_str()) {
-            note(&format!(
-                "refused: the state schema changed ({} -> {}) and no `migrate` takes the current \
-                 state; the previous module keeps running",
+            return refused(format!(
+                "the state schema changed ({} -> {}) and no `migrate` takes the current state",
                 short(&self.current.digest),
                 short(&next.digest)
             ));
-            return;
         }
-        let state = match self.current.dump() {
-            Ok(state) => state,
-            Err(message) => {
-                note(&format!(
-                    "refused: cannot read the current state: {message}"
-                ));
-                return;
-            }
-        };
         let verb = if migrating { "migrate" } else { "load" };
-        if let Err(reply) = next.expect_ok(&format!("{verb} {state}")) {
-            note(&format!(
-                "refused: `{verb}` failed ({reply}); the previous module keeps running"
-            ));
-            return;
-        }
+        let state = match next.state_after(&format!("{verb} {}", self.state)) {
+            Ok(state) => state,
+            Err(Failure::Forced) => return Err(Forced),
+            Err(failure) => return refused(format!("`{verb}` failed ({failure})")),
+        };
         let old = std::mem::replace(&mut self.current, next);
+        let old_state = std::mem::replace(&mut self.state, state);
         self.previous = Some((old.binary.clone(), old.digest.clone()));
-        self.probation = Some(old);
+        self.probation = Some((old, old_state));
         note(if migrating {
             "applied (state migrated)"
         } else {
             "applied (state kept)"
         });
+        self.retry_held()
     }
 
-    fn step(&mut self, line: &str) -> Result<(), String> {
-        let command = format!("step {line}");
-        let reply = match self.current.request(&command) {
-            Ok(reply) => reply,
-            Err(message) => {
-                // The module died: only a module on probation can take over.
-                let Some(old) = self.probation.take() else {
-                    return Err(message);
-                };
-                note(&format!(
-                    "the new module failed ({message}); reverted to the previous module"
-                ));
-                self.current = old;
-                return self.replay(&command);
-            }
-        };
-        if reply == "ok" {
-            self.probation = None;
-            return Ok(());
-        }
-        note(&format!("step failed: {reply}"));
-        if let Some(old) = self.probation.take() {
-            self.current = old;
-            note("reverted to the previous module");
-            return self.replay(&command);
-        }
-        if let Some((binary, digest)) = self.previous.take() {
-            if digest == self.current.digest {
-                let reverted = self.current.dump().and_then(|state| {
-                    let mut module = Module::spawn(&self.root, &binary)?;
-                    module.expect_ok(&format!("load {state}"))?;
-                    Ok(module)
-                });
-                if let Ok(module) = reverted {
-                    self.current = module;
-                    note("reverted to the previous module");
-                    return self.replay(&command);
-                }
-            }
-        }
-        note("no previous module to revert to; the event is dropped and the state is kept");
+    /// Run one event on the current module. The state changes only when the
+    /// module returns it, so a failed attempt is never applied.
+    fn apply(&mut self, line: &str) -> Result<(), Failure> {
+        self.state = self.current.state_after(&format!("step {line}"))?;
+        self.probation = None;
         Ok(())
     }
 
-    fn replay(&mut self, command: &str) -> Result<(), String> {
-        match self.current.request(command)?.as_str() {
-            "ok" => Ok(()),
-            other => {
-                note(&format!(
-                    "step failed again ({other}); the event is dropped and the state is kept"
-                ));
-                Ok(())
-            }
-        }
+    fn replay(&mut self, line: &str) -> Result<(), Failure> {
+        note("replaying the event; external effects made before the failure may happen again");
+        self.apply(line)
     }
 
-    fn finish(mut self) -> i32 {
-        match self.current.dump() {
-            Ok(state) => {
-                note(&format!("final state {state}"));
-                util::EXIT_OK
-            }
-            Err(message) => {
-                note(&format!("cannot read the final state: {message}"));
-                util::EXIT_FAIL
+    /// Deliver a new event. A failure is retried a bounded number of times,
+    /// then the event is held until a fix.
+    fn deliver(&mut self, line: String) -> Result<(), Forced> {
+        let mut result = self.apply(&line);
+        let mut restarted = false;
+        while let Err(failure) = result {
+            result = match failure {
+                Failure::Forced => {
+                    self.held = Some(line);
+                    return Err(Forced);
+                }
+                failure => {
+                    note(&format!("step failed: {failure}"));
+                    let died = matches!(failure, Failure::Died(_));
+                    if self.revert_probation() {
+                        self.replay(&line)
+                    } else if died && !restarted {
+                        restarted = true;
+                        let binary = self.current.binary.clone();
+                        self.restart(&binary, "restarted the module with the kept state")
+                            .and_then(|()| self.replay(&line))
+                    } else if let Some(binary) = self.take_previous() {
+                        self.restart(&binary, "reverted to the previous module")
+                            .and_then(|()| self.replay(&line))
+                    } else {
+                        note(
+                            "the event and the state are kept; later events wait until a fix \
+                             is applied",
+                        );
+                        self.held = Some(line);
+                        return Ok(());
+                    }
+                }
+            };
+        }
+        Ok(())
+    }
+
+    /// Replay the held event on a new version, once. A version that fails on
+    /// it before any success is left, with the state it was given.
+    fn retry_held(&mut self) -> Result<(), Forced> {
+        let Some(line) = self.held.take() else {
+            return Ok(());
+        };
+        match self.replay(&line) {
+            Ok(()) => note("the kept event was applied"),
+            Err(failure) => {
+                let forced = matches!(failure, Failure::Forced);
+                if !forced {
+                    note(&format!("step failed: {failure}"));
+                    self.revert_probation();
+                    note("the event and the state are still kept; waiting for another fix");
+                }
+                self.held = Some(line);
+                if forced {
+                    return Err(Forced);
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Go back to the module and the state of before the last swap, when the
+    /// new module has not completed any event.
+    fn revert_probation(&mut self) -> bool {
+        let Some((old, state)) = self.probation.take() else {
+            return false;
+        };
+        self.current = old;
+        self.state = state;
+        self.previous = None;
+        note("reverted to the previous module");
+        true
+    }
+
+    /// The previous module's artifact, if it reads the current state.
+    fn take_previous(&mut self) -> Option<PathBuf> {
+        let (binary, digest) = self.previous.take()?;
+        (digest == self.current.digest).then_some(binary)
+    }
+
+    /// Replace the current module by a new process holding the kept state.
+    fn restart(&mut self, binary: &Path, done: &str) -> Result<(), Failure> {
+        let mut module = Module::spawn(&self.root, binary)?;
+        module.state_after(&format!("load {}", self.state))?;
+        self.current = module;
+        note(done);
+        Ok(())
+    }
+
+    /// Exit: success only when every event read was processed.
+    fn finish(self, events: &Events) -> i32 {
+        let unprocessed = usize::from(self.held.is_some()) + events.waiting();
+        if unprocessed == 0 {
+            note(&format!("final state {}", self.state));
+            return util::EXIT_OK;
+        }
+        let rest = if events.closed() {
+            ""
+        } else {
+            " (input not read yet is not counted)"
+        };
+        note(&format!("{unprocessed} unprocessed event(s){rest}"));
+        note(&format!("state at exit {}", self.state));
+        util::EXIT_FAIL
     }
 }
 
@@ -352,9 +336,10 @@ pub(crate) fn run(path: &Path, release: bool) -> i32 {
             return util::EXIT_FAIL;
         }
     };
-    super::STOP.store(false, std::sync::atomic::Ordering::SeqCst);
+    super::reset_stop();
+    ANNOUNCED.store(false, Ordering::SeqCst);
     signal::install();
-    let mut snapshot = source_snapshot(scan(&root));
+    let snapshot = source_snapshot(scan(&root));
     let mut host = match Host::start(&root, path, release) {
         Ok(host) => host,
         Err(message) => {
@@ -362,72 +347,87 @@ pub(crate) fn run(path: &Path, release: bool) -> i32 {
             return util::EXIT_FAIL;
         }
     };
-
     // Bounded: a reader ahead of the module waits instead of queueing.
-    let (events, inbox) = mpsc::sync_channel::<Option<String>>(1024);
-    std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock();
-        loop {
-            match rv_bounded_line(&mut stdin, RV_STDIN_MAX_LINE) {
-                Ok(Some(line)) => {
-                    if events.send(Some(line)).is_err() {
-                        return;
-                    }
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    note(&format!("cannot read standard input: {error}"));
-                    break;
-                }
-            }
-        }
-        let _ = events.send(None);
-    });
-
+    let mut events = Events::from_stdin();
+    serve(&mut host, &mut events, &root, path, release, snapshot);
     let dir = host.dir.clone();
+    let code = host.finish(&events);
+    let _ = std::fs::remove_dir_all(dir);
+    code
+}
+
+/// The event loop. It returns when the input is processed, when a stop request
+/// has drained it, or when events cannot be processed any more.
+fn serve(
+    host: &mut Host,
+    events: &mut Events,
+    root: &Path,
+    path: &Path,
+    release: bool,
+    mut snapshot: BTreeMap<PathBuf, super::Stamp>,
+) {
     let mut last_scan = Instant::now();
-    let code = loop {
-        if stop_requested() {
-            break host.finish();
+    loop {
+        announce_stop();
+        let draining = stop_count() > 0;
+        if stop_count() > 1 {
+            note("forced exit");
+            return;
         }
         // Events and polling share this thread, so a swap always falls between
         // two events (HR-1.2); a steady stream of events still lets the
         // sources be scanned once per interval.
         let wait = POLL_INTERVAL.saturating_sub(last_scan.elapsed());
-        match inbox.recv_timeout(wait) {
-            Ok(Some(line)) => {
-                if let Err(message) = host.step(&line) {
-                    note(&format!("stopped: {message}"));
-                    break util::EXIT_FAIL;
-                }
-                if last_scan.elapsed() < POLL_INTERVAL {
-                    continue;
-                }
+        if host.held.is_some() {
+            // Nothing can change while draining, and nothing is left to wait
+            // for once the input has ended.
+            if draining || events.closed() {
+                return;
             }
-            Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => break host.finish(),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            std::thread::sleep(wait);
+        } else if draining && events.drained() {
+            return;
+        } else {
+            match events.next(if draining { DRAIN_TICK } else { wait }) {
+                Ok(line) => {
+                    if host.deliver(line).is_err() {
+                        note("forced exit");
+                        return;
+                    }
+                    if last_scan.elapsed() < POLL_INTERVAL {
+                        continue;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        if draining {
+            continue;
         }
         last_scan = Instant::now();
-        let now = source_snapshot(scan(&root));
+        let now = source_snapshot(scan(root));
         if now != snapshot {
             snapshot = now;
             note("change detected");
-            host.try_swap(path, release, || source_snapshot(scan(&root)) == snapshot);
+            let swapped = host.try_swap(path, release, || source_snapshot(scan(root)) == snapshot);
+            if swapped.is_err() {
+                note("forced exit");
+                return;
+            }
             host.prune();
             // Events queued during the build get a full interval before the
             // next scan, even when another edit is already waiting.
             last_scan = Instant::now();
             // An edit during the build is picked up on the next tick.
             snapshot = {
-                let after = source_snapshot(scan(&root));
+                let after = source_snapshot(scan(root));
                 if after != snapshot {
-                    std::collections::BTreeMap::new()
+                    BTreeMap::new()
                 } else {
                     after
                 }
             };
         }
-    };
-    let _ = std::fs::remove_dir_all(dir);
-    code
+    }
 }

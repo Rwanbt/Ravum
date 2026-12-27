@@ -48,7 +48,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::pipeline::{self, BuildOptions};
@@ -68,6 +68,17 @@ const MAX_STALE_REBUILDS: u32 = 16;
 
 /// Set by the console signal handler; checked by the poll loop.
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Stop requests received: `watch --reload` forces its exit on the second one.
+static STOPS: AtomicU32 = AtomicU32::new(0);
+
+fn stop_count() -> u32 {
+    STOPS.load(Ordering::SeqCst)
+}
+
+fn reset_stop() {
+    STOP.store(false, Ordering::SeqCst);
+    STOPS.store(0, Ordering::SeqCst);
+}
 
 pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64>) -> i32 {
     let root = match watch_root(path) {
@@ -639,7 +650,7 @@ fn say(line: &str) {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod signal {
-    use super::STOP;
+    use super::{STOP, STOPS};
     use std::sync::atomic::Ordering;
 
     type HandlerRoutine = unsafe extern "system" fn(u32) -> i32;
@@ -653,10 +664,11 @@ mod signal {
     }
 
     // SAFETY: a console control handler must only do async-signal-safe work.
-    // This one stores `true` in an atomic and returns TRUE; it never allocates,
+    // This one stores to two atomics and returns TRUE; it never allocates,
     // locks, unwinds or calls back into Rust.
     unsafe extern "system" fn handler(_control_type: u32) -> i32 {
         STOP.store(true, Ordering::SeqCst);
+        STOPS.fetch_add(1, Ordering::SeqCst);
         1 // TRUE: handled; the poll loop exits and reaps the child.
     }
 
@@ -672,7 +684,7 @@ mod signal {
 #[cfg(not(windows))]
 #[allow(unsafe_code)]
 mod signal {
-    use super::STOP;
+    use super::{STOP, STOPS};
     use std::sync::atomic::Ordering;
 
     // SAFETY (declaration): `signal(2)` takes an `int` and a function pointer;
@@ -683,9 +695,10 @@ mod signal {
     }
 
     // SAFETY: a signal handler must only do async-signal-safe work. This one
-    // stores `true` in an atomic and returns; it never allocates or locks.
+    // only stores to two atomics and returns; it never allocates or locks.
     unsafe extern "C" fn handler(_sig: i32) {
         STOP.store(true, Ordering::SeqCst);
+        STOPS.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn install() {
