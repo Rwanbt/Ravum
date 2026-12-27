@@ -1,0 +1,94 @@
+use std::env;
+use std::io;
+use std::string;
+use std::sync;
+use std::thread;
+
+struct Job {
+    index: usize,
+    values: Vec<i64>,
+    out: Sender<Answer>,
+}
+
+struct Answer {
+    index: usize,
+    sum: i64,
+}
+
+fn work(job: Job) -> i64 {
+    let mut sum: i64 = 0;
+    let mut i: usize = 0;
+    while i < job.values.len() {
+        sum = sum + job.values[i] * job.values[i];
+        i = i + 1;
+    }
+    let sent = sync::send(&job.out, Answer { index: job.index, sum: sum });
+    if sent {
+        return 0;
+    }
+    1
+}
+
+fn split_jobs(args: &Vec<String>, size: usize, root: &Sender<Answer>) -> Result<Vec<JoinHandle<i64>>, Error> {
+    let mut handles: Vec<JoinHandle<i64>> = Vec::new();
+    let mut values: Vec<i64> = Vec::new();
+    let mut i: usize = 2;
+    while i < args.len() {
+        values.push(string::parse_i64(&args[i])?);
+        if values.len() == size || i + 1 == args.len() {
+            let job = Job { index: handles.len(), values: values, out: sync::clone_sender(root) };
+            handles.push(thread::spawn(work, job));
+            values = Vec::new();
+        }
+        i = i + 1;
+    }
+    Ok(handles)
+}
+
+fn main() -> Result<(), Error> {
+    let args = env::args();
+    let size = string::parse_i64(&args[1])? as usize;
+    let channel: Channel<Answer> = sync::channel();
+    let root = sync::sender(&channel);
+    let handles = split_jobs(&args, size, &root)?;
+    drop(root);
+    let receiver = sync::receiver(channel);
+    let mut sums: Vec<i64> = Vec::new();
+    let mut n: usize = 0;
+    while n < handles.len() {
+        sums.push(0);
+        n = n + 1;
+    }
+    let mut open = true;
+    while open {
+        match sync::recv(&receiver) {
+            Some(answer) => {
+                sums[answer.index] = answer.sum;
+            }
+            None => {
+                open = false;
+            }
+        }
+    }
+    let mut total: i64 = 0;
+    let mut best: usize = 0;
+    let mut i: usize = 0;
+    while i < sums.len() {
+        io::print("chunk ");
+        io::print(&i.to_string());
+        io::print(" ");
+        io::println(&sums[i].to_string());
+        total = total + sums[i];
+        if sums[i] > sums[best] {
+            best = i;
+        }
+        i = i + 1;
+    }
+    io::print("total ");
+    io::println(&total.to_string());
+    if sums.len() > 0 {
+        io::print("max ");
+        io::println(&best.to_string());
+    }
+    Ok(())
+}

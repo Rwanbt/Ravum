@@ -1,0 +1,46 @@
+[
+ {
+  "rule": "discount at exactly 10000",
+  "ravum": [
+   "subtotal >= 10000",
+   "subtotal > 10000"
+  ],
+  "rust": [
+   "subtotal >= 10000",
+   "subtotal > 10000"
+  ]
+ },
+ {
+  "rule": "shipping uses the amount after discount",
+  "ravum": [
+   "shipping(net)",
+   "shipping(subtotal)"
+  ],
+  "rust": [
+   "shipping(net)",
+   "shipping(subtotal)"
+  ]
+ },
+ {
+  "rule": "shipping only below 9500",
+  "ravum": [
+   "net < 9500",
+   "net <= 9500"
+  ],
+  "rust": [
+   "net < 9500",
+   "net <= 9500"
+  ]
+ },
+ {
+  "rule": "no discount under 10000",
+  "ravum": [
+   "subtotal >= 10000",
+   "subtotal >= 9999"
+  ],
+  "rust": [
+   "subtotal >= 10000",
+   "subtotal >= 9999"
+  ]
+ }
+]

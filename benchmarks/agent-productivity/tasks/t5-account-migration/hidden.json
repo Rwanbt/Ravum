@@ -1,0 +1,59 @@
+[
+ {
+  "args": [],
+  "stdout": "total 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "v2:x:10000",
+   "v1:y:99"
+  ],
+  "stdout": "x;10000;gold\ny;9900;std\ntotal 19900\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "v3:z:20000:std"
+  ],
+  "stdout": "z;20000;std\ntotal 20000\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "v3:m:1:vip",
+   "v2:m:2",
+   "v3:n:3:std",
+   "v3:m:4:new"
+  ],
+  "stdout": "m;4;new\nn;3;std\ntotal 7\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "v2:a:1",
+   "v2:b:2",
+   "v2:c:3",
+   "v2:b:20000",
+   "v2:a:5"
+  ],
+  "stdout": "a;5;std\nb;20000;gold\nc;3;std\ntotal 20008\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "v2:a:1",
+   "v3:b:2"
+  ],
+  "stdout": "",
+  "exit": 1
+ },
+ {
+  "args": [
+   "v1:k:101",
+   "v1:k:99"
+  ],
+  "stdout": "k;9900;std\ntotal 9900\n",
+  "exit": 0
+ }
+]

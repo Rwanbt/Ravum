@@ -1,0 +1,84 @@
+[
+ {
+  "args": [
+   "1",
+   "7"
+  ],
+  "stdout": "chunk 0 49\ntotal 49\nmax 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "5",
+   "1",
+   "1",
+   "1"
+  ],
+  "stdout": "chunk 0 3\ntotal 3\nmax 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "3",
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7"
+  ],
+  "stdout": "chunk 0 14\nchunk 1 77\nchunk 2 49\ntotal 140\nmax 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "2",
+   "0",
+   "0",
+   "0"
+  ],
+  "stdout": "chunk 0 0\nchunk 1 0\ntotal 0\nmax 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "1",
+   "1",
+   "3",
+   "2",
+   "3"
+  ],
+  "stdout": "chunk 0 1\nchunk 1 9\nchunk 2 4\nchunk 3 9\ntotal 23\nmax 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "4",
+   "1",
+   "1",
+   "1",
+   "1",
+   "9"
+  ],
+  "stdout": "chunk 0 4\nchunk 1 81\ntotal 85\nmax 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "1",
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "10"
+  ],
+  "stdout": "chunk 0 1\nchunk 1 4\nchunk 2 9\nchunk 3 16\nchunk 4 25\nchunk 5 36\nchunk 6 49\nchunk 7 64\nchunk 8 81\nchunk 9 100\ntotal 385\nmax 9\n",
+  "exit": 0
+ }
+]
