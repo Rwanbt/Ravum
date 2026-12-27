@@ -1,0 +1,35 @@
+[
+ {
+  "rule": "undo decreases applied",
+  "ravum": [
+   "account.applied = account.applied - 1;",
+   ""
+  ],
+  "rust": [
+   "account.applied -= 1;",
+   ""
+  ]
+ },
+ {
+  "rule": "empty undo counts as rejected",
+  "ravum": [
+   "None => {\n            account.rejected = account.rejected + 1;",
+   "None => {\n            account.rejected = account.rejected + 0;"
+  ],
+  "rust": [
+   "None => account.rejected += 1,",
+   "None => {}"
+  ]
+ },
+ {
+  "rule": "rejected operations are never undone",
+  "ravum": [
+   "account.rejected = account.rejected + 1;\n        return;",
+   "account.rejected = account.rejected + 1;\n        account.history.push(delta);\n        return;"
+  ],
+  "rust": [
+   "account.rejected += 1;\n        return;",
+   "account.rejected += 1;\n        account.history.push(delta);\n        return;"
+  ]
+ }
+]

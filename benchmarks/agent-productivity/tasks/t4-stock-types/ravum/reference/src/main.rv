@@ -1,0 +1,83 @@
+use std::env;
+use std::io;
+use std::string;
+
+struct Item {
+    name: String,
+    qty: i64,
+}
+
+fn find(items: &Vec<Item>, name: &String) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < items.len() {
+        if items[i].name == *name {
+            return Some(i);
+        }
+        i = i + 1;
+    }
+    None
+}
+
+fn report(name: &String, qty: i64) {
+    io::print(name);
+    io::print(" ");
+    io::println(&qty.to_string());
+}
+
+fn add(items: &mut Vec<Item>, name: &String, n: i64) {
+    match find(&*items, name) {
+        Some(i) => {
+            items[i].qty = items[i].qty + n;
+            report(name, items[i].qty);
+        }
+        None => {
+            items.push(Item { name: name.clone(), qty: n });
+            report(name, n);
+        }
+    }
+}
+
+fn take(items: &mut Vec<Item>, name: &String, n: i64) {
+    match find(&*items, name) {
+        Some(i) => {
+            if items[i].qty < n {
+                io::print("short ");
+                report(name, items[i].qty);
+            } else {
+                items[i].qty = items[i].qty - n;
+                report(name, items[i].qty);
+            }
+        }
+        None => {
+            io::print("unknown ");
+            io::println(name);
+        }
+    }
+}
+
+fn show(items: &Vec<Item>, name: &String) {
+    match find(items, name) {
+        Some(i) => report(name, items[i].qty),
+        None => report(name, 0),
+    }
+}
+
+fn main() -> Result<(), Error> {
+    let args = env::args();
+    let mut items: Vec<Item> = Vec::new();
+    let mut i: usize = 1;
+    while i < args.len() {
+        let parts = args[i].split(":");
+        if parts[0] == "add" {
+            add(&mut items, &parts[1], string::parse_i64(&parts[2])?);
+        } else if parts[0] == "take" {
+            take(&mut items, &parts[1], string::parse_i64(&parts[2])?);
+        } else if parts[0] == "show" {
+            show(&items, &parts[1]);
+        } else {
+            return Err(Error::new("unknown operation"));
+        }
+        i = i + 1;
+    }
+    Ok(())
+}

@@ -100,3 +100,36 @@ CPU et RAM d'un modèle local servi par un démon ne sont pas mesurés.
   compilation ne comparent pas deux toolchains optimisés.
 - L'identifiant du modèle, sa version et ses réglages sont conservés hors dépôt ; le dépôt ne porte
   qu'un libellé neutre.
+
+## Campagne 2 — préenregistrée avant tout essai de cette campagne (commit dédié)
+
+Elle remplace, pour ses essais, le plan du pilote ; les deux ne sont pas comparables (tâches et
+conditions modifiées **après** lecture du pilote, avant tout essai de la campagne 2).
+
+**Tâches** (8, un fichier chacune, mêmes programmes et mêmes règles dans les deux langages) :
+`t1` défaut logique, `t2` évolution d'un modèle d'état, `t3` fonctionnalité, `t4` réparation d'erreurs
+de type, `t5` migration de données, `t6` concurrence (threads et canal : interblocage, lot perdu),
+`t7` régression après refactorisation, `t8` fonctionnalité sur pile. Au moins un exemple visible par
+règle susceptible d'être mal appliquée ; `mutants.json` en donne la preuve : pour chaque tâche, trois
+à quatre violations plausibles, appliquées à la référence de chaque langage, compilent et échouent sur
+les exemples visibles (`run.py verify`). La couverture des mutants n'est pas exhaustive. `t2` : le
+pilote s'arrêtait sur un exemple unique qui ne distinguait pas la règle violée ; les exemples couvrent
+désormais chaque transition. Là où Ravum exige une écriture que Rust n'exige pas (`&*x`), le code de
+départ la porte déjà, pour que les erreurs à réparer soient les mêmes.
+
+**Conditions** (3) : `ravum-nodoc`, `ravum-compact` (notes d'environ 2 ko, [`ravum-notes.md`](ravum-notes.md),
+envoyées à chaque appel), `rust`. `ravum-doc` (≈ 113 ko) est abandonnée : au pilote elle multipliait les
+tokens d'entrée et le temps sans gain de succès, et elle ne tient pas dans le budget. Les notes sont
+générales (différences de syntaxe et de bibliothèque avec Rust, vérifiées contre le compilateur),
+mais leur auteur connaissait les tâches : biais possible en faveur de `ravum-compact`.
+
+**Plan** : 8 × 3 × N = 10, soit **240 essais**, ordre aléatoire de graine 2. Durée estimée 2 à 4 h.
+N, tâches, notes, réglages du modèle et boucle ne changent plus ; les réglages sont ceux du pilote.
+Aucun arrêt anticipé. Si la campagne est interrompue, le résultat publié est le partiel, déclaré tel.
+
+**Critères** : principal, comme ci-dessus (coût par succès, `ravum-nodoc`/`rust` et
+`ravum-compact`/`rust`, tokens et temps ; `NA` si une tâche n'a aucun succès). Secondaires, définis
+d'avance : écart de taux de succès (moyenne sur les tâches, bootstrap stratifié), et coût cumulé de
+tous les essais divisé par le nombre de succès, par condition (descriptif, sans intervalle). Les
+intervalles ne sont pas corrigés pour les comparaisons multiples. Aucune conclusion au-delà de ces
+tâches et de ce modèle.
