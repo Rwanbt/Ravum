@@ -94,6 +94,10 @@ try {
     }
     $nodeArguments = @($script)
     if ($Only) { $nodeArguments += "--only=$Only" }
+    & node --test (Join-Path $Root 'apps\ravum-todo\e2e\lib\retry.test.mjs')
+    if ($LASTEXITCODE -ne 0) {
+        throw "Le test du prédicat de reprise a échoué (code $LASTEXITCODE)"
+    }
     & node @nodeArguments
     $code = $LASTEXITCODE
 
