@@ -30,6 +30,19 @@ fn protocol_error(message: impl Into<String>) -> io::Error {
 
 const MAX_HEADER_LINE: u64 = 8 * 1024;
 
+/// A correctly framed body that is not JSON. The stream stays usable, so the
+/// server answers it instead of stopping.
+#[derive(Debug)]
+pub struct InvalidJson(serde_json::Error);
+
+impl std::fmt::Display for InvalidJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid JSON body: {}", self.0)
+    }
+}
+
+impl std::error::Error for InvalidJson {}
+
 /// Read one framed message. Returns `Ok(None)` on a clean EOF.
 pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
     let mut content_length: Option<usize> = None;
@@ -74,7 +87,7 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body)?;
     let value: Value = serde_json::from_slice(&body)
-        .map_err(|error| protocol_error(format!("invalid JSON body: {error}")))?;
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, InvalidJson(error)))?;
     Ok(Some(value))
 }
 

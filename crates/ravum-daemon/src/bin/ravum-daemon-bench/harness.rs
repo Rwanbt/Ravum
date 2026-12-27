@@ -14,8 +14,8 @@
 //! is transparent instead of flattering.
 
 use ravum_daemon::{
-    parse_rustc_json, signature_set, BuildContext, Daemon, DaemonConfig, Diagnostic, SourceFile,
-    ToolchainInfo,
+    bound_for_report, parse_rustc_json, signature_set, BuildContext, Daemon, DaemonConfig,
+    Diagnostic, SourceFile, ToolchainInfo,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -172,7 +172,8 @@ pub fn run_cold(
         ms,
         success: output.status.success() && !parsed.has_errors(),
         exit_code: output.status.code(),
-        diagnostics: parsed.diagnostics,
+        // As the daemon's report does, or the sets differ above its bound.
+        diagnostics: bound_for_report(parsed.diagnostics),
         cache_kind: None,
         report_status: None,
         timings: None,
@@ -217,7 +218,8 @@ pub fn run_incremental(
         ms,
         success: output.status.success() && !parsed.has_errors(),
         exit_code: output.status.code(),
-        diagnostics: parsed.diagnostics,
+        // As the daemon's report does, or the sets differ above its bound.
+        diagnostics: bound_for_report(parsed.diagnostics),
         cache_kind: None,
         report_status: None,
         timings: None,

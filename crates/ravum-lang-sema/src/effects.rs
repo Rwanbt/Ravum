@@ -199,7 +199,8 @@ pub fn infer_and_check(
                     "E-EFF-UNDECLARED",
                     span,
                     format!(
-                        "function `{name}` has inferred effects not covered by its declaration"
+                        "function `{name}` has inferred effects not covered by its declaration: {}",
+                        names.join(", ")
                     ),
                 )
                 .with_note(

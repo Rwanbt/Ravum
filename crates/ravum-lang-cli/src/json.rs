@@ -138,7 +138,12 @@ pub fn sarif(diagnostics: &[JsonDiagnostic], contracts: Option<&[JsonContract]>)
             let mut r = serde_json::json!({
                 "ruleId": d.code,
                 "level": level,
-                "message": { "text": d.message },
+                // Notes as in the LSP message.
+                "message": { "text": std::iter::once(&d.message)
+                    .chain(&d.notes)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n") },
             });
             if let Some(file) = &d.file {
                 r["locations"] = serde_json::json!([{

@@ -29,6 +29,21 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   unread standard output no longer kills or blocks the host. The host exits
   with a non-zero code when events are left unprocessed, an input line is
   rejected or output is not delivered.
+- Diagnostic output is bounded and says what it left out: the per-file budget
+  marker (`E-PARSE-TOO-LARGE`) gives the number of diagnostics not reported, a
+  message or note is cut at 1000 characters, a diagnostic keeps 20 notes, the
+  text output shows at most 200 characters of a source line, a daemon report
+  holds 100 diagnostics plus a `diagnostics-omitted` note, and `ravum check`
+  prints at most 100. Errors are kept before warnings, and the number of each
+  left out is given (`docs/guide/DIAGNOSTIC-BOUNDS.md`).
+- Fewer repeated parse errors: one per position, none induced by an
+  unterminated string.
+- `E-EFF-UNDECLARED` names the missing effects in its message; SARIF messages
+  carry the notes; the LSP orders and deduplicates like the CLI.
+- Fixed: the language server stopped on a body that is not JSON; it now answers
+  `-32700` and keeps serving.
+- Fixed: the daemon could panic when cutting a long compiler output inside a
+  multi-byte character.
 - `tools/unsafe_audit.py` checks every Rust file against a counted registry in
   `UNSAFE-INVENTORY.md`; a new unlisted `unsafe` site fails CI in any crate.
 - Fixed: the language server buffered an endless header line without limit; it

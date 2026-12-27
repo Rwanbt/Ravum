@@ -95,7 +95,8 @@ fn keep_outside(diags: &mut DiagnosticBag, later: DiagnosticBag, faulty: &[Span]
         let masked = faulty
             .iter()
             .any(|f| f.file == d.span.file && f.start <= d.span.start && d.span.end <= f.end);
-        if !masked {
+        // The budget marker stands for diagnostics anywhere in the file.
+        if !masked || DiagnosticBag::is_budget_marker(&d) {
             diags.push(d);
         }
     }

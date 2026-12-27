@@ -19,7 +19,7 @@ use crate::cache::{
     CacheKind, CacheLookupKey, CacheReport, CachedVerdict, LookupOutcome, ResultCache,
 };
 use crate::config::{BuildContext, DaemonConfig, Priority, ToolchainInfo};
-use crate::diagnostics::parse_rustc_json;
+use crate::diagnostics::{bound_for_report, parse_rustc_json};
 use crate::error::{DaemonError, Result};
 use crate::fsutil::safe_join;
 use crate::gate::JobGate;
@@ -940,7 +940,7 @@ impl Daemon {
         let mut report = self.fresh_report_base(request, &identity, &context_id);
         report.success = success;
         report.exit_code = output.exit_code;
-        report.diagnostics = parsed.diagnostics;
+        report.diagnostics = bound_for_report(parsed.diagnostics);
         report.artifact_sha256 = artifact_sha256;
         report.cache = CacheReport::miss(self.inner.cache.entries());
         report.timings = Timings {
@@ -1189,7 +1189,7 @@ impl Daemon {
         let mut report = self.fresh_report_base(request, identity, context_id);
         report.success = success;
         report.exit_code = verdict.exit_code;
-        report.diagnostics = diagnostics;
+        report.diagnostics = bound_for_report(diagnostics);
         report.cache = CacheReport::hit(kind, self.inner.cache.entries());
         report.timings = timings;
         report

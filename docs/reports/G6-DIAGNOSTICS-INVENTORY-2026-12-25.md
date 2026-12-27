@@ -113,6 +113,29 @@ Même corpus, même commande, SHA base et candidat ; publier les deux JSON.
 
 **Tentatives, temps de correction, suggestions invalides : `NOT_RUN`** (exigent un modèle, protocole G2). Les mesurer avec ces 14 programmes : boucle `check --json` → correction → `check`, mêmes modèle et budget avant/après, plusieurs répétitions, succès jugé par un fichier corrigé attendu non visible de l'agent (à écrire avant l'essai). Ajouter un corpus tenu à l'écart pour éviter d'optimiser pour ces 14 cas.
 
+## 5. Suite : bornes et cascades (base `b762653`)
+
+L1 à L4 (hors SARIF `relatedLocations`) étaient déjà corrigés. Ce lot traite la
+taille de sortie, `-32700`, C1 (partiellement), C2, A2, les notes SARIF et l'écart
+de tri et de déduplication entre CLI et LSP.
+
+Programmes erronés générés (octets, texte / `--json` / SARIF), binaires release :
+
+| Programme | Avant | Après |
+|---|---|---|
+| 500 noms inconnus | 13 081 / 36 724 / 24 197 | 13 066 / 36 709 / 24 182, « 400 more » |
+| 5 000 erreurs sur une ligne | 10 480 889 / 36 238 / 23 981 | 35 437 / 36 224 / 23 967 |
+| identifiant de 100 000 caractères | 300 246 / 100 983 / 100 424 | 1 634 / 1 992 / 1 433 |
+
+Corpus des 14 cas (`measure.py`) : 31 → 27 diagnostics pour 18 fautes injectées ;
+texte 6 916 → 6 312, `--json` 20 732 → 19 248, SARIF 10 850 → 9 993 octets.
+
+Restent ouverts : R1 (décision requise), R2, R3, A1, A3, A4, M1, champs
+`labels`/`source_digest`, `--json` pour `lint` et `build`. Aucune borne globale
+sur un paquet (100 par fichier). DIAG-1.7 fait du marqueur une erreur : plus de
+100 avertissements dans un fichier font échouer la vérification (inchangé, à
+trancher dans la spécification si ce n'est pas voulu).
+
 ## Limites
 
 - Corpus petit, écrit par l'auteur de l'inventaire ; il n'estime aucune fréquence réelle.
