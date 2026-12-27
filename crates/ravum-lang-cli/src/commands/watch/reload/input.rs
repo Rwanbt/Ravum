@@ -3,31 +3,67 @@
 use super::note;
 use crate::commands::watch::stop_count;
 use ravum_lang_codegen::bounded_read::{rv_bounded_line, RV_STDIN_MAX_LINE};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Events read ahead of the module. A full queue stops the reader, so the
 /// producer waits: nothing is dropped.
 const CAPACITY: usize = 1024;
 
-/// A drain ends after this long with nothing read. It covers the instants
-/// between the reader's `read` returning and the line being counted.
+/// A drain ends after this long without a complete line arriving. It covers
+/// the instants between a `read` returning and its lines being counted.
 const DRAIN_QUIET: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 struct Shared {
     accepted: AtomicUsize,
-    /// The reader holds input it has not counted yet.
-    busy: AtomicBool,
+    /// When the source last delivered the end of a line.
+    last_line: Mutex<Option<Instant>>,
+    /// Bytes delivered since then: a line that is not complete.
+    tail: AtomicUsize,
+    /// The source ended.
+    ended: AtomicBool,
     /// Standard input ended (or cannot be read any further).
     closed: AtomicBool,
     /// A line could not be read: the input was cut short.
     rejected: AtomicBool,
-    /// A stop left an incomplete line behind.
-    partial: AtomicBool,
+}
+
+/// The source, noting what it delivered.
+struct Watched<R> {
+    source: R,
+    shared: Arc<Shared>,
+}
+
+impl<R: Read> Read for Watched<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.source.read(buf)?;
+        let read = &buf[..count];
+        match read.iter().rposition(|&byte| byte == b'\n') {
+            Some(end) => {
+                self.shared.tail.store(count - end - 1, Ordering::SeqCst);
+                *self.shared.last_line() = Some(Instant::now());
+            }
+            None => {
+                self.shared.tail.fetch_add(count, Ordering::SeqCst);
+            }
+        }
+        if count == 0 && !buf.is_empty() {
+            self.shared.ended.store(true, Ordering::SeqCst);
+        }
+        Ok(count)
+    }
+}
+
+impl Shared {
+    fn last_line(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.last_line
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 pub(super) struct Events {
@@ -49,25 +85,29 @@ impl Events {
         let shared = Arc::new(Shared::default());
         let reader = Arc::clone(&shared);
         std::thread::spawn(move || {
-            let mut input = BufReader::new(source());
+            let mut input = BufReader::new(Watched {
+                source: source(),
+                shared: Arc::clone(&reader),
+            });
             loop {
                 // After a stop request, only finish what was already read.
                 if stopping() && !input.buffer().contains(&b'\n') {
-                    reader
-                        .partial
-                        .store(!input.buffer().is_empty(), Ordering::SeqCst);
-                    reader.busy.store(false, Ordering::SeqCst);
                     return;
-                }
-                if input.fill_buf().is_ok_and(|bytes| !bytes.is_empty()) {
-                    reader.busy.store(true, Ordering::SeqCst);
                 }
                 match rv_bounded_line(&mut input, RV_STDIN_MAX_LINE) {
                     Ok(Some(line)) => {
-                        // This order pairs with the loads of `drained`.
+                        // A producer stopped along with the host: what it
+                        // left unfinished is not an event.
+                        let cut = reader.ended.load(Ordering::SeqCst)
+                            && input.buffer().is_empty()
+                            && reader.tail.load(Ordering::SeqCst) > 0;
+                        if cut && stopping() {
+                            return;
+                        }
                         reader.accepted.fetch_add(1, Ordering::SeqCst);
-                        let more = input.buffer().contains(&b'\n');
-                        reader.busy.store(more, Ordering::SeqCst);
+                        if cut {
+                            reader.tail.store(0, Ordering::SeqCst);
+                        }
                         if events.send(line).is_err() {
                             return;
                         }
@@ -80,7 +120,6 @@ impl Events {
                     }
                 }
             }
-            reader.busy.store(false, Ordering::SeqCst);
             reader.closed.store(true, Ordering::SeqCst);
         });
         Events {
@@ -113,8 +152,9 @@ impl Events {
         self.shared.rejected.load(Ordering::SeqCst)
     }
 
-    pub(super) fn partial(&self) -> bool {
-        self.shared.partial.load(Ordering::SeqCst)
+    /// Bytes read of a line that never became an event.
+    pub(super) fn partial(&self) -> usize {
+        self.shared.tail.load(Ordering::SeqCst)
     }
 
     /// Events read and not yet handed to the host.
@@ -123,8 +163,13 @@ impl Events {
     }
 
     /// Nothing read is left to process.
+    /// An incomplete line does not count: it may never end.
     fn drained(&self) -> bool {
-        !self.shared.busy.load(Ordering::SeqCst) && self.waiting() == 0
+        let quiet = self
+            .shared
+            .last_line()
+            .is_none_or(|at| at.elapsed() >= DRAIN_QUIET);
+        quiet && self.waiting() == 0
     }
 
     pub(super) fn closed(&self) -> bool {
@@ -169,5 +214,35 @@ mod tests {
         read.recv().unwrap();
         assert_eq!(events.next_draining().as_deref(), Ok("last"));
         assert_eq!(events.next_draining(), Err(RecvTimeoutError::Disconnected));
+    }
+
+    /// One unfinished line, then the end of the source.
+    struct Cut(Option<&'static [u8]>);
+
+    impl Read for Cut {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let line = self.0.take().unwrap_or_default();
+            buf[..line.len()].copy_from_slice(line);
+            Ok(line.len())
+        }
+    }
+
+    #[test]
+    fn a_line_cut_by_a_stop_is_not_an_event() {
+        // The stop arrives while the line is being read.
+        let asked = AtomicUsize::new(0);
+        let mut events = Events::spawn(
+            || Cut(Some(b"half")),
+            move || asked.fetch_add(1, Ordering::SeqCst) > 0,
+        );
+        assert_eq!(events.next_draining(), Err(RecvTimeoutError::Disconnected));
+        assert_eq!(events.partial(), 4);
+    }
+
+    #[test]
+    fn an_unfinished_last_line_is_an_event() {
+        let mut events = Events::spawn(|| Cut(Some(b"half")), || false);
+        assert_eq!(events.next_draining().as_deref(), Ok("half"));
+        assert_eq!(events.partial(), 0);
     }
 }

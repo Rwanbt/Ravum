@@ -16,7 +16,7 @@ const CAPACITY: usize = 64;
 const FORCED_GRACE: Duration = Duration::from_secs(1);
 
 pub(super) struct Sink {
-    chunks: SyncSender<String>,
+    chunks: SyncSender<Vec<u8>>,
     queued: Arc<AtomicUsize>,
     lost: Arc<AtomicBool>,
 }
@@ -46,14 +46,14 @@ impl Sink {
         mut out: impl Write + Send + 'static,
         failed: impl Fn(std::io::Error) + Send + 'static,
     ) -> Sink {
-        let (chunks, queue) = mpsc::sync_channel::<String>(CAPACITY);
+        let (chunks, queue) = mpsc::sync_channel::<Vec<u8>>(CAPACITY);
         let queued = Arc::new(AtomicUsize::new(0));
         let lost = Arc::new(AtomicBool::new(false));
         let (done, broken) = (Arc::clone(&queued), Arc::clone(&lost));
         std::thread::spawn(move || {
             for chunk in queue {
                 if !broken.load(Ordering::SeqCst) {
-                    let written = out.write_all(chunk.as_bytes()).and_then(|()| out.flush());
+                    let written = out.write_all(&chunk).and_then(|()| out.flush());
                     if let Err(error) = written {
                         broken.store(true, Ordering::SeqCst);
                         failed(error);
@@ -70,7 +70,7 @@ impl Sink {
     }
 
     /// Queue a chunk; waits while the queue is full, unless the exit is forced.
-    pub(super) fn send(&self, chunk: String) -> Result<(), Forced> {
+    pub(super) fn send(&self, chunk: Vec<u8>) -> Result<(), Forced> {
         self.queued.fetch_add(1, Ordering::SeqCst);
         let mut chunk = Some(chunk);
         let sent = wait(|| match chunk.take().map(|c| self.chunks.try_send(c)) {

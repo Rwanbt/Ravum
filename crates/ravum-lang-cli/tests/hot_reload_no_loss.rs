@@ -512,3 +512,133 @@ fn a_spinning_module_never_outlives_the_host() {
         }
     }
 }
+
+/// An input line that is still being written does not hold a stop back, and is
+/// reported as not processed.
+#[cfg(unix)]
+#[test]
+fn a_stop_request_does_not_wait_for_an_incomplete_line() {
+    let mut session = Session::start("nl-half", &journal(""));
+    let input = session.input.as_mut().unwrap();
+    input.write_all(b"a\nhalf").unwrap();
+    input.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let started = std::time::Instant::now();
+    interrupt(&session);
+    session.wait_for("4 byte(s) of an incomplete input line");
+    session.wait_for(&format!("state at exit {{{};}}", list("a")));
+    assert_eq!(session.child.wait().unwrap().code(), Some(1));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// A package whose `init` prints 3 000 lines and fails.
+fn failing_start(tag: &str) -> std::process::Child {
+    let source = r#"use std::io;
+struct State { count: i64 }
+
+fn init() -> State effects(alloc, io, panic) {
+    let mut i: i64 = 0;
+    while i < 3000 {
+        io::println("a line of the program, long enough to fill the pipe of the host");
+        i = i + 1;
+    }
+    panic("no start");
+    State { count: 0 }
+}
+
+fn step(state: State, line: String) -> State effects(alloc) {
+    drop(line);
+    state
+}
+
+fn main() -> () effects(alloc) {}
+"#;
+    let root = std::env::temp_dir().join(format!("ravum-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("ravum.toml"),
+        "[package]\nname = \"counter\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/main.rv"), source).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
+        .args(["watch", "--reload", "."])
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// A start that fails still delivers what the program printed, or says it
+/// could not.
+#[test]
+fn a_failed_start_loses_no_program_output() {
+    let mut child = failing_start("nl-start-slow");
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let mut piece = [0u8; 1024];
+        loop {
+            match stdout.read(&mut piece).unwrap() {
+                0 => return all,
+                count => all.extend_from_slice(&piece[..count]),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+    let done = child.wait_with_output().unwrap();
+    let log = String::from_utf8_lossy(&done.stderr);
+    assert_eq!(done.status.code(), Some(1), "{log}");
+    assert!(log.contains("cannot start"), "{log}");
+    let all = reader.join().unwrap();
+    assert_eq!(all.iter().filter(|&&b| b == b'\n').count(), 3000, "{log}");
+
+    let mut child = failing_start("nl-start-closed");
+    drop(child.stdout.take());
+    let done = child.wait_with_output().unwrap();
+    let log = String::from_utf8_lossy(&done.stderr);
+    assert_eq!(done.status.code(), Some(1), "{log}");
+    assert!(
+        log.contains("some program output was not delivered"),
+        "{log}"
+    );
+}
+
+/// Output without a newline is forwarded in pieces while the call still runs,
+/// and none of it is lost.
+#[test]
+fn a_long_output_line_is_forwarded_in_pieces() {
+    let long = r#"if line == String::from("big") {
+        let mut i: i64 = 0;
+        while i < 20000 {
+            io::print("0123456789");
+            i = i + 1;
+        }
+    }
+    if line == String::from("hang") {
+        loop {}
+    }"#;
+    let (mut session, mut stdout) = piped("nl-long", &format!("use std::io;\n{}", journal(long)));
+    let (sizes, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut piece = [0u8; 4096];
+        while let Ok(count) = stdout.read(&mut piece) {
+            if count == 0 || sizes.send(piece[..count].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    send(&mut session, "big big hang");
+    let mut all = Vec::new();
+    // Two full lines of 200 000 bytes, less what may still be buffered.
+    while all.len() < 390_000 {
+        all.extend(received.recv_timeout(reload_session::WAIT).unwrap());
+    }
+    assert!(all
+        .iter()
+        .enumerate()
+        .all(|(i, b)| *b == b'0' + (i % 10) as u8));
+}

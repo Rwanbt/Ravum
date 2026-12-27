@@ -54,7 +54,7 @@ fn note(line: &str) {
 /// blocking a forced exit or failing on a closed stream.
 fn message(text: String) {
     let errors = output::stderr();
-    let _ = errors.send(text).and_then(|()| errors.flush());
+    let _ = errors.send(text.into_bytes()).and_then(|()| errors.flush());
 }
 
 /// Whether the current stop request has been announced.
@@ -351,12 +351,14 @@ impl Host {
     /// Exit: success only when the whole input was read and processed, and the
     /// program output delivered.
     fn finish(self, events: &Events) -> i32 {
-        let delivered = output::stdout().flush().is_ok() && !output::stdout().lost();
-        if !delivered {
-            note("some program output was not delivered");
-        }
-        if events.partial() {
-            note("an incomplete input line was not processed");
+        let delivered = delivered();
+        // At the end of the input the last line is an event, complete or not.
+        let partial = events.partial();
+        let cut = partial > 0 && stop_count() > 0;
+        if cut {
+            note(&format!(
+                "{partial} byte(s) of an incomplete input line were read and not processed"
+            ));
         }
         let held = usize::from(self.held.is_some());
         let unprocessed = held + events.waiting();
@@ -375,7 +377,7 @@ impl Host {
             };
             note(&format!("{unprocessed} unprocessed event(s){rest}"));
         }
-        if unprocessed > 0 || events.rejected() {
+        if unprocessed > 0 || events.rejected() || cut {
             note(&format!("state at exit {}", self.state));
             return util::EXIT_FAIL;
         }
@@ -386,6 +388,15 @@ impl Host {
             util::EXIT_FAIL
         }
     }
+}
+
+/// Flush the program output, on every way out, and say if any of it was lost.
+fn delivered() -> bool {
+    let delivered = output::stdout().flush().is_ok() && !output::stdout().lost();
+    if !delivered {
+        note("some program output was not delivered");
+    }
+    delivered
 }
 
 fn short(digest: &str) -> &str {
@@ -408,7 +419,10 @@ pub(crate) fn run(path: &Path, release: bool) -> i32 {
     let mut host = match Host::start(&root, path, release) {
         Ok(host) => host,
         Err(message) => {
+            delivered();
             note(&format!("cannot start: {message}"));
+            let session = format!("watch/reload-{}", std::process::id());
+            let _ = std::fs::remove_dir_all(root.join(util::CACHE_DIR).join(session));
             return util::EXIT_FAIL;
         }
     };
