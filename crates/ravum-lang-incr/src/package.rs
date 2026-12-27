@@ -557,9 +557,7 @@ pub fn check_package_with_facts(
         for d in r.diags.iter().chain(cached) {
             *per_file.entry(d.span.file).or_default() += 1;
         }
-        r.diags
-            .iter()
-            .any(|d| DiagnosticBag::omitted_count(d).is_some())
+        r.diags.iter().any(DiagnosticBag::is_budget_marker)
             || per_file.values().any(|n| *n > DIAGNOSTIC_BUDGET)
     };
     if !reused.is_empty()
@@ -597,9 +595,7 @@ pub fn check_package_with_facts(
             &b.message,
         ))
     });
-    let omitted = diags
-        .iter()
-        .any(|d| DiagnosticBag::omitted_count(d).is_some());
+    let omitted = diags.iter().any(DiagnosticBag::is_budget_marker);
     let mut bag = DiagnosticBag::new();
     for d in diags.iter().cloned() {
         bag.push(d);

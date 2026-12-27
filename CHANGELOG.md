@@ -26,7 +26,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   message or note is cut at 1000 characters, a diagnostic keeps 20 notes, the
   text output shows at most 200 characters of a source line, a daemon report
   holds 100 diagnostics plus a `diagnostics-omitted` note, and `ravum check`
-  prints at most 100.
+  prints at most 100. Errors are kept before warnings, and the number of each
+  left out is given (`docs/guide/DIAGNOSTIC-BOUNDS.md`).
 - Fewer repeated parse errors: one per position, none induced by an
   unterminated string.
 - `E-EFF-UNDECLARED` names the missing effects in its message; SARIF messages

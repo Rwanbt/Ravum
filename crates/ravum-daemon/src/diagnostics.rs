@@ -120,7 +120,7 @@ pub fn bound_for_report(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
     let errors = diagnostics.iter().filter(|d| d.severity.is_error()).count();
     let mut error_room = errors.min(MAX_REPORTED);
     let mut other_room = MAX_REPORTED - error_room;
-    let mut omitted_errors = 0;
+    let omitted_errors = errors.saturating_sub(MAX_REPORTED);
     diagnostics.retain(|d| {
         let room = if d.severity.is_error() {
             &mut error_room
@@ -131,7 +131,6 @@ pub fn bound_for_report(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
             *room -= 1;
             true
         } else {
-            omitted_errors += usize::from(d.severity.is_error());
             false
         }
     });
@@ -140,7 +139,8 @@ pub fn bound_for_report(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
         severity: Severity::Note,
         code: Some("diagnostics-omitted".to_owned()),
         message: format!(
-            "{omitted} more diagnostics not reported ({omitted_errors} of them errors)"
+            "{omitted} more diagnostics not reported ({omitted_errors} errors, {} warnings or notes)",
+            omitted - omitted_errors
         ),
         file: None,
         line: None,
@@ -396,7 +396,7 @@ mod tests {
         assert!(bounded[0].message.len() < MAX_MESSAGE + 40);
         assert_eq!(
             bounded[MAX_REPORTED].message,
-            "80 more diagnostics not reported (0 of them errors)"
+            "80 more diagnostics not reported (0 errors, 80 warnings or notes)"
         );
     }
 

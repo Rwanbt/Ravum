@@ -75,10 +75,24 @@ pub fn render_diagnostics(set: &DiagnosticSet) -> String {
     if set.diagnostics.is_empty() {
         return format!("no diagnostic ({} {})", set.tool, set.tool_version);
     }
+    // Errors take the places first, so warnings cannot hide one; the original
+    // order is kept.
+    let errors = set.error_count();
+    let mut error_room = errors.min(MAX_SHOWN);
+    let mut other_room = MAX_SHOWN - error_room;
     let mut shown = set
         .diagnostics
         .iter()
-        .take(MAX_SHOWN)
+        .filter(|d| {
+            let room = if d.level.is_error() {
+                &mut error_room
+            } else {
+                &mut other_room
+            };
+            let keep = *room > 0;
+            *room = room.saturating_sub(1);
+            keep
+        })
         .map(|d| {
             let code = d.code.clone().unwrap_or_default();
             let place = d
@@ -89,10 +103,12 @@ pub fn render_diagnostics(set: &DiagnosticSet) -> String {
             format!("{}[{}] {}: {}", d.level.as_str(), code, place, d.message)
         })
         .collect::<Vec<_>>();
-    if let Some(more) = set.diagnostics.len().checked_sub(MAX_SHOWN + 1) {
+    let omitted = set.diagnostics.len() - shown.len();
+    if omitted > 0 {
+        let omitted_errors = errors.saturating_sub(MAX_SHOWN);
         shown.push(format!(
-            "{} more diagnostics not shown (--json lists all)",
-            more + 1
+            "{omitted} more diagnostics not shown ({omitted_errors} errors, {} warnings or notes; --json lists all)",
+            omitted - omitted_errors
         ));
     }
     shown.join("\n")
@@ -597,5 +613,30 @@ pub fn status(args: &[String]) -> u8 {
             eprintln!("corrupt state file: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+    use ravum_protocol::{Diagnostic, Severity};
+
+    #[test]
+    fn warnings_do_not_push_an_error_out_of_the_output() {
+        let mut set = DiagnosticSet::new(ravum_protocol::ids::SnapshotId::new("s"), "rustc", "1");
+        for i in 0..120 {
+            let mut warning = Diagnostic::error(format!("unused {i}"));
+            warning.level = Severity::Warning;
+            set.diagnostics.push(warning);
+        }
+        set.diagnostics.push(Diagnostic::error("mismatched types"));
+        let text = render_diagnostics(&set);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), MAX_SHOWN + 1);
+        assert!(lines[0].ends_with("unused 0"));
+        assert!(lines[MAX_SHOWN - 1].ends_with("mismatched types"), "{text}");
+        assert!(
+            lines[MAX_SHOWN].starts_with("21 more diagnostics not shown (0 errors, 21 warnings")
+        );
     }
 }

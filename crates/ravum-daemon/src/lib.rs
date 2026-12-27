@@ -70,7 +70,9 @@ pub use config::{
     DAEMON_SCHEMA_VERSION,
 };
 pub use daemon::{single_file_request, work_dir_below, Daemon};
-pub use diagnostics::{parse_rustc_json, signature_set, Diagnostic, ParsedOutput, Severity};
+pub use diagnostics::{
+    bound_for_report, parse_rustc_json, signature_set, Diagnostic, ParsedOutput, Severity,
+};
 pub use error::{DaemonError, ErrorKind, Result};
 pub use gc::{
     run_gc, BudgetStatus, CategorySizes, GcBudgets, GcCompaction, GcDeleted, GcKept, GcMode,

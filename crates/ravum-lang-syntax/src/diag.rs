@@ -88,13 +88,18 @@ const LINE_BUDGET: usize = 200;
 const BUDGET_CODE: &str = "E-PARSE-TOO-LARGE";
 const BUDGET_PREFIX: &str = "more than 100 diagnostics in this file; ";
 
+/// Cuts the middle of a long text: what was expected usually comes first and
+/// what was found last.
 fn clip(text: &mut String) {
-    let Some((cut, _)) = text.char_indices().nth(MESSAGE_BUDGET) else {
+    let length = text.chars().count();
+    if length <= MESSAGE_BUDGET {
         return;
-    };
-    let more = text[cut..].chars().count();
-    text.truncate(cut);
-    let _ = write!(text, "... ({more} more characters)");
+    }
+    let tail = MESSAGE_BUDGET / 4;
+    let byte = |n| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let (from, to) = (byte(MESSAGE_BUDGET - tail), byte(length - tail));
+    let more = length - MESSAGE_BUDGET;
+    text.replace_range(from..to, &format!("... ({more} more characters) ..."));
 }
 
 fn bound(d: &mut Diagnostic) {
@@ -135,11 +140,12 @@ fn excerpt(text: &str, at: usize) -> (String, usize) {
 #[derive(Debug, Default, Clone)]
 pub struct DiagnosticBag {
     diags: Vec<Diagnostic>,
-    /// Diagnostics already accepted per file, to enforce [`DIAGNOSTIC_BUDGET`].
-    per_file: std::collections::BTreeMap<FileId, usize>,
+    /// Diagnostics stored per file, to enforce [`DIAGNOSTIC_BUDGET`]: all of
+    /// them, and those that are not errors.
+    per_file: std::collections::BTreeMap<FileId, (usize, usize)>,
     /// Diagnostics not stored because their file's budget was exhausted, with
-    /// the position of the first one.
-    omitted: std::collections::BTreeMap<FileId, (Span, usize)>,
+    /// the position of the first one, the errors and the others.
+    omitted: std::collections::BTreeMap<FileId, (Span, usize, usize)>,
 }
 
 impl DiagnosticBag {
@@ -149,35 +155,56 @@ impl DiagnosticBag {
 
     /// Applies the per-file and size budgets, then stores the diagnostic.
     ///
-    /// The budget counts every diagnostic of a file. When the 101st arrives the
-    /// bag stores one `E-PARSE-TOO-LARGE` for that file and only counts the
-    /// rest, including the 101st: the observable stream is 100 diagnostics plus
-    /// the marker, never a cascade whose length depends on the input size.
+    /// A file keeps at most 100 diagnostics. When the 101st arrives the bag
+    /// stores one `E-PARSE-TOO-LARGE` for that file and only counts what is
+    /// left out, never a cascade whose length depends on the input size. An
+    /// error takes the place of a stored warning, so that warnings cannot hide
+    /// it.
     pub fn push(&mut self, mut d: Diagnostic) {
-        // A marker coming from another bag keeps its count.
-        if let Some(count) = Self::omitted_count(&d) {
-            self.add_omitted(d.span, count);
+        // A marker coming from another bag keeps its counts.
+        if let Some((errors, others)) = Self::omitted_counts(&d) {
+            self.add_omitted(d.span, errors, others);
             return;
         }
-        let seen = self.per_file.entry(d.span.file).or_insert(0);
-        if *seen >= DIAGNOSTIC_BUDGET {
-            self.add_omitted(d.span, 1);
-            return;
+        let file = d.span.file;
+        let error = d.severity == Severity::Error;
+        let (stored, others) = self.per_file.entry(file).or_default();
+        if *stored >= DIAGNOSTIC_BUDGET {
+            let evicted = if error && *others > 0 {
+                self.diags
+                    .iter()
+                    .rposition(|d| d.span.file == file && d.severity != Severity::Error)
+            } else {
+                None
+            };
+            let Some(index) = evicted else {
+                self.add_omitted(d.span, usize::from(error), usize::from(!error));
+                return;
+            };
+            *others -= 1;
+            let warning = self.diags.remove(index);
+            self.add_omitted(warning.span, 0, 1);
+        } else {
+            *stored += 1;
+            *others += usize::from(!error);
         }
-        *seen += 1;
         bound(&mut d);
         self.diags.push(d);
     }
 
-    /// Records `count` diagnostics of the file of `span` that are not stored.
-    fn add_omitted(&mut self, span: Span, count: usize) {
-        if count == 0 {
+    /// Records diagnostics of the file of `span` that are not stored.
+    fn add_omitted(&mut self, span: Span, errors: usize, others: usize) {
+        if errors + others == 0 {
             return;
         }
-        let entry = self.omitted.entry(span.file).or_insert((span, 0));
-        entry.1 += count;
-        let (at, total) = *entry;
-        let message = format!("{BUDGET_PREFIX}{total} more not reported");
+        let entry = self.omitted.entry(span.file).or_insert((span, 0, 0));
+        entry.1 += errors;
+        entry.2 += others;
+        let (at, errors, others) = *entry;
+        let message = format!(
+            "{BUDGET_PREFIX}{} more not reported ({errors} errors, {others} warnings)",
+            errors + others
+        );
         match self
             .diags
             .iter_mut()
@@ -189,20 +216,24 @@ impl DiagnosticBag {
         }
     }
 
-    fn is_budget_marker(d: &Diagnostic) -> bool {
-        Self::omitted_count(d).is_some()
+    pub fn is_budget_marker(d: &Diagnostic) -> bool {
+        Self::omitted_counts(d).is_some()
     }
 
-    /// The number carried by the marker [`Self::add_omitted`] stores (the
-    /// parser's own size limits share its code, not its message).
-    pub fn omitted_count(d: &Diagnostic) -> Option<usize> {
-        let rest = d.message.strip_prefix(BUDGET_PREFIX)?;
-        (d.code == BUDGET_CODE).then(|| rest.split(' ').next()?.parse().ok())?
+    /// The errors and warnings counted by the marker of the per-file budget
+    /// (the parser's own size limits share its code, not its message).
+    fn omitted_counts(d: &Diagnostic) -> Option<(usize, usize)> {
+        if d.code != BUDGET_CODE {
+            return None;
+        }
+        let (_, detail) = d.message.strip_prefix(BUDGET_PREFIX)?.split_once('(')?;
+        let mut numbers = detail.split(' ').filter_map(|word| word.parse().ok());
+        Some((numbers.next()?, numbers.next()?))
     }
 
     /// Number of diagnostics received, stored or not.
     pub fn reported(&self) -> usize {
-        self.diags.len() + self.omitted.values().map(|(_, n)| n).sum::<usize>()
+        self.diags.len() + self.omitted.values().map(|(_, e, o)| e + o).sum::<usize>()
     }
 
     pub fn error(&mut self, code: impl Into<String>, span: Span, message: impl Into<String>) {
@@ -347,7 +378,33 @@ mod tests {
         assert_eq!(rebuilt.reported(), 101 + 51);
         assert!(rebuilt.as_slice()[100]
             .message
-            .ends_with("51 more not reported"));
+            .ends_with("51 more not reported (51 errors, 0 warnings)"));
+    }
+
+    #[test]
+    fn warnings_over_the_budget_do_not_hide_a_later_error() {
+        let mut bag = DiagnosticBag::new();
+        for i in 0..120 {
+            bag.warning("W-RES-UNUSED-IMPORT", Span::new(0, i, i + 1), "unused");
+        }
+        bag.push(at(500));
+        let mut merged = DiagnosticBag::new();
+        merged.extend(bag);
+        assert_eq!(merged.len(), 101);
+        assert!(merged.iter().any(|d| d.code == "E-RES-UNKNOWN"));
+        assert_eq!(merged.warning_count(), 99);
+        assert!(merged.iter().any(|d| d
+            .message
+            .ends_with("21 more not reported (0 errors, 21 warnings)")));
+    }
+
+    #[test]
+    fn a_long_message_keeps_its_end() {
+        let mut bag = DiagnosticBag::new();
+        let message = format!("expected {}, found bool", "é".repeat(3000));
+        bag.error("E-TYP-MISMATCH", Span::new(0, 0, 1), message);
+        assert!(bag.as_slice()[0].message.starts_with("expected é"));
+        assert!(bag.as_slice()[0].message.ends_with("é, found bool"));
     }
 
     #[test]
@@ -366,7 +423,7 @@ mod tests {
         let mut bag = DiagnosticBag::new();
         bag.push(d);
         let stored = &bag.as_slice()[0];
-        assert!(stored.message.ends_with("... (4000 more characters)"));
+        assert!(stored.message.contains("... (4000 more characters) ..."));
         assert_eq!(stored.notes.len(), NOTE_BUDGET + 1);
         assert_eq!(stored.notes[NOTE_BUDGET].message, "30 more notes not shown");
         let text = bag.render(&sources);
