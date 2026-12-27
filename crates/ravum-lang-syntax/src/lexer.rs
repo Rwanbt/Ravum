@@ -665,7 +665,7 @@ impl<'a> Lexer<'a> {
             }
         }
         let ch_start = self.pos;
-        let reported_before = self.diags.len();
+        let reported_before = self.diags.reported();
         let value = match self.peek_char() {
             None => {
                 self.error("E-LEX-CHAR", start, "unterminated character literal");
@@ -730,7 +730,7 @@ impl<'a> Lexer<'a> {
         } else {
             // LEX-11.3: one diagnostic per literal. A refused escape already
             // reported it; only skip to the closing quote.
-            if self.diags.len() == reported_before {
+            if self.diags.reported() == reported_before {
                 self.error(
                     "E-LEX-CHAR",
                     start,
