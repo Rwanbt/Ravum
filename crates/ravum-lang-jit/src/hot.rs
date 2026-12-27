@@ -350,10 +350,8 @@ struct StackWalk<'a> {
     ir: &'a Module,
     frame: &'a dyn Fn(usize) -> u64,
     limit: u64,
-    /// Count a recursive cycle once instead of refusing it.
+    /// Count each function of a recursive cycle once instead of refusing it.
     recursion: bool,
-    /// `None` while the function is on the walked chain.
-    seen: BTreeMap<usize, Option<u64>>,
 }
 
 impl<'a> StackWalk<'a> {
@@ -363,66 +361,90 @@ impl<'a> StackWalk<'a> {
             frame,
             limit,
             recursion,
-            seen: BTreeMap::new(),
         }
     }
 
-    /// The error says why the need of `root` is refused. The walk keeps its
-    /// own chain: a long one must not overflow the editor's stack.
-    fn need(&mut self, root: usize) -> Result<u64, String> {
-        if let Some(Some(need)) = self.seen.get(&root) {
-            return Ok(*need);
-        }
-        let mut chain = vec![self.enter(root)];
-        loop {
-            let depth = chain.len() as u64;
-            let top = chain.last_mut().expect("the root returns below");
-            if let Some(callee) = top.calls.pop() {
-                match self.seen.get(&callee) {
-                    Some(Some(need)) => top.deepest = top.deepest.max(*need),
-                    Some(None) if self.recursion => {}
-                    Some(None) => return Err("recursion".into()),
-                    None if depth >= self.limit / FRAME_OVERHEAD => {
-                        return Err("call chain too large".into());
-                    }
+    /// Longest path from `root` over the strongly connected components of the
+    /// call graph, a component needing the sum of its frames: never less than
+    /// any chain without repetition. The walk (Tarjan) keeps its own chain: a
+    /// long one must not overflow the editor's stack. The error says why the
+    /// need is refused.
+    fn need(&self, root: usize) -> Result<u64, String> {
+        // Discovery rank of each function met.
+        let mut rank = BTreeMap::new();
+        // Need of each function whose component is complete.
+        let mut done = BTreeMap::new();
+        // Functions of the incomplete components, in discovery order.
+        let mut open = Vec::new();
+        let mut chain = vec![self.enter(root, &mut rank, &mut open)];
+        while let Some(top) = chain.last_mut() {
+            if let Some(&callee) = top.calls.get(top.next) {
+                top.next += 1;
+                match rank.get(&callee) {
+                    Some(_) if done.contains_key(&callee) => {}
+                    Some(_) if !self.recursion => return Err("recursion".into()),
+                    Some(&seen) => top.low = top.low.min(seen),
                     None => {
-                        let next = self.enter(callee);
+                        let next = self.enter(callee, &mut rank, &mut open);
                         chain.push(next);
                     }
                 }
                 continue;
             }
-            // 16 bytes per parameter: arguments a caller may pass on the stack.
-            let (f, deepest) = (top.function, top.deepest);
-            let params = 16 * u64::from(self.ir.functions[f].params);
-            let need = (self.frame)(f) + FRAME_OVERHEAD + params + deepest;
+            let (function, low) = (top.function, top.low);
+            chain.pop();
+            if low < rank[&function] {
+                if let Some(caller) = chain.last_mut() {
+                    caller.low = caller.low.min(low);
+                }
+                continue;
+            }
+            let start = open.iter().rposition(|f| *f == function);
+            let component = open.split_off(start.expect("an entered function is open"));
+            let (mut frames, mut deepest) = (0u64, 0);
+            for &f in &component {
+                // 16 bytes per parameter: arguments a caller may pass on the stack.
+                let params = 16 * u64::from(self.ir.functions[f].params);
+                frames += (self.frame)(f) + FRAME_OVERHEAD + params;
+                // Only callees outside this component are done yet.
+                for callee in self.callees(f) {
+                    deepest = deepest.max(done.get(&callee).copied().unwrap_or(0));
+                }
+            }
+            let need = frames + deepest;
             if need > self.limit {
                 return Err(format!("it needs {need} bytes"));
             }
-            self.seen.insert(f, Some(need));
-            chain.pop();
-            match chain.last_mut() {
-                Some(caller) => caller.deepest = caller.deepest.max(need),
-                None => return Ok(need),
-            }
+            done.extend(component.into_iter().map(|f| (f, need)));
         }
+        Ok(done[&root])
     }
 
-    fn enter(&mut self, function: usize) -> Walked {
-        self.seen.insert(function, None);
-        let insts = self.ir.functions[function]
-            .blocks
+    fn callees(&self, function: usize) -> impl Iterator<Item = usize> + 'a {
+        let blocks = &self.ir.functions[function].blocks;
+        blocks
             .iter()
-            .flat_map(|b| &b.insts);
+            .flat_map(|b| &b.insts)
+            .filter_map(|i| match i {
+                Inst::Call { func, .. } => Some(*func as usize),
+                _ => None,
+            })
+    }
+
+    fn enter(
+        &self,
+        function: usize,
+        rank: &mut BTreeMap<usize, usize>,
+        open: &mut Vec<usize>,
+    ) -> Walked {
+        let low = rank.len();
+        rank.insert(function, low);
+        open.push(function);
         Walked {
             function,
-            calls: insts
-                .filter_map(|i| match i {
-                    Inst::Call { func, .. } => Some(*func as usize),
-                    _ => None,
-                })
-                .collect(),
-            deepest: 0,
+            calls: self.callees(function).collect(),
+            next: 0,
+            low,
         }
     }
 }
@@ -430,9 +452,10 @@ impl<'a> StackWalk<'a> {
 /// One function of the chain [`StackWalk::need`] is walking.
 struct Walked {
     function: usize,
-    /// Callees not looked at yet.
     calls: Vec<usize>,
-    deepest: u64,
+    next: usize,
+    /// Lowest rank of an open function it reaches.
+    low: usize,
 }
 
 /// Editor-side owner of all compiled code.
@@ -1128,7 +1151,7 @@ impl HotEngine {
     /// The stack guard runs after the prologue has already touched the frame,
     /// so what the entry needs is checked before a version is published.
     /// Recursion stays accepted (the guard traps it, DEC-1225-10 only warns),
-    /// but each frame and each chain, a cycle counted once, must fit.
+    /// but each chain, the frames of a recursive cycle added once, must fit.
     /// No-argument entries are not checked.
     fn check_entry_stack(
         &self,

@@ -67,6 +67,24 @@ fn a_dsp_entry_over_the_stack_bound_is_refused_at_load() {
     refused_at_load(&dsp_chain(8), "process_sample", "it needs");
 }
 
+/// A cycle must not hide what one of its members needs, whichever member the
+/// walk meets first.
+#[test]
+fn a_mutual_recursion_is_bounded_whatever_the_call_order() {
+    let (lets, sum) = arrays(3);
+    for calls in ["b(1) + a(1)", "a(1) + b(1)", "b(1)", "a(1)"] {
+        let src = dsp(&format!(
+            "fn c() -> i64 {{\n{lets}    return {sum};\n}}\n\
+             fn a(n: i64) -> i64 {{\n    if n > 0 {{ return b(n - 1); }}\n    return c();\n}}\n\
+             fn b(n: i64) -> i64 {{\n{lets}    if n > 0 {{ return a(n - 1) + {sum}; }}\n    \
+             return {sum};\n}}\n\
+             fn process_sample(state: &mut State, input: f32) -> f32 {{\n    \
+             state.z = input;\n    return input + (({calls}) as f32);\n}}\n"
+        ));
+        refused_at_load(&src, "process_sample", "it needs");
+    }
+}
+
 #[test]
 fn a_refused_update_keeps_the_running_version() {
     let ok = compile_source(&dsp(DSP_OK)).unwrap();

@@ -310,8 +310,8 @@ périphérique, voir `docs/reports/V1-AUDIO-HOST.md`).
 **Besoin de pile vérifié avant publication (2026-12-27).** La garde agit
 après le prologue : une trame trop grande débordait la pile avant le
 contrôle. Au chargement et à chaque mise à jour, les trames produites par
-Cranelift sont additionnées sur la chaîne d'appels de l'entrée (un cycle
-compté une fois) : au-delà de 256 Kio pour `process_sample`, `f32` et `f64`
+Cranelift sont additionnées sur la chaîne d'appels de l'entrée (les trames
+d'un cycle récursif comptées une fois chacune, toutes ensemble) : au-delà de 256 Kio pour `process_sample`, `f32` et `f64`
 (1 Mio pour `HostCall`), la version est refusée et la précédente continue
 (diagnostic « cannot run on the runner's stack »). La récursion reste
 acceptée et piégée par la garde. `init` et les entrées sans argument ne sont
