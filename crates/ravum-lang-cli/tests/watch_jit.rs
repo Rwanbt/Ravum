@@ -604,3 +604,48 @@ fn first_refusal_has_no_active_version_until_a_good_edit() {
     assert!(child.wait().unwrap().success());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A DSP version that could overflow the runner's stack is refused at load
+/// and at update; the previous version keeps running.
+#[test]
+fn watch_jit_refuses_a_dsp_block_over_the_stack_bound() {
+    const BLOCK: &str = "struct State {\n    z: f32,\n}\n\nfn init() -> State effects() {\n    return State { z: 0.0 };\n}\n\nfn depth(n: i64) -> i64 effects() {\n    return n;\n}\n\nfn process_sample(state: &mut State, input: f32) -> f32 effects() {\n    state.z = input;\n    return input * 0.5;\n}\n";
+    const FLAT: &str = "return n;";
+    // 320 KiB of arrays: more than the runner's bound.
+    let big: String = (0..10)
+        .map(|i| format!("let a{i}: [i64; 4096] = [n; 4096];\n    "))
+        .collect();
+    let sum: Vec<String> = (0..10).map(|i| format!("a{i}[7]")).collect();
+    let big = format!("{big}return {};", sum.join(" + "));
+    let called = BLOCK.replace("input * 0.5", "input * (depth(1) as f32)");
+
+    // Initial load: nothing is activated, then the fixed text is.
+    let dir = package("stack-load", &called.replace(FLAT, &big));
+    let file = dir.join("src/main.rv");
+    let args = ["watch", "--backend", "jit", "--max-rebuilds", "1"];
+    let (mut child, rx) = spawn(&[&args[..], &[dir.to_str().unwrap()]].concat());
+    let lines = until(&rx, "no version active");
+    assert!(
+        lines.last().unwrap().contains("limit 262144 bytes"),
+        "{lines:?}"
+    );
+    edit(&file, &big, FLAT);
+    until(&rx, "process_sample: 4096 samples");
+    child.wait().unwrap();
+
+    // Update: the running version is kept.
+    let dir = package("stack-update", &called);
+    let file = dir.join("src/main.rv");
+    let (mut child, rx) = spawn(&[&args[..], &[dir.to_str().unwrap()]].concat());
+    until(&rx, "process_sample: 4096 samples");
+    edit(&file, FLAT, &big);
+    let lines = until(&rx, "previous version kept");
+    assert!(
+        lines
+            .last()
+            .unwrap()
+            .contains("`process_sample` cannot run on the runner's stack"),
+        "{lines:?}"
+    );
+    child.wait().unwrap();
+}

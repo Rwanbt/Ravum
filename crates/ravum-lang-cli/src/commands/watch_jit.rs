@@ -22,7 +22,9 @@
 //! otherwise `--entry NAME` (default `main`), a function without parameters;
 //! what it prints with `io::print*` is shown before its result.
 //! For a DSP block, what `check --dsp-block` would refuse (`rt` profile and
-//! block contract) is shown as warnings; the version still runs.
+//! block contract) is shown as warnings; the version still runs, except when
+//! its compiled stack need exceeds the runner's bound: it is then refused
+//! (`ravum_lang_jit::hot::ENTRY_RT_STACK_LIMIT`).
 //! The default backend (`rustc`) remains the reference for builds.
 
 use std::path::{Path, PathBuf};

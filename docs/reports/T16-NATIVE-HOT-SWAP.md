@@ -307,6 +307,16 @@ réel pour son thread ; la feature `rt-priority` de `ravum-lang-audio`
 (V1-A3) l'obtient de l'OS une fois, au premier rappel (`NOT_RUN` sur
 périphérique, voir `docs/reports/V1-AUDIO-HOST.md`).
 
+**Besoin de pile vérifié avant publication (2026-12-27).** La garde agit
+après le prologue : une trame trop grande débordait la pile avant le
+contrôle. Au chargement et à chaque mise à jour, les trames produites par
+Cranelift sont additionnées sur la chaîne d'appels de l'entrée (les trames
+d'un cycle récursif comptées une fois chacune, toutes ensemble) : au-delà de 256 Kio pour `process_sample`, `f32` et `f64`
+(1 Mio pour `HostCall`), la version est refusée et la précédente continue
+(diagnostic « cannot run on the runner's stack »). La récursion reste
+acceptée et piégée par la garde. `init` et les entrées sans argument ne sont
+pas vérifiés. Tests : `ravum-lang-jit/tests/entry_stack.rs`.
+
 ## Budget d'une boucle infinie sur un cœur ralenti (2026-12-23)
 
 `a_spinning_edit_costs_less_than_one_block_then_rolls_back` échouait par
