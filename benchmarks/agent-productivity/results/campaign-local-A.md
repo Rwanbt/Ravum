@@ -34,7 +34,7 @@ aucun succès chacune (t5 sans documentation, t3 avec les notes).
 
 ## Analyse post hoc (non préenregistrée)
 
-Sur les quatre tâches réussies 10/10 partout (t1, t2, t4, t7), rapport Ravum/Rust des moyenne géométrique, sur les tâches, des
+Sur les quatre tâches réussies 10/10 partout (t1, t2, t4, t7), rapport Ravum/Rust : moyenne géométrique, sur les tâches, des
 moyennes arithmétiques de chaque tâche. Sélection faite après lecture des résultats : descriptif seulement.
 
 | Rapport à Rust | Tokens entrée | Tokens sortie | Temps | Cycles |
