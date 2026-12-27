@@ -33,6 +33,7 @@ mod output;
 
 use super::{scan, signal, source_snapshot, stop_count, watch_root, POLL_INTERVAL};
 use crate::pipeline::{self, BuildOptions};
+use crate::retention;
 use crate::util;
 use input::Events;
 use module::{Failure, Module};
@@ -85,10 +86,15 @@ struct Host {
     previous: Option<(PathBuf, String)>,
     /// The event no module could process yet. Later events wait behind it.
     held: Option<String>,
+    /// Build directory of each module copy that can still run.
+    builds: BTreeMap<PathBuf, PathBuf>,
 }
 
+/// A module copy and the build directory it comes from.
+type Built = (PathBuf, PathBuf);
+
 /// Build one reloadable module and copy it into the session directory.
-fn build(path: &Path, release: bool, dir: &Path, counter: u64) -> Result<PathBuf, String> {
+fn build(path: &Path, release: bool, dir: &Path, counter: u64) -> Result<Built, String> {
     let mut frontend = pipeline::analyze(path, Profile::Core, false);
     let contract = pipeline::reload_contract(&mut frontend);
     if !frontend.success() {
@@ -110,7 +116,7 @@ fn build(path: &Path, release: bool, dir: &Path, counter: u64) -> Result<PathBuf
     let copy = dir.join(format!("{counter}-{name}"));
     let _ = std::fs::remove_file(&copy);
     std::fs::copy(&artifacts.binary, &copy).map_err(|e| e.to_string())?;
-    Ok(copy)
+    Ok((copy, artifacts.build_dir))
 }
 
 /// Build on another thread, so a second stop request is honoured meanwhile.
@@ -119,7 +125,7 @@ fn build_apart(
     release: bool,
     dir: &Path,
     counter: u64,
-) -> Result<Result<PathBuf, String>, Forced> {
+) -> Result<Result<Built, String>, Forced> {
     let (done, result) = mpsc::channel();
     let (path, dir) = (path.to_path_buf(), dir.to_path_buf());
     let spawned = std::thread::Builder::new()
@@ -154,7 +160,7 @@ impl Host {
             .join(format!("reload-{}", std::process::id()));
         let relative = Path::new("watch").join(format!("reload-{}", std::process::id()));
         util::ensure_in_cache(root, &relative)?;
-        let binary =
+        let (binary, build_dir) =
             build_apart(path, release, &dir, 0).map_err(|Forced| "forced exit".to_string())??;
         let mut current = Module::spawn(root, &binary).map_err(|e| e.to_string())?;
         let state = current
@@ -173,11 +179,12 @@ impl Host {
             probation: None,
             previous: None,
             held: None,
+            builds: BTreeMap::from([(binary, build_dir)]),
         })
     }
 
     /// Remove the module copies nothing can run any more.
-    fn prune(&self) {
+    fn prune(&mut self) {
         let keep = [
             Some(&self.current.binary),
             self.previous.as_ref().map(|(binary, _)| binary),
@@ -188,6 +195,9 @@ impl Host {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+        self.builds.retain(|copy, _| keep.contains(&Some(copy)));
+        let protected: Vec<&Path> = self.builds.values().map(PathBuf::as_path).collect();
+        retention::prune(&self.root, &protected);
     }
 
     /// A new build: accept it only if its state schema is compatible, and only
@@ -206,7 +216,10 @@ impl Host {
             Ok(())
         };
         let binary = match build_apart(path, release, &self.dir, self.counter)? {
-            Ok(binary) => binary,
+            Ok((binary, build_dir)) => {
+                self.builds.insert(binary.clone(), build_dir);
+                binary
+            }
             Err(message) => return refused(message),
         };
         self.counter += 1;

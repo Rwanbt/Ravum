@@ -52,6 +52,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::pipeline::{self, BuildOptions};
+use crate::retention;
 use crate::util;
 
 mod reload;
@@ -112,10 +113,10 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
     let initial_stable = attempt.stable() && !is_stale(&attempt);
     let mut snapshot = next_snapshot(&attempt, &root);
     match attempt.outcome {
-        BuildOutcome::Ok(binary) if initial_stable && still_current(&attempt, &root) => {
+        BuildOutcome::Ok(binary, build_dir) if initial_stable && still_current(&attempt, &root) => {
             say("[ravum] build ok");
             if run_child {
-                runner.activate(&root, &binary);
+                runner.activate(&root, &binary, build_dir);
             }
             pending_change = false;
         }
@@ -132,6 +133,7 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
         }
     }
 
+    runner.prune_builds(&root);
     if max_rebuilds == Some(0) {
         runner.shutdown(true);
         return util::EXIT_OK;
@@ -174,10 +176,10 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
         // while a change that arrived after the last source scan still does.
         snapshot = next_snapshot(&attempt, &root);
         match attempt.outcome {
-            BuildOutcome::Ok(binary) if stable && still_current(&attempt, &root) => {
+            BuildOutcome::Ok(binary, build_dir) if stable && still_current(&attempt, &root) => {
                 say("[ravum] build ok");
                 if run_child {
-                    runner.activate(&root, &binary);
+                    runner.activate(&root, &binary, build_dir);
                 }
             }
             BuildOutcome::Failed(code) => {
@@ -202,6 +204,7 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
                 pending_change = true;
             }
         }
+        runner.prune_builds(&root);
         rebuilds = rebuilds.saturating_add(1);
 
         if max_rebuilds.map(|max| rebuilds >= max).unwrap_or(false) {
@@ -227,7 +230,8 @@ pub(crate) fn interrupt_requested() -> bool {
 }
 
 enum BuildOutcome {
-    Ok(PathBuf),
+    /// The published artifact and its build directory.
+    Ok(PathBuf, PathBuf),
     /// The pipeline refused to publish because the sources changed while rustc
     /// ran (`pipeline::BuildError::Stale`): a discarded result, not a user error.
     Stale,
@@ -328,7 +332,7 @@ fn build_once(
         ..BuildOptions::default()
     };
     match pipeline::compile_program(&frontend, &options) {
-        Ok(artifacts) => BuildOutcome::Ok(artifacts.binary),
+        Ok(artifacts) => BuildOutcome::Ok(artifacts.binary, artifacts.build_dir),
         Err(pipeline::BuildError::Stale(message)) => {
             // P0-B re-reads the sources before publishing; a difference means the
             // artifact no longer matches the disk. Watch treats it as a discarded
@@ -354,6 +358,8 @@ struct Runner {
     /// Copy that is currently running (or was last started successfully).
     last_good: Option<PathBuf>,
     counter: u64,
+    /// Build directories of the running and rollback versions.
+    activated: Vec<PathBuf>,
 }
 
 impl Runner {
@@ -366,12 +372,18 @@ impl Runner {
             child: None,
             last_good: None,
             counter: 0,
+            activated: Vec::new(),
         }
+    }
+
+    fn prune_builds(&self, root: &Path) {
+        let protected: Vec<&Path> = self.activated.iter().map(PathBuf::as_path).collect();
+        retention::prune(root, &protected);
     }
 
     /// Build a private copy of `artifact` next to the cache (never inside the
     /// watched source tree) and run it.
-    fn activate(&mut self, root: &Path, artifact: &Path) {
+    fn activate(&mut self, root: &Path, artifact: &Path, build_dir: PathBuf) {
         self.reap();
         let copy = match self.copy_artifact(root, artifact) {
             Ok(copy) => copy,
@@ -386,6 +398,11 @@ impl Runner {
                 // The new version is running: only now is the old one stopped.
                 self.stop();
                 self.child = Some(child);
+                if self.activated.last() != Some(&build_dir) {
+                    self.activated.push(build_dir);
+                    let older = self.activated.len().saturating_sub(2);
+                    self.activated.drain(..older);
+                }
                 let previous = self.last_good.replace(copy);
                 if let Some(previous) = previous {
                     let _ = fs::remove_file(previous);

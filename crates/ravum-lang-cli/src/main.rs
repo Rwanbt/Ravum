@@ -46,6 +46,7 @@ mod args;
 mod commands;
 mod json;
 mod pipeline;
+mod retention;
 mod toolchain;
 mod util;
 mod verdict;

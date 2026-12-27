@@ -305,7 +305,13 @@ digest, `MAX_LOCKFILE_SIZE = 1 MiB`. Non-UTF-8 sources are `E-IO-INVALID-UTF8`.
   no HTML. Doc comments are not in the Core 1.0 AST, so prose documentation is
   not generated.
 * `cache clean` removes only a real `<package>/.ravum/` directory (refuses
-  symlinks and any other path); no automatic GC exists in Core 1.0.
+  symlinks and any other path).
+* `build/` keeps one directory per build identity. A `watch` session (rustc
+  backend, with or without `--run`/`--reload`; the jit backend creates none)
+  keeps the last 5 it created, plus those of its running and rollback versions.
+  It never removes a directory that existed before, one another process built
+  into, or anything while another build holds `.ravum/build.lock`. Nothing else
+  is removed automatically; a session that ends leaves its last directories.
 * Human-readable output strips the Windows `\\?\` verbatim prefix; internal
   filesystem operations may still use canonical verbatim paths.
 
