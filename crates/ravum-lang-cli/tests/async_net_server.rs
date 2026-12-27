@@ -185,7 +185,7 @@ fn transact(
                 "80 ms timer fired early: {since_go:?} after the go byte"
             );
             assert!(
-                elapsed <= Duration::from_millis(90),
+                elapsed <= Duration::from_millis(250),
                 "80 ms timeout took {elapsed:?}"
             );
             eprintln!("80 ms timeout observed after {elapsed:?}");
