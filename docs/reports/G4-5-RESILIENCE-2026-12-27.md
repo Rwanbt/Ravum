@@ -82,6 +82,11 @@ l'ordre des événements.
 - JIT : le code d'une version refusée ou retirée reste chargé jusqu'à ce que le
   runner ait adopté deux versions plus récentes. Cent `migrate` fautifs
   d'affilée ont donné 101 modules, récupérés ensuite.
+- Un événement peut encore être abandonné (comportement antérieur, permis par HR-1.5) : après un
+  échange avec migration, une panique sur un événement ultérieur ne peut pas être rejouée par le
+  module précédent, dont le schéma d'état diffère ; de même pour une seconde panique après un retour
+  arrière. L'événement est signalé par un message.
+- Une interruption (Ctrl+C ou demande d'arrêt) abandonne les événements encore en file.
 
 ## 5. Non couvert (`NOT_RUN`)
 
