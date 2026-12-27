@@ -34,8 +34,8 @@ aucun succès chacune (t5 sans documentation, t3 avec les notes).
 
 ## Analyse post hoc (non préenregistrée)
 
-Sur les quatre tâches réussies 10/10 partout (t1, t2, t4, t7), rapport Ravum/Rust des moyennes
-géométriques par essai. Sélection faite après lecture des résultats : descriptif seulement.
+Sur les quatre tâches réussies 10/10 partout (t1, t2, t4, t7), rapport Ravum/Rust des moyenne géométrique, sur les tâches, des
+moyennes arithmétiques de chaque tâche. Sélection faite après lecture des résultats : descriptif seulement.
 
 | Rapport à Rust | Tokens entrée | Tokens sortie | Temps | Cycles |
 |---|---|---|---|---|
@@ -58,6 +58,10 @@ Diagnostic du dernier cycle, ou sortie fausse ; les exemples cités viennent d'u
   l'écart n'a pas été établie.
 - Les notes compactes : +7 succès sur 80 (dont +8 sur t8), moins de cycles au total, mais plus de
   tokens d'entrée et aucun gain sur t3, t5, t6.
+
+Refus propres à Ravum qui ont consommé des cycles (comptés à la relecture) : `"gold".to_string()`
+refusé (`E-RES-UNKNOWN`) à la première réponse des 20 essais Ravum de t5 ; sur t3 avec les notes,
+`ops.pop();` (`E-TYP-STATEMENT-VALUE`) puis `let _ = …` (`E-PARSE-EXPECTED`) dans 8 essais sur 10.
 
 ## Limites
 
