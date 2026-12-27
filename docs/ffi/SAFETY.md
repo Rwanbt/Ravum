@@ -128,7 +128,7 @@ pour le commit `30085ea` et doit être revérifié après intégration.
 **Confinement vérifié mécaniquement (2026-11-14)** : `python tools/unsafe_audit.py`
 → PASS. Les quatre crates du langage portent `#![forbid(unsafe_code)]` ; le CLI
 porte `#![deny(unsafe_code)]` et exactement deux `#[allow(unsafe_code)]`, sur
-`commands::watch::signal`, avec commentaires `// SAFETY:` sur les six sites.
+`commands::watch::signal`, avec commentaires `// SAFETY:` sur les huit sites.
 L'inventaire complet est [`UNSAFE-INVENTORY.md`](UNSAFE-INVENTORY.md) ; le script
 tourne dans `gate-contracts.yml` et a 7 tests. Le lint du compilateur rend
 l'ajout d'un `unsafe` non listé impossible à compiler dans ces crates.
@@ -224,5 +224,5 @@ processus s'arrête (comportement de Rust), elle n'est pas rattrapée. Le profil
 | appel de l'ancien module sur la copie pendant le fondu | ancien module gardé par `Arc` dans le fondu ; tampon de sortie intermédiaire sur la pile, borné par `MAX_FADE_FRAMES` |
 
 Limites : `Block3Host` est possédé par un seul thread (`&mut self`), sans
-publication sans verrou (le fondu existe : `replace_with_fade`) ; un autre digest n'est accepté que par migration (DSP3-5), demandée par le thread appelant. `ravum_state_init` et `ravum_state_migrate` s'exécutent sur un fil créé et joint par l'hôte, avec la pile que DSP-1.8 leur promet (les tampons vivent au-delà de ce fil) ; une panique dans `migrate` traverse `extern "C"` et arrête le processus. Tests : `crates/ravum-lang-cli/tests/dsp3_block.rs`.
+publication sans verrou (le fondu existe : `replace_with_fade`) ; un autre digest n'est accepté que par migration (DSP3-5), demandée par le thread appelant. `ravum_state_init` et `ravum_state_migrate` s'exécutent sur un fil créé et joint par l'hôte, avec la pile que DSP-1.8 leur promet (les tampons vivent au-delà de ce fil) ; le `ravum_state_migrate` généré rattrape une panique de `migrate` et la signale par `ravum_state_migrate_status` : l'hôte refuse la version (`StateMigrationFailed`) et garde l'ancien bloc et son état. `ravum_state_init` et `ravum_process_block` ne rattrapent rien. Un module écrit à la main n'offre pas ce rattrapage : une panique qui atteint sa frontière `extern "C"` arrête le processus (DEC-1227-2). Tests : `crates/ravum-lang-cli/tests/dsp3_block.rs`.
 Non audité par un tiers (D4/R13).

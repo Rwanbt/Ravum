@@ -21,6 +21,14 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   an expired connection is unusable (STD-17.10 to STD-17.12, DEC-1225-11).
 
 ### Changed
+- **Breaking** (DEC-1227-1, HR-1.10, HR-1.11): `watch --reload` loses no event.
+  A failing event is kept and replayed after a fix (its external effects may
+  repeat), a dead module is restarted with its state, Ctrl+C drains the queue
+  and a second one forces the exit (SIGHUP and SIGQUIT force it at once).
+  Program output can no longer be taken for a module reply, and a closed or
+  unread standard output no longer kills or blocks the host. The host exits
+  with a non-zero code when events are left unprocessed, an input line is
+  rejected or output is not delivered.
 - Diagnostic output is bounded and says what it left out: the per-file budget
   marker (`E-PARSE-TOO-LARGE`) gives the number of diagnostics not reported, a
   message or note is cut at 1000 characters, a diagnostic keeps 20 notes, the

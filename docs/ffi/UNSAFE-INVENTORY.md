@@ -34,8 +34,10 @@ Deux verrous sont désormais en place, et ils sont de nature différente :
 | 2 | idem | `unsafe extern "system" fn handler(_control_type: u32) -> i32` | callback exigé par Win32 | ne fait que `STOP.store(true, SeqCst)` puis retourne `1` ; aucune allocation, aucun verrou, aucune panique |
 | 3 | idem | `unsafe { SetConsoleCtrlHandler(Some(handler), 1) }` | appel de l'API | pointeur vers une fonction `extern "system"` de durée de vie statique ; valeur de retour ignorée (best-effort) |
 | 4 | `crates/ravum-lang-cli/src/commands/watch.rs`, `mod signal` (Unix) | `unsafe extern "C" { fn signal(sig: i32, handler: usize) -> usize; }` | `signal(2)` sans crate externe | `SIGINT` (2) et `SIGTERM` (15) sont installées (SIGTERM : décision V2-K1, utilisé aussi par `run`) ; pointeur passé en `usize` selon l'ABI de la plateforme |
-| 5 | idem | `unsafe extern "C" fn handler(_sig: i32)` | callback exigé par `signal(2)` | ne fait que `STOP.store(true, SeqCst)` ; travail async-signal-safe uniquement |
+| 5 | idem | `unsafe extern "C" fn handler(_sig: i32)` | callback exigé par `signal(2)` | ne fait que `STOP.store` et `STOPS.fetch_add` ; travail async-signal-safe uniquement |
 | 6 | idem | `unsafe { signal(2, handler as usize) }` | appel de l'API | pointeur de fonction valide ; résultat ignoré (best-effort) |
+| 6a | idem | `unsafe extern "C" fn forced(_sig: i32)` (`watch --reload`, DEC-1227-1) | callback exigé par `signal(2)` | ne fait que `STOP.store` et `STOPS.fetch_add` ; travail async-signal-safe uniquement |
+| 6b | idem | `unsafe { signal(sig, forced as usize) }` et, si l'ancien traitement était `SIG_IGN`, `signal(sig, SIG_IGN)` | appel de l'API | `SIGHUP` (1) et `SIGQUIT` (3) ; un signal ignoré par le parent (`nohup`) est rétabli |
 
 Aucun autre site `unsafe` n'existe dans `ravum-lang-syntax`, `ravum-lang-sema`,
 `ravum-lang-codegen`, `ravum-lang-lsp` ni dans le reste de `ravum-lang-cli` : ces
@@ -203,7 +205,7 @@ site, et un remplacement à nombre constant passe : la revue reste nécessaire.
 | `crates/ravum-lang-audio/examples/play.rs` | 5 | 0 | 0 |
 | `crates/ravum-lang-audio/tests/dsp_gain_iir.rs` | 5 | 0 | 0 |
 | `crates/ravum-lang-audio/tests/wav.rs` | 6 | 0 | 0 |
-| `crates/ravum-lang-cli/src/commands/watch.rs` | 7 | 2 | 0 |
+| `crates/ravum-lang-cli/src/commands/watch.rs` | 9 | 2 | 0 |
 | `crates/ravum-lang-cli/tests/dsp3_block.rs` | 5 | 0 | 0 |
 | `crates/ravum-lang-cli/tests/opaque_dsp_block.rs` | 2 | 0 | 0 |
 | `crates/ravum-lang-codegen/src/emit/emitter_reload.rs` | 0 | 0 | 10 |
