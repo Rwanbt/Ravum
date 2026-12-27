@@ -28,6 +28,10 @@ const GC_MIN_BYTES: usize = 1 << 20;
 /// an engine forgets then faults at once).
 pub const GC_STRESS_ENV: &str = "RAVUM_GC_STRESS";
 
+/// Set to `1` to print the duration and live size of each collection on
+/// stderr. The time the engine spends gathering its roots is not included.
+pub const GC_LOG_ENV: &str = "RAVUM_GC_LOG";
+
 /// Handle 0 is never a valid object (a zeroed slot is not an object).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Object {
@@ -182,6 +186,8 @@ pub struct Heap {
     /// IR v1.29: the word vector `[low, high]` of each 128-bit map key, one
     /// per distinct value, never written after its creation.
     wide_keys: std::collections::BTreeMap<(u64, u64), u64>,
+    /// [`GC_LOG_ENV`].
+    log: bool,
 }
 
 impl Default for Heap {
@@ -196,6 +202,7 @@ impl Default for Heap {
             min_bytes,
             arenas: 0,
             wide_keys: Default::default(),
+            log: std::env::var_os(GC_LOG_ENV).is_some_and(|v| v == "1"),
         }
     }
 }
@@ -342,6 +349,7 @@ impl Heap {
     /// live handle keeps that object. `roots` must yield every word of the
     /// engine that may hold a handle.
     pub fn collect(&mut self, roots: impl IntoIterator<Item = u64>) {
+        let started = self.log.then(std::time::Instant::now);
         let mut marked = vec![false; self.objects.len()];
         let mut pending = Vec::new();
         for w in roots {
@@ -375,6 +383,14 @@ impl Heap {
         self.bytes = live;
         let headroom = (HEAP_LIMIT.saturating_sub(live) / 2).max(self.min_bytes);
         self.next_collect = live + live.max(self.min_bytes).min(headroom);
+        if let Some(started) = started {
+            eprintln!(
+                "[ravum] gc: pause_us={} live_bytes={live} live_objects={} slots={}",
+                started.elapsed().as_micros(),
+                self.live_objects(),
+                self.objects.len()
+            );
+        }
     }
 
     fn mark(&self, w: u64, marked: &mut [bool], pending: &mut Vec<usize>) {
