@@ -33,13 +33,22 @@ struct Shared {
 }
 
 /// The source, noting what it delivered.
-struct Watched<R> {
+struct Watched<R, S> {
     source: R,
     shared: Arc<Shared>,
+    stopping: Arc<S>,
 }
 
-impl<R: Read> Read for Watched<R> {
+impl<R: Read, S: Fn() -> bool> Read for Watched<R, S> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // After a stop, one byte at a time: the line already started is
+        // completed and nothing beyond it is taken from the producer.
+        let size = if (self.stopping)() {
+            buf.len().min(1)
+        } else {
+            buf.len()
+        };
+        let buf = &mut buf[..size];
         let count = self.source.read(buf)?;
         let read = &buf[..count];
         match read.iter().rposition(|&byte| byte == b'\n') {
@@ -85,13 +94,15 @@ impl Events {
         let shared = Arc::new(Shared::default());
         let reader = Arc::clone(&shared);
         std::thread::spawn(move || {
+            let stopping = Arc::new(stopping);
             let mut input = BufReader::new(Watched {
                 source: source(),
                 shared: Arc::clone(&reader),
+                stopping: Arc::clone(&stopping),
             });
             loop {
                 // After a stop request, only finish what was already read.
-                if stopping() && !input.buffer().contains(&b'\n') {
+                if stopping() && input.buffer().is_empty() {
                     return;
                 }
                 match rv_bounded_line(&mut input, RV_STDIN_MAX_LINE) {
@@ -216,32 +227,51 @@ mod tests {
         assert_eq!(events.next_draining(), Err(RecvTimeoutError::Disconnected));
     }
 
-    /// One unfinished line, then the end of the source.
-    struct Cut(Option<&'static [u8]>);
+    /// A source during whose first read the stop arrives.
+    struct Stopped {
+        data: std::io::Cursor<&'static [u8]>,
+        first: usize,
+        stop: Arc<AtomicBool>,
+    }
 
-    impl Read for Cut {
+    impl Read for Stopped {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let line = self.0.take().unwrap_or_default();
-            buf[..line.len()].copy_from_slice(line);
-            Ok(line.len())
+            let first = std::mem::replace(&mut self.first, usize::MAX);
+            let size = buf.len().min(first);
+            self.stop.store(true, Ordering::SeqCst);
+            self.data.read(&mut buf[..size])
         }
+    }
+
+    fn stopped(data: &'static [u8], first: usize) -> Events {
+        let stop = Arc::new(AtomicBool::new(false));
+        let source = Stopped {
+            data: std::io::Cursor::new(data),
+            first,
+            stop: Arc::clone(&stop),
+        };
+        Events::spawn(move || source, move || stop.load(Ordering::SeqCst))
     }
 
     #[test]
     fn a_line_cut_by_a_stop_is_not_an_event() {
-        // The stop arrives while the line is being read.
-        let asked = AtomicUsize::new(0);
-        let mut events = Events::spawn(
-            || Cut(Some(b"half")),
-            move || asked.fetch_add(1, Ordering::SeqCst) > 0,
-        );
+        let mut events = stopped(b"half", 4);
         assert_eq!(events.next_draining(), Err(RecvTimeoutError::Disconnected));
         assert_eq!(events.partial(), 4);
     }
 
     #[test]
+    fn a_stop_completes_the_line_it_split_and_reads_no_further() {
+        let mut events = stopped(b"one\ntwo\nthree\n", 6);
+        assert_eq!(events.next_draining().as_deref(), Ok("one"));
+        assert_eq!(events.next_draining().as_deref(), Ok("two"));
+        assert_eq!(events.next_draining(), Err(RecvTimeoutError::Disconnected));
+        assert_eq!(events.partial(), 0);
+    }
+
+    #[test]
     fn an_unfinished_last_line_is_an_event() {
-        let mut events = Events::spawn(|| Cut(Some(b"half")), || false);
+        let mut events = Events::spawn(|| std::io::Cursor::new(b"half"), || false);
         assert_eq!(events.next_draining().as_deref(), Ok("half"));
         assert_eq!(events.partial(), 0);
     }
