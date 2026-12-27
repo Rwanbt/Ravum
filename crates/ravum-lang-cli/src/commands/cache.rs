@@ -1,8 +1,9 @@
 //! `ravum-lang cache status|clean` — inspect or remove `<package>/.ravum/`.
 //!
 //! The cache is entirely derived data; `clean` removes only that directory and
-//! refuses symlinks. There is no automatic GC in Core 1.0: regeneration is
-//! bounded by the package sources and `clean` is the documented eviction.
+//! refuses symlinks. There is no automatic GC in Core 1.0: `build/` keeps one
+//! directory per build identity, so it grows with every built source change,
+//! and `clean` is the documented eviction.
 
 use std::fs;
 use std::path::{Path, PathBuf};

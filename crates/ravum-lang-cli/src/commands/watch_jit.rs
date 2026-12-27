@@ -290,21 +290,29 @@ impl PackageWatch {
     /// loader reports canonical paths, the watched root may be relative).
     fn files(&self) -> Vec<PathBuf> {
         let canonical = |p: PathBuf| p.canonicalize().unwrap_or(p);
-        let mut files: std::collections::BTreeSet<PathBuf> =
-            self.loaded_paths.iter().cloned().map(canonical).collect();
+        let mut files = std::collections::BTreeSet::new();
         files.insert(canonical(self.root.join("ravum.toml")));
-        let mut dirs = vec![self.root.join("src")];
+        // This runs every poll: entries under a canonical directory are already
+        // canonical, so only links and paths outside `src` are resolved again.
+        let mut dirs = vec![canonical(self.root.join("src"))];
         while let Some(d) = dirs.pop() {
             let Ok(rd) = std::fs::read_dir(&d) else {
                 continue;
             };
             for e in rd.flatten() {
                 let p = e.path();
-                if e.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let kind = e.file_type();
+                if kind.as_ref().is_ok_and(|kind| kind.is_dir()) {
                     dirs.push(p);
                 } else if p.extension().is_some_and(|x| x == "rv") {
-                    files.insert(canonical(p));
+                    let link = kind.map_or(true, |kind| kind.is_symlink());
+                    files.insert(if link { canonical(p) } else { p });
                 }
+            }
+        }
+        for path in &self.loaded_paths {
+            if !files.contains(path) {
+                files.insert(canonical(path.clone()));
             }
         }
         files.into_iter().collect()
