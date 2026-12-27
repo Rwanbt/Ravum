@@ -6,7 +6,7 @@ Définir `TMPDIR` hors du dépôt si `/tmp` est petit.
 
 ```sh
 cd benchmarks/agent-productivity
-python3 run.py verify      # l'état initial échoue, la référence passe
+python3 run.py verify      # l'état initial échoue, la référence passe, les mutants échouent
 python3 run.py campaign --runner "python3 runners/fake.py" --model-label fake \
     --reps 2 --out results/dryrun-fake.jsonl   # essai à blanc, PAS un résultat
 G2_RAW_DIR=/chemin/hors-depot/brut python3 run.py campaign --runner "python3 runners/openai_local.py" \

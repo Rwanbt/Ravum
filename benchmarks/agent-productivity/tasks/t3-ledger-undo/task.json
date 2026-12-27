@@ -5,9 +5,28 @@
   {
    "args": [
     "dep:10",
+    "wd:3",
+    "undo",
     "undo"
    ],
-   "stdout": "10\n0\napplied 0\nrejected 0\n",
+   "stdout": "10\n7\n10\n0\napplied 0\nrejected 0\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "dep:5",
+    "wd:9",
+    "undo"
+   ],
+   "stdout": "5\n5\n0\napplied 0\nrejected 1\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "undo",
+    "dep:2"
+   ],
+   "stdout": "0\n2\napplied 1\nrejected 1\n",
    "exit": 0
   }
  ]

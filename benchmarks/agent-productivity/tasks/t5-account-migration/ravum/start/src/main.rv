@@ -1,0 +1,39 @@
+use std::env;
+use std::io;
+use std::string;
+
+struct Account {
+    name: String,
+    euros: i64,
+}
+
+fn load(text: &str) -> Result<Account, Error> {
+    let parts = text.split(":");
+    if parts[0] == "v1" && parts.len() == 3 {
+        let euros = string::parse_i64(&parts[2])?;
+        return Ok(Account { name: parts[1].clone(), euros: euros });
+    }
+    Err(Error::new("unknown record"))
+}
+
+fn main() -> Result<(), Error> {
+    let args = env::args();
+    let mut accounts: Vec<Account> = Vec::new();
+    let mut i: usize = 1;
+    while i < args.len() {
+        accounts.push(load(&args[i])?);
+        i = i + 1;
+    }
+    let mut total: i64 = 0;
+    let mut j: usize = 0;
+    while j < accounts.len() {
+        io::print(&accounts[j].name);
+        io::print(";");
+        io::println(&accounts[j].euros.to_string());
+        total = total + accounts[j].euros;
+        j = j + 1;
+    }
+    io::print("total ");
+    io::println(&total.to_string());
+    Ok(())
+}
