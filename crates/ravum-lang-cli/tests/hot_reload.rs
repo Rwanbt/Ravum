@@ -10,6 +10,7 @@ mod reload_session;
 #[cfg(unix)]
 use reload_session::slow_rustc;
 use reload_session::{Session, COUNTER, WAIT};
+#[cfg(unix)]
 use std::fs;
 use std::io::Write;
 use std::time::Duration;

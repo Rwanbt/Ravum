@@ -38,6 +38,7 @@ fn on(event: &str, action: &str) -> String {
 
 const PANIC: &str = "panic(\"no\")";
 const DIE: &str = "process::exit(1)";
+#[cfg(unix)]
 const HANG: &str = "loop {}";
 
 /// The same journal on a wider schema, with a `migrate` from the narrow one.
