@@ -36,7 +36,7 @@ jobs:
       RUSTDOCFLAGS: -Zsanitizer=address
       ASAN_OPTIONS: detect_stack_use_after_return=0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install a dated nightly (for -Zsanitizer=address)
         uses: dtolnay/rust-toolchain@master
         with:
