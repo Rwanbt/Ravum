@@ -32,10 +32,16 @@ env:
   RUST_BACKTRACE: '1'
 
 jobs:
-  workspace-tests:
-    name: Workspace tests (macOS arm64, stable 1.95.0)
+  # The workspace suite, split by package (tools/ci/test_shards.py) so the jobs
+  # run side by side; each package's tests run exactly once.
+  workspace-shards:
+    name: Workspace test shard (macOS, ${{ matrix.shard }})
     runs-on: macos-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [native, rest]
     steps:
       - uses: actions/checkout@v7
 
@@ -43,6 +49,10 @@ jobs:
         uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
 
       - name: Cache cargo registry and target
         uses: actions/cache@v6
@@ -59,10 +69,34 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Workspace tests
+      - name: Check the shards cover the whole workspace
+        run: python tools/ci/test_shards.py check-macos
+
+      # Tests may run a binary of a package that belongs to the other shard.
+      - name: Build workspace
+        run: cargo build --workspace
+
+      - name: Test shard
         env:
           RAVUM_DIFF_PARALLEL: "1"
-        run: cargo test --workspace -- --test-threads=2
+        run: python tools/ci/test_shards.py run-macos ${{ matrix.shard }}
+
+  # Keeps the name of the former single job. `always()`: a skipped check would
+  # count as success.
+  workspace-tests:
+    name: Workspace tests (macOS arm64, stable 1.95.0)
+    needs: [workspace-shards]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every shard to have succeeded
+        env:
+          RESULT: ${{ needs.workspace-shards.result }}
+        run: |
+          echo "workspace-shards: $RESULT"
+          test "$RESULT" = "success"
 
   conformance:
     name: Conformance corpus (macOS, check ⇒ build contract)
