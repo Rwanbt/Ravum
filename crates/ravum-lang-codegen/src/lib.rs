@@ -21,7 +21,7 @@ pub use emit::Generator;
 
 /// Version of the generator, part of the CLI's deterministic build identity: a
 /// new generator version must never reuse an artifact produced by an older one.
-pub const GENERATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GENERATOR_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+selective-ui.1");
 
 #[derive(Debug, Clone)]
 pub struct GenOptions {

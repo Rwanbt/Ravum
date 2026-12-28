@@ -662,7 +662,19 @@ impl<'a> Emitter<'a> {
             buf.line("#![forbid(unsafe_code)]");
         }
         buf.blank();
-        buf.raw(PRELUDE);
+        // Use the same resolved targets as call lowering, including calls in
+        // helpers and tests. Without UI calls the queue stays empty, so its
+        // lifecycle hooks are identities. NodeId remains a valid signature type.
+        let uses_ui = self.facts().calls.values().any(|target| {
+            matches!(target, CallTarget::BuiltinFn { path }
+                if matches!(builtin_free(path), Some(FreeBuiltin::Ui(_))))
+        });
+        if let Some(core) = crate::prelude::without_ui_queue().filter(|_| !uses_ui) {
+            buf.raw(core);
+            buf.raw("pub fn rv_ui_reset() {}\npub fn rv_ui_finish() {}\n");
+        } else {
+            buf.raw(PRELUDE);
+        }
         buf.raw(ravum_lang_sema::number_parse::RUST_SOURCE);
         buf.blank();
         if let Some(contract) = &self.options.reload {

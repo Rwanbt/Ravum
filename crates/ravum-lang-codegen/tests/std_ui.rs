@@ -343,3 +343,29 @@ fn registry_v2_refusals_keep_the_fixed_panic_text() {
         );
     }
 }
+
+#[test]
+fn node_id_in_a_signature_needs_no_queue() {
+    let source = "fn keep(id: NodeId) -> NodeId { id } fn main() {}";
+    let rust = compile_source(source, &GenOptions::default());
+    assert!(!rust.contains("RV_UI_QUEUE"));
+    assert!(!rust.contains("struct UiQueue"));
+    let run = rustc_run(&rust, "signature-only");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+}
+
+#[test]
+fn ui_call_in_a_helper_still_requires_balanced_events() {
+    let source = r#"
+use std::ui;
+fn open() effects(ui, alloc) {
+    let id = ui::node(1);
+    ui::emit_begin(id);
+}
+fn main() effects(ui, alloc) { open(); }
+"#;
+    let rust = compile_source(source, &GenOptions::default());
+    let run = rustc_run(&rust, "helper-unbalanced");
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stderr, "panic: ui: unbalanced UI event stack\n");
+}

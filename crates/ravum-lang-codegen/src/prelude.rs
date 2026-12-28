@@ -1,4 +1,4 @@
-//! Ravum runtime prelude, embedded verbatim in every generated program.
+//! Ravum runtime prelude, with optional UI queue support.
 //!
 //! OWNER: worker `codegen`. The prelude must compile with `rustc --edition 2021`
 //! without external crates. It defines: panic hook and exit convention, print
@@ -16,7 +16,7 @@
 //! The runtime performs no effect checking and no overflow instrumentation: the
 //! checker decides effects and the CLI compiles with `-C overflow-checks=on`.
 
-/// Runtime prelude source, inserted verbatim after the crate-level attributes.
+/// Complete runtime prelude, including the optional UI queue.
 pub const PRELUDE: &str = concat!(
     r##"// ---------------------------------------------------------------------------
 // Ravum Core 1.0 runtime prelude (generated; do not edit by hand).
@@ -2510,6 +2510,11 @@ where
         );
     }
 }
+
+/// Opaque generational node handle. Ravum cannot read or manufacture its field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NodeId(u64);
+
 "##,
     include_str!("../../ravum-lang-sema/src/ui_runtime_impl.rs"),
     include_str!("ui_prelude.rs"),
@@ -2518,8 +2523,15 @@ where
 /// Shared bounded UI queue, embedded from the canonical sema implementation.
 pub const UI_RUNTIME: &str = ravum_lang_sema::ui_runtime::RUST_SOURCE;
 
-/// Publication wrappers and the opaque Ravum-facing node handle.
+/// Publication wrappers for the opaque node handle defined in the common prelude.
 pub const UI_PRELUDE: &str = include_str!("ui_prelude.rs");
+
+/// Keep the complete runtime if its layout changes.
+pub(crate) fn without_ui_queue() -> Option<&'static str> {
+    PRELUDE
+        .strip_suffix(UI_PRELUDE)
+        .and_then(|prefix| prefix.strip_suffix(UI_RUNTIME))
+}
 
 /// Reload runtime (RFC-E11-HOT-RELOAD), appended after [`PRELUDE`] only when a
 /// program is built with `GenOptions::reload`. Safe Rust only, like the
