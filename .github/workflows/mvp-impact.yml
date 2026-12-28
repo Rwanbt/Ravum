@@ -60,7 +60,7 @@ jobs:
 
     steps:
       - name: Checkout (historique complet pour le merge-base)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -68,7 +68,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.95.0
 
       - name: Install Python (vérification d'intégrité des documents seulement)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -365,12 +365,12 @@ jobs:
       matrix:
         shard: [codegen, cli, rest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust (stable, MSVC)
         uses: dtolnay/rust-toolchain@1.95.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
