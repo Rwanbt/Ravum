@@ -64,6 +64,21 @@ class CiShardTests(unittest.TestCase):
         self.assertIn("python tools/ci/test_shards.py run-macos ${{ matrix.shard }}", text)
         self.assertIn("python tools/ci/test_shards.py check-macos", text)
 
+    def test_the_macos_aggregate_gate_fails_unless_every_shard_succeeded(self) -> None:
+        text = (REPO / ".github" / "workflows" / "macos-qual.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  workspace-tests:\n((?:(?:    .*)?\n)+)", text, re.MULTILINE)
+        self.assertIsNotNone(job)
+        lines = [line.strip() for line in job.group(1).splitlines()]
+        for required in (
+            "name: Workspace tests (macOS arm64, stable 1.95.0)",
+            "needs: [workspace-shards]",
+            "if: always()",
+            "RESULT: ${{ needs.workspace-shards.result }}",
+            'test "$RESULT" = "success"',
+        ):
+            self.assertIn(required, lines)
+        self.assertNotIn("continue-on-error", text)
+
     def test_the_impact_planner_shards_every_dedicated_package_as_heavy(self) -> None:
         planner = (REPO / "tools" / "impact" / "impact.mjs").read_text(encoding="utf-8")
         declared = re.search(r"HEAVY_TEST_PACKAGES = Object\.freeze\(\[(.*?)\]\)", planner)

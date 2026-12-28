@@ -54,17 +54,18 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Cache cargo registry and target
+      # Registry only: the 1-2 GiB `target` caches overflow the 10 GiB repository
+      # quota, and a cold test build on this runner took under 2 minutes.
+      - name: Cache cargo registry
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-macos-qual-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-macos-qual-registry-${{ matrix.shard }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-macos-qual-
+            ${{ runner.os }}-macos-qual-registry-${{ matrix.shard }}-
 
       - name: Check formatting
         run: cargo fmt --all -- --check
