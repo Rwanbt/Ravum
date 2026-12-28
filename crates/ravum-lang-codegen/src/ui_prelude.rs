@@ -4,10 +4,6 @@ thread_local! {
     static RV_UI_QUEUE: std::cell::RefCell<UiQueue> = std::cell::RefCell::new(UiQueue::new());
 }
 
-/// Opaque generational node handle. Ravum cannot read or manufacture its field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct NodeId(u64);
-
 fn rv_ui_error(error: UiError) -> ! {
     panic!("{}", error)
 }
