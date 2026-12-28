@@ -5,67 +5,41 @@ use std::path::{Path, PathBuf};
 
 use crate::util::strip_verbatim;
 
+const SEPARATORS: [char; 2] = ['/', '\\'];
+
 /// Rewrites every absolute path of `message`: one under the package `root`
 /// becomes relative to it, any other one keeps only its file name (as
-/// `util::target_display` does). A path outside those directories that holds a
-/// space is only cut up to the space.
+/// `util::target_display` does). A path outside the package, the home and the
+/// temporary directory that holds a space is only cut up to the space.
 pub fn message(message: &str, root: &Path) -> String {
-    let mut text = message.to_string();
-    for root in &with_rootless(forms(root)) {
-        text = text
-            .replace(&format!("{root}/"), "")
-            .replace(&format!("{root}\\"), "");
-        text = replace_bare(&text, root);
-    }
-    // These may hold spaces: collapse them first so the scan sees one token.
-    let private = ["HOME", "USERPROFILE"]
+    let private: Vec<String> = ["HOME", "USERPROFILE"]
         .iter()
         .filter_map(std::env::var_os)
         .map(PathBuf::from)
-        .chain([std::env::temp_dir()]);
-    for directory in private {
-        for form in with_rootless(forms(&directory)) {
-            let stand_in = if form.starts_with('/') { "/_" } else { "_" };
-            text = text.replace(&form, stand_in);
-        }
-    }
-    file_names(&text)
+        .chain([std::env::temp_dir()])
+        .flat_map(|directory| spellings(&directory))
+        .collect();
+    rewrite(message, &spellings(root), &private)
 }
 
-/// The package directory quoted on its own becomes `.`; a sibling that only
-/// shares its prefix (`<root>-lib`) is left to the scan.
-fn replace_bare(text: &str, root: &str) -> String {
-    let mut parts = text.split(root);
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let sibling = part.starts_with(|c: char| c.is_alphanumeric() || "_-".contains(c));
-        out.push_str(if sibling { root } else { "." });
-        out.push_str(part);
-    }
-    out
-}
-
-/// The absolute spellings of a directory, longest first. Empty for a filesystem
-/// root, which must not be replaced.
-fn forms(directory: &Path) -> Vec<String> {
-    let mut forms: Vec<String> = [
+/// Both absolute forms of a directory; none for a filesystem root.
+fn spellings(directory: &Path) -> Vec<String> {
+    let absolute = [
         std::path::absolute(directory).ok(),
         std::fs::canonicalize(directory).ok(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|path| strip_verbatim(&path))
-    .filter(|path| path.parent().is_some())
-    .map(|path| {
-        path.display()
-            .to_string()
-            .trim_end_matches(['/', '\\', '.'])
-            .to_string()
-    })
-    .collect();
-    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+    ];
+    let mut forms: Vec<String> = absolute
+        .into_iter()
+        .flatten()
+        .map(|path| strip_verbatim(&path))
+        .filter(|path| path.parent().is_some())
+        .map(|path| {
+            let shown = path.display().to_string();
+            shown.trim_end_matches(['/', '\\', '.']).to_string()
+        })
+        .collect();
     forms.dedup();
-    forms
+    with_rootless(forms)
 }
 
 /// `lld` quotes debug-info paths without their leading `/`: add those spellings,
@@ -81,98 +55,180 @@ fn with_rootless(mut forms: Vec<String>) -> Vec<String> {
     forms
 }
 
-fn file_names(text: &str) -> String {
+fn rewrite(text: &str, roots: &[String], private: &[String]) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = absolute_start(&out, rest) {
-        out.push_str(&rest[..start]);
-        let tail = &rest[start..];
-        // Skip a verbatim prefix and a drive, whose `:` is not the end of the path.
-        let verbatim = if tail.starts_with(r"\\?\") { 4 } else { 0 };
-        let drive = if tail[verbatim..].chars().nth(1) == Some(':') {
-            2
-        } else {
-            0
-        };
-        let skip = verbatim + drive;
-        let end = tail[skip..]
-            .find(|c: char| c.is_whitespace() || "\"'`:,;()[]<>".contains(c))
-            .map_or(tail.len(), |end| end + skip);
-        let path = tail[..end].trim_end_matches(['/', '\\', '.']);
-        out.push_str(path.rsplit(['/', '\\']).next().unwrap_or(""));
-        out.push_str(&tail[path.len()..end]);
-        rest = &tail[end..];
+    let mut copied = 0;
+    for (index, _) in text.char_indices() {
+        if index < copied || !may_start_path(&text[..index]) {
+            continue;
+        }
+        if let Some((length, stand_in)) = replacement(&text[index..], roots, private) {
+            out.push_str(&text[copied..index]);
+            out.push_str(stand_in);
+            copied = index + length;
+        }
     }
-    out.push_str(rest);
+    out.push_str(&text[copied..]);
     out
 }
 
-/// Byte offset in `rest` of the next absolute path; `before` is the text that
-/// precedes `rest`.
-fn absolute_start(before: &str, rest: &str) -> Option<usize> {
-    rest.char_indices().map(|(index, _)| index).find(|&index| {
-        let mut previous = rest[..index].chars().rev().chain(before.chars().rev());
-        let (last, second) = (previous.next(), previous.next());
-        // `-L/dir`: a linker flag glued to its directory.
-        let flag = second == Some('-') && matches!(last, Some('L' | 'I' | 'B'));
-        let boundary =
-            flag || last.is_none_or(|c| !(c.is_alphanumeric() || "._-~/\\}".contains(c)));
-        let mut next = rest[index..].chars();
-        let unix = next.clone().next() == Some('/')
-            && next
-                .clone()
-                .nth(1)
-                .is_some_and(|c| c != '/' && !c.is_whitespace());
-        let first = next.next();
-        let windows = (first.is_some_and(|c| c.is_ascii_alphabetic())
-            && next.next() == Some(':')
-            && matches!(next.next(), Some('\\' | '/')))
-            || rest[index..].starts_with("\\\\");
-        boundary && (unix || windows)
-    })
+/// A path never starts inside a word, a relative path or a URL. `-L/dir` is a
+/// linker flag glued to its directory.
+fn may_start_path(before: &str) -> bool {
+    ["-L", "-I", "-B"].iter().any(|flag| before.ends_with(flag))
+        || before
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || "._-~/\\}>".contains(c)))
+}
+
+/// What ends a path quoted in a message, besides white space.
+fn is_delimiter(c: char) -> bool {
+    "\"'`:,;()[]<>\n\r\t".contains(c)
+}
+
+/// The text after a known directory shows it was the whole name, not the start
+/// of a sibling such as `proj.bak` or `proj copy`.
+fn ends_name(after: &str) -> bool {
+    after.starts_with(SEPARATORS) || after.chars().next().is_none_or(is_delimiter)
+}
+
+/// The length of the path starting `rest` and what stands for it.
+fn replacement<'a>(
+    rest: &'a str,
+    roots: &[String],
+    private: &[String],
+) -> Option<(usize, &'a str)> {
+    let known = |directories: &[String]| {
+        directories
+            .iter()
+            .find(|d| rest.strip_prefix(d.as_str()).is_some_and(ends_name))
+            .map(String::len)
+    };
+    if let Some(length) = known(roots) {
+        return Some(if rest[length..].starts_with(SEPARATORS) {
+            (length + 1, "")
+        } else {
+            (length, ".")
+        });
+    }
+    // A private directory may hold spaces: the path ends after it, not in it.
+    let private = known(private);
+    let skip = match private {
+        Some(length) => length,
+        None => absolute_prefix(rest)?,
+    };
+    let end = rest[skip..]
+        .find(|c: char| c.is_whitespace() || is_delimiter(c))
+        .map_or(rest.len(), |end| skip + end);
+    let path = rest[..end].trim_end_matches(['/', '\\', '.']);
+    if private == Some(path.len()) {
+        return Some((path.len(), "_"));
+    }
+    // `/name` alone (or `/=`, `/2`) names nothing private.
+    if rest.starts_with('/') && path.rfind('/') == Some(0) {
+        return None;
+    }
+    Some((path.len(), path.rsplit(SEPARATORS).next().unwrap_or("")))
+}
+
+/// For an absolute path, the length of its start that may hold a `:`.
+fn absolute_prefix(rest: &str) -> Option<usize> {
+    let drive = |text: &str| {
+        let bytes = text.as_bytes();
+        bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\')
+    };
+    if let Some(after) = rest.strip_prefix(r"\\?\") {
+        Some(if drive(after) { 6 } else { 4 })
+    } else if drive(rest) || rest.starts_with(r"\\") {
+        Some(2)
+    } else {
+        let after = rest.strip_prefix('/')?;
+        (!after.starts_with(['/', '*'])).then_some(0)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn absolute_paths_keep_their_file_name() {
-        for (input, expected) in [
-            ("cannot find `/opt/x/bin/rustc`", "cannot find `rustc`"),
-            ("\"/usr/lib/a.o\" \"-L/usr/lib\"", "\"a.o\" \"-Llib\""),
-            ("--> /a/b/main.rs:3:7", "--> main.rs:3:7"),
-            ("native=/a/b,/c/d/", "native=b,d/"),
-            (r"at C:\Users\me\x.rs:1", "at x.rs:1"),
-            (r"at \\?\C:\Users\me\x.obj", "at x.obj"),
-        ] {
-            assert_eq!(file_names(input), expected, "{input}");
+    /// Root `/srv/w/proj`, home `/home/u`, temporary directory `/var/tmp`.
+    fn clean(text: &str) -> String {
+        let forms = |dirs: &[&str]| with_rootless(dirs.iter().map(|d| d.to_string()).collect());
+        rewrite(
+            text,
+            &forms(&["/srv/w/proj"]),
+            &forms(&["/home/u", "/var/tmp"]),
+        )
+    }
+
+    fn check(cases: &[(&str, &str)]) {
+        for (input, expected) in cases {
+            assert_eq!(clean(input), *expected, "{input}");
         }
     }
 
     #[test]
-    fn other_text_is_untouched() {
-        let text = "see https://doc.rust-lang.org/x, a / b, src/main.rv:1:2, \
-                    \"quoted\" \\ back\nsecond // line";
-        assert_eq!(file_names(text), text);
+    fn paths_under_the_package_become_relative() {
+        check(&[
+            (
+                "cannot create `/srv/w/proj/.ravum/bin`",
+                "cannot create `.ravum/bin`",
+            ),
+            ("in /srv/w/proj: no", "in .: no"),
+            ("(srv/w/proj/gen/main.rs:7)", "(gen/main.rs:7)"),
+        ]);
     }
 
     #[test]
-    fn package_paths_become_relative_even_with_spaces() {
-        let root = std::env::temp_dir().join("a package");
-        let shown = strip_verbatim(&root).display().to_string();
-        assert_eq!(
-            message(&format!("cannot create `{shown}/.ravum/bin`"), &root),
-            "cannot create `.ravum/bin`"
-        );
-        assert_eq!(message(&format!("in {shown}: no"), &root), "in .: no");
-        let sibling = std::env::temp_dir().join("proj");
-        let near = strip_verbatim(&sibling).display().to_string();
-        assert_eq!(message(&format!("`{near}-lib/x.a`"), &sibling), "`x.a`");
-        let rootless = shown.trim_start_matches('/');
-        assert_eq!(
-            message(&format!("({rootless}/gen/main.rs:7)"), &root),
-            "(gen/main.rs:7)"
-        );
+    fn other_absolute_paths_keep_their_file_name() {
+        check(&[
+            ("cannot find `/opt/x/bin/rustc`", "cannot find `rustc`"),
+            ("\"/usr/lib/a.o\" \"-L/usr/lib\"", "\"a.o\" \"-Llib\""),
+            ("--> /a/b/main.rs:3:7", "--> main.rs:3:7"),
+            ("native=/a/b,/c/d/", "native=b,d/"),
+            ("(home/u/.cargo/x.rs:1)", "(x.rs:1)"),
+            ("home is /home/u: no", "home is _: no"),
+            (r"at C:\Users\me\x.rs:1", "at x.rs:1"),
+            (r"at \\?\C:\Users\me\x.obj", "at x.obj"),
+        ]);
+    }
+
+    #[test]
+    fn relative_paths_are_not_cut() {
+        check(&[
+            ("src/tmp/x.rs", "src/tmp/x.rs"),
+            ("src/home/u/x.rs", "src/home/u/x.rs"),
+            (".ravum/var/tmp/a", ".ravum/var/tmp/a"),
+        ]);
+    }
+
+    #[test]
+    fn urls_are_untouched() {
+        let url = "see https://h.io/srv/w/proj/x and https://h.io/home/u/y";
+        check(&[(url, url)]);
+    }
+
+    #[test]
+    fn a_sibling_of_the_package_is_not_the_package() {
+        check(&[
+            ("/srv/w/proj.bak/src/a.rs", "a.rs"),
+            ("/srv/w/proj-lib/x.a", "x.a"),
+            ("/srv/w/proj copy/a.rs", "proj copy/a.rs"),
+        ]);
+    }
+
+    #[test]
+    fn operators_and_comments_are_untouched() {
+        let code = "a /= 2; /* c */ b / c // d\n\"quoted\" \\ back";
+        check(&[(code, code)]);
+    }
+
+    #[test]
+    fn a_non_ascii_verbatim_drive_does_not_panic() {
+        check(&[(r"\\?\€:", "€:"), (r"\\?\é", "é")]);
     }
 }

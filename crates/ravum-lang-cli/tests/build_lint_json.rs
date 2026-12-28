@@ -116,7 +116,7 @@ fn lint_json_fails_on_denied_warning_and_on_error() {
 fn usage_errors_keep_stdout_empty() {
     let package = Package::new(CLEAN);
     for args in [
-        &["lint", ".", "--json", "--deny", "W-NOPE"][..],
+        &["lint", ".", "--json", "--deny", "NOPE"][..],
         &["lint", ".", "--json", "--sarif"][..],
         &["build", ".", "--json", "--nope"][..],
     ] {
