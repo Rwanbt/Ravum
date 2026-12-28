@@ -433,7 +433,7 @@ fn warm_ir_equals_cold_ir_across_syntax_errors_and_refusals() {
         base.clone(),
     ];
     let mut warm = RetainedCheck::default();
-    let mut accepted = 0;
+    let (mut accepted, mut reusing) = (0, 0);
     for (step, text) in edits.iter().enumerate() {
         let had_state = warm.is_warm();
         let got = compile_incremental(text, Some("check"), &mut warm, &mut Stages::from_env());
@@ -446,10 +446,15 @@ fn warm_ir_equals_cold_ir_across_syntax_errors_and_refusals() {
         assert_eq!(got, cold, "step {step}");
         assert!(!had_state || warm.is_warm(), "state dropped at step {step}");
         accepted += usize::from(got.is_ok());
+        reusing += usize::from(got.is_ok() && warm.reused_bodies() > 0);
     }
     // All but the two syntax errors and the three edits that use a removed
     // function, field or generic: the comparison is not between two refusals.
     assert_eq!(accepted, edits.len() - 5, "accepted {accepted}");
+    // The equality above also covers IR built from reused facts.
+    assert!(reusing >= 4, "accepted versions reusing bodies: {reusing}");
+    // The last edit removes a leading comment: every body is reused.
+    assert_eq!(warm.reused_bodies(), 4);
 }
 
 #[cfg(unix)]

@@ -14,6 +14,11 @@
 alternances avant/après par taille, 160 éditions par binaire. La détection du
 changement (poll) n'est pas comprise.
 
+Binaire « avant » : `334f6438`, arbre propre. Binaire « après » : arbre alors
+non commité, dont le code produit est celui de `c6e949ca`. Les données brutes
+et le script de mesure ne sont pas archivés (dossier temporaire supprimé) :
+seuls les résumés ci-dessous subsistent.
+
 ## Mesures (p50 / p95, ms)
 
 | Taille | Binaire | load | check | lower | publish | total |
@@ -30,8 +35,10 @@ changement (poll) n'est pas comprise.
 `adopt` et `run` (inchangés) sont compris dans le total.
 
 - **36k** : total −27 ms en médiane (−13 %), `check` −14 ms. `lower` et
-  `publish`, dont le code ne change pas, baissent aussi ; la cause (moins de
-  mémoire vivante) est une hypothèse non mesurée.
+  `publish`, dont le code ne change pas, baissent aussi. Explication probable,
+  déduite du code et non mesurée : les étapes incluent des destructions, et
+  celles des anciennes copies (état précédent dans `lower`, programme et faits
+  dans `publish`) sont supprimées ou déplacées vers `check`.
 - **1k, 5k, Ledger** : pas de gain mesurable sur le total.
 
 ## Cause
@@ -54,7 +61,8 @@ Preuves : `package_cold_warm.rs` compare ce mode à une vérification complète
 `warm_ir_equals_cold_ir_across_syntax_errors_and_refusals` compare l'IR tiède
 et fraîche avec ajout et suppression de fonctions, types et génériques. Ce
 dernier test était sans effet : ses programmes (`T: Copy`) étaient tous
-refusés. Il exige maintenant 11 versions acceptées sur 16.
+refusés. Il exige maintenant 11 versions acceptées sur 16, dont au moins 4
+avec des corps réemployés.
 
 ## Suite, non faite (taille L)
 

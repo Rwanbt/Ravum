@@ -353,6 +353,7 @@ pub fn check_package(
 pub struct RetainedCheck {
     state: Option<PackageState>,
     facts: Option<Facts>,
+    reused: usize,
 }
 
 impl RetainedCheck {
@@ -370,12 +371,18 @@ impl RetainedCheck {
         let (result, state, stats, _) =
             check_package_with_facts(self.state.as_ref(), facts, program, sources, options);
         self.state = Some(state);
+        self.reused = stats.reused_bodies;
         (result, stats)
     }
 
     /// Give back the facts of the last successful check once consumed.
     pub fn keep(&mut self, facts: Facts) {
         self.facts = Some(facts);
+    }
+
+    /// Bodies the last check took from the previous one.
+    pub fn reused_bodies(&self) -> usize {
+        self.reused
     }
 
     /// Whether a previous check left something to start from.
