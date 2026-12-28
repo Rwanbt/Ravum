@@ -11,6 +11,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - `ravum-daemon` refuses a request line longer than 16 MiB (DEC-1226-2).
 
 ### Added
+- `.to_string()` on `str` and `String` (effect `alloc`); `expr;` discards a
+  value that cannot hold an error; `let _ = expr;` as in Rust (DEC-1227-3).
 - Experimental, off by default (RFC-JIT-HEAP-STATE, `PROPOSED`):
   `HotEngine::start_experimental_heap_state` lets a JIT `HostCall` `State`
   keep `String`/`Vec` across calls, hot swaps and migrations.

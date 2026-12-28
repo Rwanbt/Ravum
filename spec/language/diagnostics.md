@@ -122,7 +122,7 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-TYP-DEPTH` | types | type imbriqué sur plus de 100 niveaux (TYP-1.7) |
 | `E-TYP-SIZE` | types | type de plus de 1000 composants (TYP-1.8) |
 | `E-TYP-IF-NO-ELSE` | types | `if` sans `else` utilisé en valeur |
-| `E-TYP-STATEMENT-VALUE` | types | expression non-`()` en position d'instruction |
+| `E-TYP-STATEMENT-VALUE` | types | valeur non-`()` abandonnée là où ce n'est pas permis (EXPR-5.6, EXPR-5.12) |
 | `E-TYP-NONEXHAUSTIVE` | types | `match` non exhaustif (enum, `bool`, `Option`, `Result`) |
 | `E-TYP-TRY` | types | `?` hors contexte compatible |
 | `E-TYP-RETURN` | types | `return` sans valeur dans une fonction non-`()`, ou valeur incompatible |

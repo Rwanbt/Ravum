@@ -301,6 +301,11 @@ impl<'a> OwnChecker<'a> {
     pub(super) fn check_let(&mut self, l: &ravum_lang_syntax::ast::LetStmt, stmt_span: Span) {
         let mut init_static = false;
         let has_init = l.init.is_some();
+        // EXPR-5.13: `let _ = e;` never moves a place; a value dies at once.
+        if let (PatKind::Wild, Some(init)) = (&l.pat.kind, &l.init) {
+            self.eval_compared(init);
+            return;
+        }
         if let Some(init) = &l.init {
             self.eval_value(init);
             init_static = self.is_static_ref(init);

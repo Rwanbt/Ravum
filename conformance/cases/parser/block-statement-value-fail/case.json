@@ -4,5 +4,5 @@
   "expect_codes": [
     "E-TYP-STATEMENT-VALUE"
   ],
-  "notes": "F-SYN-016 (G-6.5): a non-`()` expression in statement position (`1;`) is E-TYP-STATEMENT-VALUE."
+  "notes": "F-SYN-016 (G-6.5): a non-`()` block without `;` in statement position is E-TYP-STATEMENT-VALUE."
 }

@@ -346,6 +346,7 @@ impl String /* et Str */ {
     pub fn push_str(&mut self, s: &str) effects(alloc)
     pub fn push(&mut self, c: char) effects(alloc)
     pub fn clone(&self) -> String effects(alloc)
+    pub fn to_string(&self) -> String effects(alloc)
     pub fn trim(&self) -> String effects(alloc)
     pub fn to_uppercase(&self) -> String effects(alloc)
     pub fn to_lowercase(&self) -> String effects(alloc)
@@ -379,7 +380,7 @@ impl String /* et Str */ {
 | STD-9.8 | `replace(from, to)` remplace **toutes** les occurrences non chevauchantes de `from` ; `from` vide insère `to` entre chaque caractère (même comportement que Rust `str::replace`). | MUST |
 | STD-9.9 | `lines()` découpe sur `\n` (et `\r\n`), **sans** le terminateur ; une dernière ligne vide après un `\n` final n'est **pas** produite ; rend `Vec<String>` possédé. | MUST |
 | STD-9.10 | `parse_i64`/`parse_f64` sont les méthodes équivalentes à [`std::string`](#7-stdstring) : mêmes règles exactes. | MUST |
-| STD-9.11 | **Aucune autre méthode** n'existe que celles de ce paragraphe (liste fermée, amendée par RFC-UI-LANG-1 P4 qui ajoute `find`, `split`, `strip_prefix`, `strip_suffix`, `substring`, `chars`, `is_char_boundary` ; `join` est une fonction de `std::string`, STD-7.7) : pas de `bytes`, `char_indices`, `to_string` (les primitives l'ont, pas le texte : utiliser `clone`/`from`), `insert`, `remove`, `rfind`, `char_at`, `repeat`, `clear`, `with_capacity`, `truncate`, `pop`, `as_bytes`. Utilisation → `E-RES-UNKNOWN`. | MUST |
+| STD-9.11 | **Aucune autre méthode** n'existe que celles de ce paragraphe (liste fermée, amendée par RFC-UI-LANG-1 P4 qui ajoute `find`, `split`, `strip_prefix`, `strip_suffix`, `substring`, `chars`, `is_char_boundary` ; `join` est une fonction de `std::string`, STD-7.7) : pas de `bytes`, `char_indices`, `to_owned`, `insert`, `remove`, `rfind`, `char_at`, `repeat`, `clear`, `with_capacity`, `truncate`, `pop`, `as_bytes`. Utilisation → `E-RES-UNKNOWN`. | MUST |
 | STD-9.12 | Un `String` n'est **pas** indexable (`s[0]` → `E-TYP-INDEX`) et n'a **pas** d'itérateur. | MUST |
 | STD-9.13 | `find(pat)` rend `Some(i)`, `i` l'indice en **octets** du début de la première occurrence de `pat` (comparaison d'octets, STD-9.7), ou `None`. `pat` vide rend `Some(0)`. Jamais d'indice sentinelle. | MUST |
 | STD-9.14 | `split(sep)` rend les morceaux entre les occurrences non chevauchantes de `sep`, dans l'ordre, **chaînes vides comprises** : `"a,,b"` donne `["a", "", "b"]`, `""` donne `[""]`, `",a,"` donne `["", "a", ""]`. Un `sep` vide **panique** avec le texte `empty separator` (écart volontaire avec Rust, qui coupe entre chaque caractère ; `chars()` couvre ce besoin). | MUST |
@@ -388,6 +389,7 @@ impl String /* et Str */ {
 | STD-9.17 | `chars()` rend les **points de code** Unicode du texte, dans l'ordre (ni graphèmes, ni normalisation) ; `chars().len()` peut différer de `len()`. | MUST |
 | STD-9.18 | `is_char_boundary(i)` vaut `true` si `i == 0`, si `i == len()`, ou si l'octet `i` commence un caractère UTF-8 ; `false` pour `i > len()` (jamais de panic). | MUST |
 | STD-9.19 | Les positions rendues par `find` et `len` sont des frontières de caractère : `substring(0, i)` après `find` ne panique jamais. Les opérations P4 rendent des copies possédées (STD-9.1) ; les deux voies d'exécution (rustc, IR/JIT) donnent le même résultat et les mêmes panics. | MUST |
+| STD-9.20 | `to_string()` sur `str` et `String` rend une copie possédée, avec la sémantique de `String::from` / `clone` (effet `alloc`, DEC-1227-3). Ce n'est pas un trait générique : un type utilisateur ou un conteneur ne l'a pas. | MUST |
 
 ```rv
 // POSITIF (tiré de examples/stats et tests-demo)

@@ -460,6 +460,23 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         }
         self.report_type_depth();
         self.report_late_type_size();
+        // A later push can still constrain the element of an earlier pop.
+        for (id, span) in std::mem::take(&mut self.discards) {
+            let resolved = &self.facts.expr_types[&id];
+            if may_lose_error(self.world, self.facts, resolved) {
+                self.error_note(
+                    "E-TYP-STATEMENT-VALUE",
+                    span,
+                    format!(
+                        "value of type `{resolved}` discarded by a statement: it may hold an \
+                             error"
+                    ),
+                    "handle it (`match`, `?` or `.await`), or discard it explicitly with \
+                         `let _ = ...;`",
+                    None,
+                );
+            }
+        }
         for index in unresolved {
             let span = self.var_spans.get(index).copied().unwrap_or(Span::dummy());
             self.error(
@@ -1059,23 +1076,19 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             }
             StmtKind::Expr { expr, semi } => {
                 let ty = self.check_expr(expr, None);
-                if *semi && !matches!(ty, Type::Unit | Type::Never | Type::Error) {
-                    let message =
-                        format!("expression of type `{ty}` used as a statement; expected `()`");
-                    // A borrowed view cannot be bound by `let`: no advice then.
-                    if ty.to_string().contains('&') {
-                        self.error("E-TYP-STATEMENT-VALUE", expr.span, message);
-                    } else {
-                        self.error_note(
-                            "E-TYP-STATEMENT-VALUE",
-                            expr.span,
-                            message,
-                            "to discard the value, bind it to a name starting with `_`: \
-                             `let _ignored = ...;` (`let _ = ...` is not accepted); to use it, \
-                             bind it to a name and read that name",
-                            None,
-                        );
-                    }
+                // EXPR-5.6 (DEC-1227-3): `expr;` discards its value, unless
+                // that could silently lose an error.
+                let resolved = self.resolve_vars(&ty);
+                if !*semi && !matches!(resolved, Type::Unit | Type::Never | Type::Error) {
+                    self.error_note(
+                        "E-TYP-STATEMENT-VALUE",
+                        expr.span,
+                        format!("block of type `{resolved}` used as a statement; expected `()`"),
+                        "add `;` after it to discard the value",
+                        None,
+                    );
+                } else if *semi {
+                    self.discards.push((expr.id, expr.span));
                 }
                 ty
             }
@@ -1092,22 +1105,17 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.bind_local(&name.name, ty.clone(), *mutable, deferred, pat.span);
                 self.facts.pat_types.insert(pat.id, ty.clone());
             }
-            other => {
-                let note = match other {
-                    PatKind::Wild => {
-                        "to discard a value, write `let _ignored = ...;`: a name starting with `_` \
-                         is never reported as unused (the value is moved into it unless it is `Copy`)"
-                    }
-                    _ => {
-                        "bind the whole value to one name, then read its parts from that name \
-                         (`.0`, `.1` or a field)"
-                    }
-                };
+            // DEC-1227-3: `let _ = e;` binds nothing.
+            PatKind::Wild if !deferred => {
+                self.facts.pat_types.insert(pat.id, ty.clone());
+            }
+            _ => {
                 self.error_note(
                     "E-PARSE-EXPECTED",
                     pat.span,
-                    "`let` binds exactly one identifier in Core 1.0",
-                    note,
+                    "`let` binds exactly one identifier (or `_` with a value) in Core 1.0",
+                    "bind the whole value to one name, then read its parts from that name \
+                     (`.0`, `.1` or a field)",
                     None,
                 );
                 self.facts.pat_types.insert(pat.id, ty.clone());

@@ -65,79 +65,35 @@ fn builds(tag: &str, source: &str) {
 }
 
 #[test]
-fn to_string_on_a_literal() {
+fn to_owned_on_text() {
     let program = |value: &str| {
         format!("use std::io;\nfn main() {{\n    let t = {value};\n    io::println(&t);\n}}\n")
     };
     refused(
-        "literal",
-        &program("\"gold\".to_string()"),
+        "to-owned",
+        &program("\"gold\".to_owned()"),
         "E-RES-UNKNOWN",
-        &["String::from(text)"],
+        &[".to_string()"],
     );
-    builds("literal", &program("String::from(\"gold\")"));
+    builds("to-owned", &program("\"gold\".to_string()"));
 }
 
 #[test]
-fn to_string_on_text_and_on_a_string() {
-    let program = |first: &str, second: &str| {
-        format!(
-            "use std::io;\nfn copy(s: &str) -> String effects(alloc) {{\n    {first}\n}}\n\
-             fn main() {{\n    let a = copy(\"x\");\n    let b = {second};\n    \
-             io::println(&a);\n    io::println(&b);\n}}\n"
-        )
-    };
-    refused(
-        "str",
-        &program("s.to_string()", "a.clone()"),
-        "E-RES-UNKNOWN",
-        &["String::from(text)"],
-    );
-    refused(
-        "owned",
-        &program("String::from(s)", "a.to_string()"),
-        "E-RES-UNKNOWN",
-        &[".clone()"],
-    );
-    builds("text", &program("String::from(s)", "a.clone()"));
-}
-
-#[test]
-fn unused_value_as_a_statement() {
+fn a_result_discarded_by_a_statement() {
     let program = |statement: &str| {
         format!(
-            "fn main() {{\n    let mut ops: Vec<String> = Vec::new();\n    \
-             ops.push(String::from(\"a\"));\n    {statement}\n}}\n"
+            "fn parse() -> Result<i64, String> effects(alloc) {{\n    \
+             Result::Err(\"no\".to_string())\n}}\n\
+             fn main() {{\n    {statement}\n}}\n"
         )
     };
     refused(
-        "statement",
-        &program("ops.pop();"),
+        "result",
+        &program("parse();"),
         "E-TYP-STATEMENT-VALUE",
-        &["let _ignored = ...;"],
+        &["let _ = ...;"],
     );
-    builds("statement", &program("let _ignored = ops.pop();"));
-    builds(
-        "statement-used",
-        &program("let last = ops.pop();\n    let _ignored = last.is_some();"),
-    );
-}
-
-#[test]
-fn wildcard_let() {
-    let program = |binding: &str| {
-        format!(
-            "fn main() {{\n    let mut ops: Vec<i64> = Vec::new();\n    ops.push(1);\n    \
-             {binding} = ops.pop();\n    {binding}2 = ops.len();\n}}\n"
-        )
-    };
-    refused(
-        "wildcard",
-        "fn main() {\n    let _ = 1;\n}\n",
-        "E-PARSE-EXPECTED",
-        &["let _ignored = ...;"],
-    );
-    builds("wildcard", &program("let _ignored"));
+    builds("result", &program("let _ = parse();"));
 }
 
 #[test]

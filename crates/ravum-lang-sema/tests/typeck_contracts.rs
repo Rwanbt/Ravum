@@ -373,7 +373,8 @@ fn non_unit_expression_statement_is_e_typ_statement_value() {
     expect_code(
         r#"
 fn f() {
-    1 + 1;
+    if true { 1 } else { 2 }
+    return;
 }
 "#,
         "E-TYP-STATEMENT-VALUE",

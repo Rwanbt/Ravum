@@ -1,0 +1,6 @@
+{
+  "id": "run/text-to-string",
+  "mode": "run-pass",
+  "stdout_contains": "gold\ngold\ngold\n",
+  "notes": "F-STD-046 (STD-9.20): `to_string` copies `str` and `String`; the source stays usable."
+}
