@@ -60,6 +60,8 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Workspace tests
+        env:
+          RAVUM_DIFF_PARALLEL: "1"
         run: cargo test --workspace -- --test-threads=2
 
   conformance:
