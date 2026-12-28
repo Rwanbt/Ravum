@@ -39,12 +39,18 @@ fn spellings(directory: &Path) -> Vec<String> {
         })
         .collect();
     forms.dedup();
-    with_rootless(forms)
+    variants(forms)
 }
 
-/// `lld` quotes debug-info paths without their leading `/`: add those spellings,
-/// unless one is too short (`tmp`) to be told from a relative path.
-fn with_rootless(mut forms: Vec<String>) -> Vec<String> {
+/// The other ways a tool quotes a directory. `lld` drops the leading `/` of
+/// debug-info paths (unless the rest is too short, such as `tmp`, to be told
+/// from a relative path); a Debug-formatted Windows path doubles every `\`.
+fn variants(mut forms: Vec<String>) -> Vec<String> {
+    let doubled: Vec<String> = forms
+        .iter()
+        .filter(|form| form.contains('\\'))
+        .map(|form| form.replace('\\', r"\\"))
+        .collect();
     let rootless: Vec<String> = forms
         .iter()
         .filter_map(|form| form.strip_prefix('/'))
@@ -52,6 +58,7 @@ fn with_rootless(mut forms: Vec<String>) -> Vec<String> {
         .map(str::to_string)
         .collect();
     forms.extend(rootless);
+    forms.extend(doubled);
     forms
 }
 
@@ -106,8 +113,10 @@ fn replacement<'a>(
             .map(String::len)
     };
     if let Some(length) = known(roots) {
-        return Some(if rest[length..].starts_with(SEPARATORS) {
-            (length + 1, "")
+        let after = &rest[length..];
+        let inside = after.trim_start_matches(SEPARATORS);
+        return Some(if inside.len() < after.len() {
+            (rest.len() - inside.len(), "")
         } else {
             (length, ".")
         });
@@ -157,7 +166,7 @@ mod tests {
 
     /// Root `/srv/w/proj`, home `/home/u`, temporary directory `/var/tmp`.
     fn clean(text: &str) -> String {
-        let forms = |dirs: &[&str]| with_rootless(dirs.iter().map(|d| d.to_string()).collect());
+        let forms = |dirs: &[&str]| variants(dirs.iter().map(|d| d.to_string()).collect());
         rewrite(
             text,
             &forms(&["/srv/w/proj"]),
@@ -225,6 +234,51 @@ mod tests {
     fn operators_and_comments_are_untouched() {
         let code = "a /= 2; /* c */ b / c // d\n\"quoted\" \\ back";
         check(&[(code, code)]);
+    }
+
+    /// `USERPROFILE=C:\Users\John Smith`, with `TEMP` below it.
+    fn clean_windows(text: &str) -> String {
+        let forms = |dir: &str| variants(vec![dir.to_string()]);
+        let mut private = forms(r"C:\Users\John Smith");
+        private.extend(forms(r"C:\Users\John Smith\AppData\Local\Temp"));
+        rewrite(text, &forms(r"C:\Users\John Smith\proj"), &private)
+    }
+
+    #[test]
+    fn debug_formatted_windows_paths_hide_the_user_name() {
+        for (input, expected) in [
+            (
+                r#""C:\\Users\\John Smith\\proj\\.ravum\\x.exe""#,
+                r#"".ravum\\x.exe""#,
+            ),
+            (
+                r#""/OUT:C:\\Users\\John Smith\\proj\\.ravum\\x.exe""#,
+                r#""/OUT:.ravum\\x.exe""#,
+            ),
+            (
+                r#""C:\\Users\\John Smith\\AppData\\Local\\Temp\\rustcA\\symbols.o""#,
+                r#""symbols.o""#,
+            ),
+            (r#""C:\\Users\\John Smith\\.cargo\\a.lib""#, r#""a.lib""#),
+            (r#""C:\\Users\\John Smith""#, r#""_""#),
+        ] {
+            assert_eq!(clean_windows(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn plain_windows_paths_are_rewritten_as_before() {
+        for (input, expected) in [
+            (r"C:\Users\John Smith\proj\.ravum\x.exe", r".ravum\x.exe"),
+            (r"/OUT:C:\Users\John Smith\proj\x.exe", "/OUT:x.exe"),
+            (
+                r"C:\Users\John Smith\AppData\Local\Temp\s\symbols.o",
+                "symbols.o",
+            ),
+            (r"in C:\Users\John Smith\proj: no", "in .: no"),
+        ] {
+            assert_eq!(clean_windows(input), expected, "{input}");
+        }
     }
 
     #[test]
