@@ -96,3 +96,11 @@ python3 -IB summarize_verified.py verified-2026-12-28/raw.jsonl
   sortie, changement de clé, corruption, interruption et concurrence ;
   mutations réelles des trois fichiers, ajout, lien et cache préexistant.
   Ces tests ne qualifient ni un système hostile ni un cache exécutable.
+
+## Suivi après #413 — oracle de publication
+
+Le générateur privé du manifeste accepte désormais un instant injecté ;
+la CLI utilise toujours l’horloge réelle. Un test compare tous les octets à
+une référence fixe avec bibliothèque native synthétique. Ce contrôle unitaire
+ne démontre ni la reproductibilité de deux builds réels ni la sûreté du
+réemploi. Les mesures et refus ci-dessus restent ceux de la campagne initiale.

@@ -1230,6 +1230,7 @@ pub fn compile_program_with_timings(
         is_library,
         &file_name,
         &frontend.pkg.natives,
+        SystemTime::now(),
     );
     util::write_bytes_atomic(&manifest, manifest_json.as_bytes()).map_err(BuildError::Write)?;
     // Build verdict: the trusted base of this artifact (extern assumptions,
@@ -1258,8 +1259,9 @@ fn build_manifest(
     is_library: bool,
     file_name: &str,
     natives: &[ravum_lang_sema::loader::NativeLib],
+    published_at: SystemTime,
 ) -> String {
-    let now_ms = SystemTime::now()
+    let now_ms = published_at
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
@@ -1504,6 +1506,114 @@ mod tests {
             source_snapshot_digest(&first),
             source_snapshot_digest(&changed)
         );
+    }
+
+    // Dry run: the request supplies the instant, never the observed bytes.
+    fn publication(identity: &BuildIdentity, ms: u64) -> String {
+        build_manifest(
+            identity,
+            &BuildOptions::default(),
+            &identity.crate_name,
+            false,
+            "demo",
+            &[],
+            UNIX_EPOCH + std::time::Duration::from_millis(ms),
+        )
+    }
+
+    fn publication_identity() -> BuildIdentity {
+        let scratch = Scratch::new("publication");
+        let dir = scratch.package("demo", "fn main() {}\n");
+        let frontend = analyze(&dir, Profile::Core, false);
+        assert!(frontend.success());
+        build_identity(&frontend, &BuildOptions::default())
+    }
+
+    #[test]
+    fn publication_oracle_synchronizes_only_the_request_clock() {
+        let first = publication_identity();
+        let mut second = publication_identity();
+        assert_eq!(first.digest, second.digest);
+        let old = publication(&first, 1234);
+        let fresh = publication(&second, 1235);
+        assert_eq!(publication(&first, 1235).as_bytes(), fresh.as_bytes());
+        assert_ne!(old, fresh);
+        let mut expected: serde_json::Value = serde_json::from_str(&old).unwrap();
+        assert_eq!(expected["built_at_unix_ms"], 1234);
+        expected["built_at_unix_ms"] = json!(1235);
+        assert_eq!(
+            fresh,
+            format!("{}\n", serde_json::to_string_pretty(&expected).unwrap())
+        );
+        second.source_digest.push('0');
+        assert_ne!(publication(&second, 1235), fresh);
+    }
+
+    #[test]
+    fn publication_oracle_pins_complete_manifest() {
+        use ravum_lang_sema::loader::{NativeKind, NativeLib};
+
+        let identity = BuildIdentity {
+            digest: "sha256:identity".into(),
+            source_digest: "sha256:source".into(),
+            dependencies_digest: "sha256:dependencies".into(),
+            crate_name: "demo".into(),
+            crate_kind: "bin",
+            test_mode: false,
+            release: false,
+            opt_level: "0",
+            target: "host",
+            rustc: "rustc 1.95.0".into(),
+            generator: "ravum-lang-codegen fixture".into(),
+            reload_schema: None,
+        };
+        let native = NativeLib {
+            name: "math".into(),
+            package: "demo".into(),
+            kind: NativeKind::Static,
+            dir: PathBuf::from("native"),
+            lib: "demo_math".into(),
+            digest: "sha256:native".into(),
+        };
+        let actual = build_manifest(
+            &identity,
+            &BuildOptions::default(),
+            "demo",
+            false,
+            "demo-bin",
+            &[native],
+            UNIX_EPOCH + std::time::Duration::from_millis(1_234_567_890_123),
+        );
+        // Independent wire reference, including indentation and final newline.
+        let expected = br#"{
+  "artifact": "demo-bin",
+  "built_at_unix_ms": 1234567890123,
+  "crate_kind": "bin",
+  "crate_name": "demo",
+  "debuginfo": "2",
+  "dependencies_digest": "sha256:dependencies",
+  "generator": "ravum-lang-codegen fixture",
+  "identity": "sha256:identity",
+  "library": false,
+  "natives": [
+    {
+      "digest": "sha256:native",
+      "kind": "static",
+      "lib": "demo_math",
+      "name": "math"
+    }
+  ],
+  "opt_level": "0",
+  "overflow_checks": "on",
+  "release": false,
+  "rustc": "rustc 1.95.0",
+  "schema": 1,
+  "source_digest": "sha256:source",
+  "target": "host",
+  "test_mode": false
+}
+"#;
+        assert_eq!(actual.as_bytes(), expected);
     }
 
     #[test]
