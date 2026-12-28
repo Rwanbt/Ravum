@@ -106,17 +106,19 @@ fn g(a: f32, b: f64) -> f64 { return a + b; }
 
 | ID | Règle | Niveau |
 |---|---|---|
-| EXPR-5.1 | Un bloc `{ ... }` est une expression ; sa valeur est sa *tail_expr* (dernière expression sans `;`), ou `()` s'il n'y en a pas. Une expression **block_like** (`{}`, `if`, `match`, `while`, `loop`, `for`) en position d'instruction n'exige pas `;` ([`grammar.md`](grammar.md) G-6.1) ; sa valeur est ignorée et doit être `()` (EXPR-5.6). | MUST |
+| EXPR-5.1 | Un bloc `{ ... }` est une expression ; sa valeur est sa *tail_expr* (dernière expression sans `;`), ou `()` s'il n'y en a pas. Une expression **block_like** (`{}`, `if`, `match`, `while`, `loop`, `for`) en position d'instruction n'exige pas `;` ([`grammar.md`](grammar.md) G-6.1) ; sans `;`, sa valeur doit être `()` (EXPR-5.6). | MUST |
 | EXPR-5.2 | Toutes les branches d'un `if` avec `else` et tous les bras d'un `match` **MUST** avoir le même type, sans conversion (`E-TYP-MISMATCH`). | MUST |
 | EXPR-5.3 | Un `if` sans `else` a le type `()` : il ne peut pas produire de valeur (`E-TYP-IF-NO-ELSE`). | MUST |
 | EXPR-5.4 | L'évaluation d'un `if`/`match` n'évalue **qu'une** branche : les autres ne produisent aucun effet. | MUST |
 | EXPR-5.5 | L'ordre d'examen des bras de `match` est l'ordre textuel ; le premier bras dont le pattern correspond l'emporte (les gardes n'existant pas, la correspondance est purement structurelle). | MUST |
-| EXPR-5.6 | Toute **instruction-expression** — y compris une block_like sans `;` — **MUST** avoir le type `()` ; une expression de type non-`()` utilisée en instruction est `E-TYP-STATEMENT-VALUE`. | MUST |
-| EXPR-5.7 | Un `match` ou un `if` de type non-`()` placé en instruction (hors *tail_expr*) est une erreur (EXPR-5.6) : le placer en *tail_expr* ou l'affecter (`let x = match ...;`). | MUST |
+| EXPR-5.6 | Une **instruction-expression terminée par `;`** **MUST** évaluer l'expression puis détruire sa valeur à la fin de l'instruction, quel que soit son type, sauf les refus de EXPR-5.12 (DEC-1227-3). Une place (`s;`) est **déplacée** (règles d'ownership), comme en Rust. Une block_like **sans** `;` en instruction **MUST** avoir le type `()` (`E-TYP-STATEMENT-VALUE`). | MUST |
+| EXPR-5.7 | Un `match` ou un `if` de type non-`()` en instruction sans `;` (hors *tail_expr*) est une erreur (EXPR-5.6) : ajouter `;`, le placer en *tail_expr* ou l'affecter (`let x = match ...;`). | MUST |
 | EXPR-5.8 | `match` est **exhaustif** (design §3.4) : enums, `bool`, `Option`, `Result` vérifiés par le checker (`E-TYP-NONEXHAUSTIVE`), entiers exigeant `_`. Un `match` non exhaustif est refusé à la compilation, pas seulement par `rustc`. Un **motif de constante** (`crate::T`, `m::K`) ne couvre aucune valeur pour l'exhaustivité : le checker n'évalue pas les constantes, donc `match b { crate::T => 1, false => 2 }` est refusé même si `T` vaut `true` (refus sûr ; évaluer les constantes est une extension future). | MUST |
 | EXPR-5.9 | Un bras inatteignable (après un `_` ou une couverture complète) n'est **pas** une erreur, n'est pas supprimé et ne produit **aucun diagnostic** (liste d'avertissements fermée, [`diagnostics.md`](diagnostics.md) §2). | MUST |
 | EXPR-5.10 | Un pattern de `match` qui déplace une valeur mobile déplace effectivement la valeur du scrutinee ; utiliser `&` n'existe pas en pattern (G-6.38), donc un `match` sur une valeur mobile **consomme** le scrutinee. `match v { ... }` puis usage de `v` → `E-OWN-USE-AFTER-MOVE`. Pour lire sans consommer, matcher une référence : `match &v { ... }` lie des emprunts bornés ([`ownership.md`](ownership.md) OWN-6.8 à OWN-6.11). | MUST |
 | EXPR-5.11 | `while`, `loop` et `for` sont des **expressions de contrôle** dans l'AST (`While`, `Loop`, `For`). `while`, `for` et un `loop` visé par un `break` ont le type `()` : ils ne produisent pas de valeur et ne peuvent pas être la *tail_expr* d'un bloc de type non-`()`. Un `loop` qu'aucun `break` ne vise a le type `!` (EXPR-6.2) et se compatibilise avec tout type attendu (EXPR-11.3). | MUST |
+| EXPR-5.12 | `expr;` **MUST** être refusé (`E-TYP-STATEMENT-VALUE`) quand détruire la valeur peut perdre une erreur en silence : le type est, ou contient (`Option`, tuple, tableau, `Vec`, champ ou variante d'un type utilisateur, argument d'un type du prélude), un `Result`, un `Error`, un `Future` (jamais exécuté) ou un paramètre de type. Une référence ne perd rien (la valeur reste chez son propriétaire), ni un `Handle<T>`. La note propose de traiter la valeur ou d'écrire `let _ = ...;`. | MUST |
+| EXPR-5.13 | `let _ = expr;` (`let _: T = expr;`) ne lie rien, avec la règle de Rust : si `expr` est une **place** (liaison, champ, index, déréférencement), elle est évaluée (un index hors bornes panique) et **n'est pas déplacée** — elle doit être initialisée et non déplacée ; sinon la valeur est détruite **immédiatement**, à la fin de l'instruction. C'est la forme explicite pour ignorer un `Result`. `let _;` sans valeur et les patterns de tuple restent `E-PARSE-EXPECTED`. La destruction immédiate d'un `JoinHandle` attend la fin du thread (STD-18.6). | MUST |
 
 ```rv
 // POSITIF
@@ -131,8 +133,12 @@ fn signe(x: i32) -> i32 {
 
 // NÉGATIF — E-TYP-IF-NO-ELSE
 fn g(c: bool) -> i32 { let x = if c { 1 }; return x; }
-// NÉGATIF — E-TYP-STATEMENT-VALUE
+// POSITIF — la valeur est détruite (EXPR-5.6)
 fn h(c: bool) { if c { 1 } else { 2 }; }
+// NÉGATIF — E-TYP-STATEMENT-VALUE (un Result serait perdu, EXPR-5.12)
+fn h2(r: Result<i64, String>) { r; }
+// POSITIF — abandon explicite (EXPR-5.13)
+fn h3(r: Result<i64, String>) { let _ = r; }
 // NÉGATIF — E-OWN-USE-AFTER-MOVE (match consomme un mobile)
 fn i(s: String) -> usize { match s { _ => { } } return s.len(); }
 ```
@@ -331,7 +337,7 @@ fn g() { assert_eq(1); }
 | `E-TYP-MISMATCH` | types d'opérandes/branches/arguments incompatibles |
 | `E-TYP-ARITY` | mauvais nombre d'arguments/paramètres génériques |
 | `E-TYP-IF-NO-ELSE` | `if` sans `else` utilisé en valeur |
-| `E-TYP-STATEMENT-VALUE` | expression non-`()` en position d'instruction |
+| `E-TYP-STATEMENT-VALUE` | valeur non-`()` d'une block_like sans `;`, ou valeur pouvant porter une erreur abandonnée par `;` (EXPR-5.6, EXPR-5.12) |
 | `E-TYP-NONEXHAUSTIVE` | `match` non exhaustif |
 | `E-TYP-FIELD` | champ inexistant |
 | `E-TYP-CALL` | appel d'une non-fonction |

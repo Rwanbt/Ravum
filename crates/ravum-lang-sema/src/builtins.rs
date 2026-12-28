@@ -1254,6 +1254,14 @@ pub static BUILTIN_METHODS: &[BuiltinMethodSig] = &[
     ),
     method!(STRING_KINDS, "push", "String::push", ["char"], "()", ALLOC),
     method!(STRING_KINDS, "clone", "String::clone", [], "String", ALLOC),
+    method!(
+        STRING_KINDS,
+        "to_string",
+        "String::to_string",
+        [],
+        "String",
+        ALLOC
+    ),
     // `trim`, `to_uppercase`, `to_lowercase` renvoient des valeurs possédées.
     method!(STRING_KINDS, "trim", "String::trim", [], "String", ALLOC),
     method!(
@@ -1332,6 +1340,14 @@ pub static BUILTIN_METHODS: &[BuiltinMethodSig] = &[
     method!(STR_KINDS, "len", "str::len", [], "usize", PURE),
     method!(STR_KINDS, "is_empty", "str::is_empty", [], "bool", PURE),
     method!(STR_KINDS, "as_str", "str::as_str", [], "&str", PURE),
+    method!(
+        STR_KINDS,
+        "to_string",
+        "str::to_string",
+        [],
+        "String",
+        ALLOC
+    ),
     method!(STR_KINDS, "trim", "str::trim", [], "String", ALLOC),
     method!(
         STR_KINDS,

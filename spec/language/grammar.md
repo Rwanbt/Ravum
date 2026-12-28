@@ -238,13 +238,14 @@ stmt           = let_stmt
                | return_stmt
                | break_stmt
                | continue_stmt
-               | block_like_expr [ ";" ]      (* instruction : valeur ignorée, type () exigé *)
-               | expr ";"                     (* expression-statement, type () exigé *)
+               | block_like_expr [ ";" ]      (* sans ";" : type () exigé (G-6.5) *)
+               | expr ";"                     (* expression-statement, valeur détruite (G-6.5) *)
                | ";" ;                       (* instruction vide *)
 
 block_like_expr = block | if_expr | match_expr | while_expr | loop_expr | for_expr ;
 
-let_stmt       = "let" [ "mut" ] IDENT [ ":" type ] [ "=" expr ] ";" ;
+let_stmt       = "let" [ "mut" ] IDENT [ ":" type ] [ "=" expr ] ";"
+               | "let" "_" [ ":" type ] "=" expr ";" ;   (* EXPR-5.13 *)
 assign_stmt    = place "=" expr ";"
                | place compound_op expr ";" ;
 compound_op    = "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
@@ -265,7 +266,7 @@ place_suffix   = "." ( IDENT | INT_LIT )
 | G-6.2 | `let` lie **un seul identifiant** ; le pattern de `let` n'existe pas (`let (a, b) = t;` → `E-PARSE-EXPECTED`). La déstructuration passe par `match`. | MUST |
 | G-6.3 | `let x;` sans type ni initialiseur est `E-PARSE-EXPECTED`. `let x: T;` (initialisation différée) est valide et soumis à TYP/OWN (§ [`ownership.md`](ownership.md) OWN-1). | MUST |
 | G-6.4 | `let mut x;` est valide. `let x = 1;` puis `x = 2;` est `E-OWN-IMMUTABLE`. | MUST |
-| G-6.5 | Une **instruction-expression** (block_like sans `;` incluse) **MUST** avoir le type `()` ; une expression de type non-`()` utilisée en instruction est `E-TYP-STATEMENT-VALUE`. `return`/`break`/`continue`/`panic` ont le type `!` (Never), compatible avec tout type attendu. | MUST |
+| G-6.5 | Une block_like **sans** `;` en instruction **MUST** avoir le type `()` (`E-TYP-STATEMENT-VALUE`). Avec `;`, la valeur est détruite, sauf si elle peut porter une erreur ([`expressions.md`](expressions.md) EXPR-5.6, EXPR-5.12). `return`/`break`/`continue`/`panic` ont le type `!` (Never), compatible avec tout type attendu. | MUST |
 | G-6.6 | `return;` est valide seulement dans une fonction retournant `()` ; sinon `E-TYP-MISMATCH`. `return e` dans une fonction `()` est `E-TYP-MISMATCH`. | MUST |
 | G-6.7 | `break;` et `continue;` sont valides seulement dans une boucle (`while`, `loop`, `for`) ; ailleurs `E-TYP-BREAK-OUTSIDE`. `break e;` n'existe pas (`E-PARSE-EXPECTED`). | MUST |
 | G-6.8 | L'affectation est une **instruction**, jamais une expression : `if (x = 1) { }` est `E-PARSE-UNEXPECTED`. La **famille complète** des opérateurs composés est acceptée (`+= -= *= /= %= &= \|= ^= <<= >>=`) avec la sémantique `place = place op e` (une seule évaluation de `place`). | MUST |
@@ -293,8 +294,8 @@ fn g(t: (i32, i32)) { let (a, b) = t; }
 fn h(mut x: i32) { x -= 1; }
 // NÉGATIF — E-PARSE-UNEXPECTED (affectation en expression)
 fn i(x: i32) { if (x = 1) { } }
-// NÉGATIF — E-TYP-STATEMENT-VALUE
-fn j() { 1 + 1; }
+// NÉGATIF — E-TYP-STATEMENT-VALUE (block_like sans `;`)
+fn j() { if true { 1 } else { 2 } return; }
 ```
 
 ### 6.2 Expressions — précédence et associativité

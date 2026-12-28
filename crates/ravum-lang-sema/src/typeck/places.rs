@@ -169,15 +169,8 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     None => {
                         let message = format!("no builtin method `{name}` on type `{base}`");
                         let copy_text = match base {
-                            _ if !matches!(name, "to_string" | "to_owned") || !args.is_empty() => {
-                                None
-                            }
-                            Type::Str => Some(
-                                "to make a `String` from text, write `String::from(text)`, for \
-                                 example `String::from(\"gold\")` (effect `alloc`)",
-                            ),
-                            Type::String => {
-                                Some("to copy a `String`, write `.clone()` (effect `alloc`)")
+                            Type::Str | Type::String if name == "to_owned" && args.is_empty() => {
+                                Some("to copy text, write `.to_string()` (effect `alloc`)")
                             }
                             _ => None,
                         };

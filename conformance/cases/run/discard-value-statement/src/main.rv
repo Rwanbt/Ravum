@@ -1,0 +1,16 @@
+use std::io;
+
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    v.pop();
+    1 + 1;
+    if true { 1 } else { 2 };
+    io::println(&v[0].to_string());
+    io::println(&v.len().to_string());
+    let s = String::from("gone");
+    s;
+    io::println("true");
+}
