@@ -78,10 +78,14 @@ fn edit(file: &Path, from: &str, to: &str) {
     std::thread::sleep(Duration::from_millis(30));
     let text = std::fs::read_to_string(file).unwrap();
     assert!(text.contains(from), "`{from}` not in source");
-    // Publish a complete file in one rename: a watcher must never observe the
-    // transient empty/truncated file produced by `write` on the same path.
+    publish(file, &text.replacen(from, to, 1));
+}
+
+/// Publishes a complete file in one rename: a watcher must never observe the
+/// transient empty/truncated file produced by `write` on the same path.
+fn publish(file: &Path, text: &str) {
     let tmp = file.with_extension("rv.tmp");
-    std::fs::write(&tmp, text.replacen(from, to, 1)).unwrap();
+    std::fs::write(&tmp, text).unwrap();
     std::fs::rename(&tmp, file).unwrap();
 }
 
@@ -228,7 +232,7 @@ fn watch_jit_drives_a_dsp_block_and_refuses_a_state_schema_change() {
             "State { z1: 0.0, z2: 0.0, z3: 0.0 }",
             1,
         );
-    std::fs::write(&file, wider).unwrap();
+    publish(&file, &wider);
     let lines = until(&rx, "previous version kept");
     assert!(
         lines
@@ -363,7 +367,7 @@ fn watch_jit_migrates_a_wider_state_with_migrate() {
     ]);
     until(&rx, "process_sample: 4096 samples");
     std::thread::sleep(Duration::from_millis(30));
-    std::fs::write(&file, v2).unwrap();
+    publish(&file, v2);
     let lines = until(&rx, "process_sample: 4096 samples");
     assert!(
         lines
@@ -396,7 +400,7 @@ fn watch_jit_ignores_a_rewrite_with_the_same_contents() {
     until(&rx, "check() -> value i64 37");
     std::thread::sleep(Duration::from_millis(30));
     let same = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, same.as_bytes()).unwrap();
+    publish(&file, &same);
     std::thread::sleep(Duration::from_millis(300));
     edit(&file, "return 1;", "return 2;");
     let lines = until(&rx, "check() -> ");
@@ -568,7 +572,7 @@ fn watch_jit_watches_a_multi_file_package() {
         "fn work(x: i64) -> i64 {\n    x * 100\n}\n\nfn bye() -> i64 {\n    let h: JoinHandle<i64> = std::thread::spawn(work, 1);\n    std::thread::join(h)\n}\n\nfn check() -> i64 {\n    calc::square(6) + bye()",
     );
     assert!(text.contains("bye()"), "{text}");
-    std::fs::write(&root, text).unwrap();
+    publish(&root, &text);
     let lines = until(&rx, "check() -> ");
     assert!(
         lines.last().unwrap().ends_with("value i64 136"),
