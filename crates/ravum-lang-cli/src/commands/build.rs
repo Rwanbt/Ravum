@@ -7,7 +7,9 @@ use ravum_lang_sema::Profile;
 use std::path::{Path, PathBuf};
 
 use crate::json;
-use crate::pipeline::{self, AnalysisTimings, BuildOptions, BuildTarget, BuildTimings, Frontend};
+use crate::pipeline::{
+    self, AnalysisTimings, BuildError, BuildOptions, BuildTarget, BuildTimings, Frontend,
+};
 use crate::portable;
 use crate::util;
 
@@ -144,7 +146,7 @@ pub fn run(
                 vec![json::synthetic(
                     "E-BUILD",
                     "error",
-                    portable::message(&error.message(), &frontend.root()),
+                    portable::message(&failure(&error, &options), &frontend.root()),
                 )],
             )
         }
@@ -163,6 +165,18 @@ pub fn run(
         );
     }
     exit
+}
+
+/// The error text, with the user's absolute `--emit-rust` path shown as targets
+/// are: it may spell the package directory another way (symlink, short name).
+fn failure(error: &BuildError, options: &BuildOptions) -> String {
+    let message = error.message();
+    match &options.emit_rust {
+        Some(path) if path.is_absolute() => {
+            message.replace(&path.display().to_string(), &util::target_display(path))
+        }
+        _ => message,
+    }
 }
 
 /// `timings` carries the analysis phases, as for `check`; `codegen` and `rustc`

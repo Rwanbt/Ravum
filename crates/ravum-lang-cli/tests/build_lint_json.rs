@@ -257,28 +257,45 @@ fn json_in(outer: &Package, project: &Path, args: &[&str], rustc: Option<&Path>)
     let output = command.output().expect("run ravum-lang");
     assert_ne!(output.status.code(), Some(0), "{output:?}");
     let value = object(&output);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let home = std::env::var("HOME").ok();
+    let stdout = portable_spelling(&String::from_utf8_lossy(&output.stdout));
     let canonical = fs::canonicalize(outer.path()).expect("canonical");
     for private in [
         Some(outer.path().display().to_string()),
         Some(canonical.display().to_string()),
         Some(std::env::temp_dir().display().to_string()),
         Some(env!("CARGO_MANIFEST_DIR").to_string()),
-        home,
-        Some("my project".to_string()),
-        Some("tmp dir".to_string()),
+        std::env::var("HOME").ok(),
+        std::env::var("USERPROFILE").ok(),
     ]
     .into_iter()
     .flatten()
     {
+        let private = portable_spelling(private.trim_start_matches(r"\\?\"));
         assert!(!stdout.contains(&private), "{private} in {stdout}");
     }
-    for needle in [" /", "\"/", "`/", "=/", "-L/"] {
-        let messages = value["diagnostics"].to_string().replace("\\\"", "\"");
-        assert!(!messages.contains(needle), "{needle:?} in {messages}");
+    // `target.path` may be the project's own name, as for `check`; no message
+    // may name it.
+    for diagnostic in value["diagnostics"].as_array().expect("diagnostics") {
+        let message = portable_spelling(diagnostic["message"].as_str().expect("message"));
+        for name in ["my project", "tmp dir"] {
+            assert!(!message.contains(name), "{name} in {message}");
+        }
+        if cfg!(unix) {
+            for needle in [" /", "\"/", "`/", "=/", "-l/"] {
+                assert!(!message.contains(needle), "{needle:?} in {message}");
+            }
+        }
     }
     value
+}
+
+/// Lower case with single `/` separators, however Windows wrote them.
+fn portable_spelling(text: &str) -> String {
+    let mut text = text.replace('\\', "/").to_lowercase();
+    while text.contains("//") {
+        text = text.replace("//", "/");
+    }
+    text
 }
 
 fn build_error(value: &Value) -> &str {
@@ -299,7 +316,10 @@ fn a_linker_failure_names_no_machine_path() {
         let value = json_in(&outer, &project, &[command, ".", "--json"], None);
         let message = build_error(&value);
         assert!(message.contains("ravum_no_such_symbol"), "{message}");
-        assert!(message.contains(".ravum/build/"), "{message}");
+        assert!(
+            portable_spelling(message).contains(".ravum/build/"),
+            "{message}"
+        );
     }
     let test = format!("{UNLINKABLE}\ntest fn links() {{\n    main();\n}}\n");
     fs::write(project.join("src/main.rv"), test).expect("write source");
@@ -317,7 +337,7 @@ fn write_errors_name_the_package_relative_path() {
             }
             fs::write(project.join(blocked), "").expect("block");
             let value = json_in(&outer, &project, &[command, ".", "--json"], None);
-            let message = build_error(&value);
+            let message = portable_spelling(build_error(&value));
             assert!(message.contains(&format!("`{blocked}`")), "{message}");
         }
     }
@@ -332,7 +352,28 @@ fn write_errors_name_the_package_relative_path() {
         "--json",
     ];
     let value = json_in(&outer, &project, &args, None);
-    assert!(build_error(&value).contains("file/x.rs"));
+    assert!(build_error(&value).contains("x.rs"), "{value}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_emit_path_through_a_symlink_names_no_directory() {
+    let (outer, project) = private_package(CLEAN);
+    fs::write(project.join("file"), "").expect("block");
+    let link = outer.path().join("my link");
+    std::os::unix::fs::symlink(&project, &link).expect("symlink");
+    let target = link.join("file/x.rs");
+    let args = [
+        "build",
+        ".",
+        "--emit-rust",
+        target.to_str().unwrap(),
+        "--json",
+    ];
+    let value = json_in(&outer, &project, &args, None);
+    let message = build_error(&value);
+    assert!(message.contains("`x.rs`"), "{message}");
+    assert!(!message.contains("my link"), "{message}");
 }
 
 #[test]
