@@ -363,7 +363,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [codegen, cli, rest]
+        shard: [codegen, cli, cli-engines, rest]
     steps:
       - uses: actions/checkout@v7
 

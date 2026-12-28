@@ -30,15 +30,25 @@ env:
   RUST_BACKTRACE: '1'
 
 jobs:
-  workspace-tests:
-    name: Workspace tests (Linux, stable 1.95.0)
+  # The workspace suite, split by package (tools/ci/test_shards.py) so the jobs
+  # run side by side; each package's tests run exactly once.
+  workspace-shards:
+    name: Workspace test shard (Linux, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [native, rest]
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Rust (stable pinned to 1.95.0, as rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@1.95.0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
 
       - name: Show toolchain
         run: |
@@ -46,33 +56,58 @@ jobs:
           cargo --version
           uname -srm
 
-      - name: Cache cargo registry and target
+      # Registry only: the 2 GiB `target` caches overflow the 10 GiB repository
+      # quota, and a cold test build on this runner took about 2 minutes.
+      - name: Cache cargo registry
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-linux-qual-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-linux-qual-registry-${{ matrix.shard }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-linux-qual-
+            ${{ runner.os }}-linux-qual-registry-${{ matrix.shard }}-
+
+      - name: Check the shards cover the whole workspace
+        run: python tools/ci/test_shards.py check-linux
+
+      # Tests may run a binary of a package that belongs to the other shard.
+      - name: Build workspace
+        run: cargo build --workspace
 
       # `--all-targets` is deliberate: libs, bins, tests, benches and examples
       # are all compiled on the qualification host. Two test threads bound the
       # RAM of the runner while still exercising parallel execution paths.
-      - name: Test workspace (all targets, 2 test threads)
+      - name: Test shard (all targets, 2 test threads)
         env:
           # Shared runners are much slower than the reference workstation; the
           # DSP stress scenarios keep their correctness assertions but get an
           # explicit, documented timing envelope (default 60 s locally).
           RAVUM_STRESS_MAX_SECONDS: '1200'
-        run: cargo test --workspace --all-targets -- --test-threads=2
+        run: python tools/ci/test_shards.py run-linux ${{ matrix.shard }}
 
       - name: Scope notice
         if: always()
         run: |
           echo "Workspace tests on Ubuntu only: no Windows, real-time, performance or release claim."
+
+  # Keeps the name of the former single job. `always()`: a skipped check would
+  # count as success.
+  workspace-tests:
+    name: Workspace tests (Linux, stable 1.95.0)
+    needs: [workspace-shards]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every shard to have succeeded
+        env:
+          RESULT: ${{ needs.workspace-shards.result }}
+        run: |
+          echo "workspace-shards: $RESULT"
+          test "$RESULT" = "success"
 
   conformance:
     name: Conformance corpus (Linux)
@@ -286,10 +321,14 @@ jobs:
         run: |
           echo "::notice::NOT_RUN: scripts/install.sh or scripts/install-contract.sh is absent from this commit; the public Linux install contract is not exercised and is not reported as a pass."
 
-  miri:
-    name: Miri (nightly, syntax + sema)
+  miri-shards:
+    name: Miri shard (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [syntax, sema-ui, sema-rest]
     steps:
       - uses: actions/checkout@v7
 
@@ -306,47 +345,40 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-linux-qual-nightly-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-linux-qual-nightly-${{ matrix.shard }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-linux-qual-nightly-
+            ${{ runner.os }}-linux-qual-nightly-${{ matrix.shard }}-
 
       # Miri is ~100-1000x slower than native execution. Scope: the two library
-      # crates (65 + 87 tests, proven locally in ~5.5 min) plus the short
-      # deterministic fuzz test. Integration tests that walk the filesystem
-      # (`loader::`, parse_examples, own_audit fixtures) are exercised natively
-      # by the workspace job; running them under Miri adds tens of minutes
-      # without new coverage. This exclusion is explicit, not a silent skip.
-      # Wave 3 adds one more filesystem-heavy library test: the OwnFacts
-      # equivalence loads 207 packages from disk and is hours under Miri; it is
-      # run natively by the workspace job, so the Miri scope stays bounded.
-      - name: Run Miri on the language libraries
+      # crates plus the short deterministic fuzz test, split across the shards;
+      # the exclusions are listed in tools/ci/test_shards.py. Integration tests
+      # that walk the filesystem are exercised natively by the workspace job.
+      - name: Run Miri shard
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
         run: |
           cargo +nightly miri --version
-          # Exclusions are the same as the locally measured 5.5-minute run:
-          # two <2 s timing assertions, the 300k-token hostile input (hours under
-          # Miri), and the example-tree formatter walk (read_dir). They are
-          # covered natively by the workspace job.
-          cargo +nightly miri test -p ravum-lang-syntax --lib -- \
-            --skip hostile_100k_tokens \
-            --skip hostile_deep_nesting \
-            --skip too_large_token_stream \
-            --skip examples_are_idempotent_and_meaning_preserving
-          cargo +nightly miri test -p ravum-lang-sema --lib -- \
-            --skip loader:: \
-            --skip own::tests::own_facts_are_identical_to_the_append_accumulation
-
-      - name: Run Miri on the short sema fuzz test
-        env:
-          MIRIFLAGS: -Zmiri-disable-isolation
-          RAVUM_FUZZ_ITERS: '3'
-        run: cargo +nightly miri test -p ravum-lang-sema --test fuzz_check
+          python3 tools/ci/test_shards.py run-miri ${{ matrix.shard }}
 
       - name: Scope notice
         if: always()
         run: |
           echo "Miri is a bounded dynamic check on the current tests: it is neither a proof nor a substitute for soundness review."
+
+  miri:
+    name: Miri (nightly, syntax + sema)
+    needs: [miri-shards]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every shard to have succeeded
+        env:
+          RESULT: ${{ needs.miri-shards.result }}
+        run: |
+          echo "miri-shards: $RESULT"
+          test "$RESULT" = "success"
 
   fuzz:
     name: Fuzz smoke (ignored fuzz_* tests, soft guard)

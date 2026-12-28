@@ -5,6 +5,7 @@ Run with: python -m unittest discover -s tools/tests -v
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import unittest
@@ -22,16 +23,39 @@ WORKFLOWS = ("mvp.yml", "mvp-impact.yml")
 class CiShardTests(unittest.TestCase):
     def test_shards_partition_the_workspace(self) -> None:
         sharded = [
-            name for shard in test_shards.SHARDS for name in test_shards.shard_packages(shard)
+            name
+            for shard in test_shards.SHARDS
+            if shard != test_shards.CLI_ENGINES
+            for name in test_shards.shard_packages(shard)
         ]
         self.assertEqual(sorted(sharded), sorted(test_shards.workspace_packages()))
         self.assertEqual(len(sharded), len(set(sharded)))
+
+    def test_the_cli_split_runs_every_cli_target_exactly_once(self) -> None:
+        selected = []
+        for shard in ("cli", test_shards.CLI_ENGINES):
+            argv = test_shards.cargo_argv(shard)
+            self.assertEqual(argv[2:4], ["-p", "ravum-lang-cli"])
+            flags = argv[4:-2]
+            if shard == "cli":
+                self.assertEqual(flags.pop(0), "--bins")
+            self.assertEqual(set(flags[::2]), {"--test"})
+            selected += flags[1::2]
+        files = (REPO / "crates" / "ravum-lang-cli" / "tests").glob("*.rs")
+        self.assertEqual(sorted(selected), sorted(path.stem for path in files))
+
+    def test_a_cli_target_the_split_would_skip_is_refused(self) -> None:
+        metadata = {"packages": [{"name": "ravum-lang-cli", "targets": [{"name": "x", "kind": ["lib"]}]}]}
+        with mock.patch.object(test_shards, "cargo_output", return_value=json.dumps(metadata)):
+            with self.assertRaises(SystemExit):
+                test_shards.cargo_argv("cli")
 
     def test_every_shard_is_serialized_and_unfiltered(self) -> None:
         for shard in test_shards.SHARDS:
             argv = test_shards.cargo_argv(shard)
             self.assertEqual(argv[-2:], ["--", "--test-threads=1"])
-            self.assertEqual(set(argv[2:-2:2]), {"-p"})
+        for shard in ("codegen", "rest"):
+            self.assertEqual(set(test_shards.cargo_argv(shard)[2:-2:2]), {"-p"})
 
     def test_each_workflow_runs_every_shard(self) -> None:
         for name in WORKFLOWS:
@@ -64,20 +88,61 @@ class CiShardTests(unittest.TestCase):
         self.assertIn("python tools/ci/test_shards.py run-macos ${{ matrix.shard }}", text)
         self.assertIn("python tools/ci/test_shards.py check-macos", text)
 
-    def test_the_macos_aggregate_gate_fails_unless_every_shard_succeeded(self) -> None:
-        text = (REPO / ".github" / "workflows" / "macos-qual.yml").read_text(encoding="utf-8")
-        job = re.search(r"^  workspace-tests:\n((?:(?:    .*)?\n)+)", text, re.MULTILINE)
-        self.assertIsNotNone(job)
-        lines = [line.strip() for line in job.group(1).splitlines()]
+    def test_linux_shards_keep_all_targets_and_filter_nothing(self) -> None:
+        for shard in test_shards.MACOS_SHARDS:
+            argv = test_shards.linux_argv(shard)
+            self.assertEqual(argv[-3:], ["--all-targets", "--", "--test-threads=2"])
+            self.assertEqual(set(argv[2:-3:2]), {"-p"})
+        text = (REPO / ".github" / "workflows" / "linux-qual.yml").read_text(encoding="utf-8")
         for required in (
-            "name: Workspace tests (macOS arm64, stable 1.95.0)",
-            "needs: [workspace-shards]",
-            "if: always()",
-            "RESULT: ${{ needs.workspace-shards.result }}",
-            'test "$RESULT" = "success"',
+            "shard: [native, rest]",
+            "run: python tools/ci/test_shards.py run-linux ${{ matrix.shard }}",
+            "run: python tools/ci/test_shards.py check-linux",
+            "shard: [syntax, sema-ui, sema-rest]",
+            "python3 tools/ci/test_shards.py run-miri ${{ matrix.shard }}",
         ):
-            self.assertIn(required, lines)
-        self.assertNotIn("continue-on-error", text)
+            self.assertIn(required, text)
+        self.assertEqual(test_shards.MIRI_SHARDS, ("syntax", "sema-ui", "sema-rest"))
+
+    def test_miri_sema_shards_are_complements(self) -> None:
+        [(ui, _)] = test_shards.miri_commands("sema-ui")
+        [(rest, _)] = test_shards.miri_commands("sema-rest")
+        common = ui[: ui.index("--") + 1]
+        skips = ["--skip", "loader::", "--skip",
+                 "own::tests::own_facts_are_identical_to_the_append_accumulation"]
+        self.assertEqual(common[-4:], ["-p", "ravum-lang-sema", "--lib", "--"])
+        self.assertEqual(ui, [*common, "ui_runtime::", *skips])
+        self.assertEqual(rest, [*common, "--skip", "ui_runtime::", *skips])
+        syntax, fuzz = test_shards.miri_commands("syntax")
+        self.assertEqual(syntax[0][-8:], [
+            "--skip", "hostile_100k_tokens", "--skip", "hostile_deep_nesting",
+            "--skip", "too_large_token_stream",
+            "--skip", "examples_are_idempotent_and_meaning_preserving"])
+        self.assertEqual(fuzz[0][-3:], ["ravum-lang-sema", "--test", "fuzz_check"])
+        self.assertEqual(fuzz[1], {"RAVUM_FUZZ_ITERS": "3"})
+
+    def test_every_aggregate_gate_fails_unless_every_needed_job_succeeded(self) -> None:
+        single = ('test "$RESULT" = "success"',)
+        for workflow, job_id, name, needs, checks in (
+            ("macos-qual.yml", "workspace-tests", "Workspace tests (macOS arm64, stable 1.95.0)",
+             "[workspace-shards]", ("RESULT: ${{ needs.workspace-shards.result }}", *single)),
+            ("linux-qual.yml", "workspace-tests", "Workspace tests (Linux, stable 1.95.0)",
+             "[workspace-shards]", ("RESULT: ${{ needs.workspace-shards.result }}", *single)),
+            ("linux-qual.yml", "miri", "Miri (nightly, syntax + sema)",
+             "[miri-shards]", ("RESULT: ${{ needs.miri-shards.result }}", *single)),
+            ("mvp.yml", "mvp", None, "[mvp-checks, mvp-tests]",
+             ("RESULTS: ${{ join(needs.*.result, ' ') }}", 'test "$RESULTS" = "success success"')),
+        ):
+            with self.subTest(workflow=workflow, job=job_id):
+                text = (REPO / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+                job = re.search(rf"^  {job_id}:\n((?:(?:    .*)?\n)+)", text, re.MULTILINE)
+                self.assertIsNotNone(job)
+                lines = [line.strip() for line in job.group(1).splitlines()]
+                for required in (f"needs: {needs}", "if: always()", *checks):
+                    self.assertIn(required, lines)
+                if name:
+                    self.assertIn(f"name: {name}", lines)
+                self.assertNotIn("continue-on-error", job.group(1))
 
     def test_the_impact_planner_shards_every_dedicated_package_as_heavy(self) -> None:
         planner = (REPO / "tools" / "impact" / "impact.mjs").read_text(encoding="utf-8")
