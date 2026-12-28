@@ -1,0 +1,8 @@
+{
+  "id": "types/discard-result-refused",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-STATEMENT-VALUE"
+  ],
+  "notes": "F-EXPR-021 (EXPR-5.12): a `Result` cannot be discarded by `expr;`."
+}

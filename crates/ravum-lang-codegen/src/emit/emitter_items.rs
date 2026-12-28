@@ -597,7 +597,15 @@ impl<'a> Emitter<'a> {
             StmtKind::Expr { expr, semi } => {
                 let text = self.expr(expr, buf.indent)?;
                 let text = text.trim_end_matches('\n');
-                if *semi {
+                let discards = !matches!(
+                    self.facts().expr_types.get(&expr.id),
+                    None | Some(Type::Unit | Type::Never)
+                );
+                if *semi && discards {
+                    // `if c { 1 } else { 2 };` is only a Rust statement in
+                    // parentheses; a place stays a place inside them.
+                    buf.line(&format!("({text});"));
+                } else if *semi {
                     buf.line(&format!("{text};"));
                 } else {
                     buf.line(text);

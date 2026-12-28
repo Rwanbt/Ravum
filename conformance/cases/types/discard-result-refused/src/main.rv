@@ -1,0 +1,7 @@
+fn parse() -> Result<i64, String> {
+    Result::Ok(1)
+}
+
+fn main() {
+    parse();
+}

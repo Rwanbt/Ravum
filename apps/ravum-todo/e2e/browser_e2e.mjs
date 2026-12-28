@@ -38,6 +38,7 @@ import {
   startTodoServer,
   stopTodoServer,
 } from './lib/server.mjs';
+import { isRetryableFailure, RETRYABLE_ERROR } from './lib/retry.mjs';
 
 const EXIT = { pass: 0, fail: 1, skip: 2 };
 
@@ -162,13 +163,15 @@ class TestContext {
     this.cleanupErrors = [];
   }
 
-  beginScenario() {
+  beginScenario(attempt = 1) {
+    // A retried scenario must not find the database of its first attempt.
+    this.scenarioRoot = attempt === 1 ? this.tempRoot : path.join(this.tempRoot, `attempt-${attempt}`);
     this.resources = { pages: [], servers: new Set(), proxies: new Set() };
     this.serverHistory = [];
   }
 
   async startServer({ name, dbName = 'todo.db', dbPath, label } = {}) {
-    const directory = path.join(this.tempRoot, name ?? 'server');
+    const directory = path.join(this.scenarioRoot, name ?? 'server');
     const resolvedDbPath = dbPath ?? path.join(directory, dbName);
     const server = await startTodoServer({
       root: this.repoRoot,
@@ -471,6 +474,7 @@ const SCENARIOS = [
   {
     id: 5,
     name: 'erreur de validation (titre vide) affichée dans le DOM',
+    expectedStatuses: [400],
     async run(ctx, step) {
       const server = await ctx.startServer({ name: 's05-validation' });
       const page = await ctx.newPage(server.baseUrl, { label: 's05' });
@@ -502,6 +506,7 @@ const SCENARIOS = [
   {
     id: 6,
     name: 'erreur d’autorisation (401) affichée sans casser l’UI',
+    expectedStatuses: [401],
     async run(ctx, step) {
       const server = await ctx.startServer({ name: 's06-auth' });
       const page = await ctx.newPage(server.baseUrl, { label: 's06' });
@@ -592,7 +597,7 @@ const SCENARIOS = [
     name: 'persistance: redémarrage du serveur sur la même base et rechargement',
     async run(ctx, step) {
       const name = 's08-persistence';
-      const dbPath = path.join(ctx.tempRoot, name, 'persist.db');
+      const dbPath = path.join(ctx.scenarioRoot, name, 'persist.db');
       const title = 'tâche persistante après redémarrage';
 
       const firstServer = await ctx.startServer({ name, dbPath, label: 's08-premier' });
@@ -627,7 +632,7 @@ const SCENARIOS = [
     name: 'migration v1 → v2: UI fonctionnelle et données v1 visibles',
     async run(ctx, step) {
       const name = 's09-migration';
-      const dbPath = path.join(ctx.tempRoot, name, 'legacy-v1.db');
+      const dbPath = path.join(ctx.scenarioRoot, name, 'legacy-v1.db');
       await createLegacyV1Database(dbPath);
       step(`base v1 créée hors serveur: table sans due_date, 1 ligne, user_version=1 (${dbPath})`);
 
@@ -766,58 +771,70 @@ async function runScenarios(ctx, options) {
   }
   const results = [];
   for (const scenario of selected) {
-    ctx.beginScenario();
-    const state = {
-      id: scenario.id,
-      name: scenario.name,
-      status: 'PASS',
-      steps: [],
-      error: null,
-      durationMs: 0,
-      console: null,
-      screenshots: [],
-    };
-    const step = (text) => state.steps.push(text);
-    const startedAt = performance.now();
-    inProgress = `scénario ${scenario.id} : ${scenario.name}`;
-    console.log(`\n[${String(scenario.id).padStart(2, '0')}/${SCENARIOS.length}] ${scenario.name}`);
-    try {
-      await scenario.run(ctx, step);
-    } catch (error) {
-      state.status = 'FAIL';
-      state.error = error?.stack ?? String(error);
-    } finally {
-      state.console = ctx.collectScenarioConsole();
-      state.serverLogs = ctx.serverHistory.map((server) => ({
-        label: server.label,
-        mode: server.mode,
-        command: server.logs.command,
-        health: server.health ?? null,
-        stdout: server.logs.stdout.slice(-2000),
-        stderr: server.logs.stderr.slice(-4000),
-      }));
-      state.durationMs = Math.round(performance.now() - startedAt);
-      if (ctx.screenshotsDir && state.console.length) {
-        const slug = slugify(scenario.name);
-        for (const page of ctx.resources.pages) {
-          const file = path.join(
-            ctx.screenshotsDir,
-            `${String(scenario.id).padStart(2, '0')}-${slug}-${page.label}.png`,
-          );
-          try {
-            state.screenshots.push(await page.screenshot(file));
-          } catch (error) {
-            state.cleanupWarning = `capture ${page.label}: ${error.message}`;
-          }
-        }
-      }
-      if (state.status === 'FAIL') logScenarioDiagnostics(state);
-      await ctx.endScenario();
+    let state = await runScenario(ctx, scenario, 1);
+    if (state.status === 'FAIL' && isRetryableFailure(state.console, scenario.expectedStatuses)) {
+      const warning = `scénario ${scenario.id} rejoué une fois après ${RETRYABLE_ERROR}`;
+      console.log(process.env.GITHUB_ACTIONS ? `::warning::${warning}` : `     RETRY: ${warning}`);
+      const firstAttempt = state;
+      state = await runScenario(ctx, scenario, 2);
+      state.retry = { reason: RETRYABLE_ERROR, firstAttempt };
     }
-    console.log(`     ${state.status} en ${state.durationMs} ms (${state.steps.length} vérifications décrites)`);
     results.push(state);
   }
   return results;
+}
+
+async function runScenario(ctx, scenario, attempt) {
+  ctx.beginScenario(attempt);
+  const state = {
+    id: scenario.id,
+    name: scenario.name,
+    status: 'PASS',
+    steps: [],
+    error: null,
+    durationMs: 0,
+    console: null,
+    screenshots: [],
+  };
+  const step = (text) => state.steps.push(text);
+  const startedAt = performance.now();
+  inProgress = `scénario ${scenario.id} : ${scenario.name}`;
+  console.log(`\n[${String(scenario.id).padStart(2, '0')}/${SCENARIOS.length}] ${scenario.name}`);
+  try {
+    await scenario.run(ctx, step);
+  } catch (error) {
+    state.status = 'FAIL';
+    state.error = error?.stack ?? String(error);
+  } finally {
+    state.console = ctx.collectScenarioConsole();
+    state.serverLogs = ctx.serverHistory.map((server) => ({
+      label: server.label,
+      mode: server.mode,
+      command: server.logs.command,
+      health: server.health ?? null,
+      stdout: server.logs.stdout.slice(-2000),
+      stderr: server.logs.stderr.slice(-4000),
+    }));
+    state.durationMs = Math.round(performance.now() - startedAt);
+    if (ctx.screenshotsDir && state.console.length) {
+      const slug = slugify(scenario.name);
+      for (const page of ctx.resources.pages) {
+        const file = path.join(
+          ctx.screenshotsDir,
+          `${String(scenario.id).padStart(2, '0')}-${slug}-${page.label}${attempt === 1 ? '' : `-attempt-${attempt}`}.png`,
+        );
+        try {
+          state.screenshots.push(await page.screenshot(file));
+        } catch (error) {
+          state.cleanupWarning = `capture ${page.label}: ${error.message}`;
+        }
+      }
+    }
+    if (state.status === 'FAIL') logScenarioDiagnostics(state);
+    await ctx.endScenario();
+  }
+  console.log(`     ${state.status} en ${state.durationMs} ms (${state.steps.length} vérifications décrites)`);
+  return state;
 }
 
 function readGit(repoRoot) {
@@ -876,6 +893,7 @@ function buildReport({
       scenarios: results.length,
       pass: results.filter((result) => result.status === 'PASS').length,
       fail: results.filter((result) => result.status === 'FAIL').length,
+      retried: results.filter((result) => result.retry).length,
       documentedChecks: results.reduce((total, result) => total + result.steps.length, 0),
     },
     harnessError: harnessError ? String(harnessError.stack ?? harnessError) : null,
@@ -890,7 +908,7 @@ function printSummary(results, { browser, discovery, durationMs, reportPath, har
   console.table(
     results.map((result) => ({
       scénario: result.id,
-      statut: result.status,
+      statut: result.retry ? `${result.status} (rejoué)` : result.status,
       'durée (ms)': result.durationMs,
       'vérifications décrites': result.steps.length,
       nom: result.name,
@@ -903,6 +921,9 @@ function printSummary(results, { browser, discovery, durationMs, reportPath, har
   console.log(
     `Résultat: ${pass}/${results.length} scénarios réussis, ${fail} échec(s), durée ${(durationMs / 1000).toFixed(1)} s`,
   );
+  for (const result of results.filter((entry) => entry.retry)) {
+    console.log(`RETRY: scénario ${result.id} rejoué une fois après ${result.retry.reason}`);
+  }
   if (reportPath) console.log(`Rapport JSON: ${reportPath}`);
   if (harnessError) {
     console.log('ÉCHEC: le harnais a échoué avant ou pendant les scénarios (voir l’erreur ci-dessus).');

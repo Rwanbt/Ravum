@@ -1,0 +1,8 @@
+{
+  "id": "effects/to-string-undeclared-alloc",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-EFF-UNDECLARED"
+  ],
+  "notes": "F-STD-046 (STD-9.20): `to_string` on text has effect `alloc`."
+}

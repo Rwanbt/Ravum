@@ -1,0 +1,7 @@
+fn ignore<T>(x: T) {
+    x;
+}
+
+fn main() {
+    ignore(1);
+}

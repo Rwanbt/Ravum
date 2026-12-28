@@ -1,0 +1,8 @@
+{
+  "id": "ownership/let-wildcard-moved-value",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-OWN-USE-AFTER-MOVE"
+  ],
+  "notes": "F-EXPR-020 (EXPR-5.13): `let _ = place;` still requires an unmoved place."
+}

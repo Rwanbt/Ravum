@@ -90,6 +90,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             fn_var_base: 0,
             var_spans: Vec::new(),
             expr_spans: BTreeMap::new(),
+            discards: Vec::new(),
             coverage_budget: std::cell::Cell::new(coverage::MAX_COVERAGE_WORK),
         }
     }
@@ -223,6 +224,7 @@ struct TypeChecker<'p, 'w, 'f> {
     /// Span of every checked expression, to place `E-TYP-DEPTH` once the
     /// final types are known (`finalize_inference`).
     expr_spans: BTreeMap<NodeId, Span>,
+    discards: Vec<(NodeId, Span)>,
     /// Pattern rows the exhaustiveness check of one `match` may still visit.
     coverage_budget: std::cell::Cell<usize>,
 }

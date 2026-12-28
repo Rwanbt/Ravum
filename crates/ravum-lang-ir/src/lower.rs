@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use ravum_lang_sema::facts::ConstValue;
 use ravum_lang_sema::syntax::ast::{
-    self, Block as AstBlock, Expr, ExprKind, FnItem, ItemKind, PatKind, StmtKind,
+    self, Block as AstBlock, Expr, ExprKind, FnItem, ItemKind, LetStmt, PatKind, StmtKind,
 };
 use ravum_lang_sema::syntax::{NodeId, Span};
 use ravum_lang_sema::{
@@ -3165,6 +3165,22 @@ impl<'a> FnLower<'a> {
         for s in &b.stmts {
             let outer = std::mem::take(&mut self.moved);
             match &s.kind {
+                // EXPR-5.13: a place is evaluated (its index can trap) and
+                // left where it is.
+                StmtKind::Let(LetStmt {
+                    pat,
+                    init: Some(init),
+                    ..
+                }) if matches!(pat.kind, PatKind::Wild) => {
+                    if self.is_place(init) {
+                        if !matches!(init.kind, ExprKind::Path(_) | ExprKind::SelfValue) {
+                            let place = self.place(init)?;
+                            self.read(place)?;
+                        }
+                    } else {
+                        self.discard(init)?;
+                    }
+                }
                 StmtKind::Let(l) => {
                     let PatKind::Binding { name, .. } = &l.pat.kind else {
                         return unsupported("destructuring `let`");
@@ -3207,20 +3223,7 @@ impl<'a> FnLower<'a> {
                     self.vars
                         .insert((l.pat.span, name.name.clone()), (slot, ty));
                 }
-                StmtKind::Expr { expr, .. } => {
-                    // IR v1.23: a handle temporary is dropped at the end of
-                    // its statement, as in Rust.
-                    let t = self.type_of(expr).ok();
-                    match t {
-                        Some(t) if self.owns(&t)? => {
-                            let v = self.moved_value(expr)?;
-                            self.drop_value(v, &t)?;
-                        }
-                        _ => {
-                            self.expr(expr)?;
-                        }
-                    }
-                }
+                StmtKind::Expr { expr, .. } => self.discard(expr)?,
             }
             self.end_stmt_views()?;
             self.moved = outer;
@@ -3229,6 +3232,34 @@ impl<'a> FnLower<'a> {
             // The function's result moves out of the body.
             Some(t) => self.yielded(t),
             None => Ok(self.unit()),
+        }
+    }
+
+    /// Whether `e` names a place rooted at a binding (not a value).
+    fn is_place(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Path(p) => self.unit_variant(p).is_none() && self.const_of(p).is_none(),
+            ExprKind::SelfValue => true,
+            ExprKind::Field { base, .. }
+            | ExprKind::TupleIndex { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Unary {
+                op: ast::UnOp::Deref,
+                expr: base,
+            } => self.is_place(base),
+            _ => false,
+        }
+    }
+
+    /// A value no owner takes. IR v1.23: a handle temporary is dropped at the
+    /// end of its statement, as in Rust.
+    fn discard(&mut self, e: &Expr) -> R<()> {
+        match self.type_of(e).ok() {
+            Some(t) if self.owns(&t)? => {
+                let v = self.moved_value(e)?;
+                self.drop_value(v, &t)
+            }
+            _ => self.expr(e).map(|_| ()),
         }
     }
 
@@ -6598,6 +6629,8 @@ impl<'a> FnLower<'a> {
                     | "String::trim"
                     | "str::trim"
                     | "String::clone"
+                    | "String::to_string"
+                    | "str::to_string"
                     | "String::as_str"
                     | "str::as_str"
                     | "String::is_empty"
@@ -6788,7 +6821,7 @@ impl<'a> FnLower<'a> {
                 self.switch_to(exit);
                 out
             }
-            ("String::clone" | "Vec::clone", []) => {
+            ("String::clone" | "String::to_string" | "str::to_string" | "Vec::clone", []) => {
                 let op = if path == "Vec::clone" {
                     HeapOp::VecClone
                 } else {

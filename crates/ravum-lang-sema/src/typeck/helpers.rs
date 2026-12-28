@@ -598,3 +598,56 @@ impl Clonability<'_> {
         }
     }
 }
+
+/// Whether discarding a value of type `ty` in an `expr;` statement could
+/// silently lose an error (EXPR-5.12): it is or holds a `Result`, an `Error`, a
+/// `Future` (never run) or a type parameter. A reference loses nothing: the
+/// value stays with its owner.
+pub(super) fn may_lose_error(world: &World, facts: &Facts, ty: &Type) -> bool {
+    use crate::builtins as b;
+    let mut seen: Vec<Type> = Vec::new();
+    let mut stack = vec![(ty.clone(), 0)];
+    while let Some((ty, depth)) = stack.pop() {
+        match &ty {
+            Type::Result(..) | Type::Param { .. } => return true,
+            Type::Vec(inner) | Type::Option(inner) | Type::Array { elem: inner, .. } => {
+                stack.push(((**inner).clone(), depth));
+            }
+            Type::Tuple(items) => stack.extend(items.iter().cloned().map(|t| (t, depth))),
+            Type::Nominal { def, args, .. } => {
+                if *def == b::PRELUDE_ERROR_DEF || *def == b::PRELUDE_FUTURE_DEF {
+                    return true;
+                }
+                // A handle is a copied index: its element stays in the arena.
+                if *def == b::PRELUDE_HANDLE_DEF || seen.contains(&ty) {
+                    continue;
+                }
+                // A type that keeps growing as it expands is refused.
+                if depth >= MAX_TYPE_DEPTH || ty.exceeds_size(MAX_TYPE_SIZE) {
+                    return true;
+                }
+                seen.push(ty.clone());
+                let child = |t| (t, depth + 1);
+                let subst = nominal_subst(world, def, args);
+                if let Some(info) = facts.structs.get(def) {
+                    stack.extend(info.fields.iter().map(|f| child(substitute(&f.ty, &subst))));
+                } else if let Some(info) = facts.enums.get(def) {
+                    for variant in &info.variants {
+                        let fields = variant.fields.iter().map(|f| &f.ty);
+                        stack.extend(
+                            variant
+                                .tuple_types
+                                .iter()
+                                .chain(fields)
+                                .map(|t| child(substitute(t, &subst))),
+                        );
+                    }
+                } else {
+                    stack.extend(args.iter().cloned().map(child));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
