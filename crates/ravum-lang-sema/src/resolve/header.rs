@@ -564,7 +564,9 @@ pub(crate) fn resolve_impl(
         let mut ctx = HeaderCtx::new(world, facts, diags, module, Vec::new(), None);
         let generics = generic_scope(ctx.diags, &imp.generics);
         ctx.generics = generics.clone();
+        ctx.world.impl_target.set(true);
         let target = ctx.resolve_type(&imp.self_ty);
+        ctx.world.impl_target.set(false);
         let (def, args) = match &target {
             Type::Nominal { def, args, .. } if ctx.world.nominal_kind(*def).is_some() => {
                 (*def, args.clone())
@@ -1116,14 +1118,20 @@ fn unknown_type(
         format!("unknown type `{name}`"),
     );
     if world.take_search() {
-        let local = scope == module;
+        let declared = world.impl_target.get();
+        let local = scope == module && !declared;
         let prelude = [
             "String", "Vec", "Option", "Result", "Map", "Arena", "Handle",
         ];
         let candidates = world
             .visible_names(scope, Ns::Type, module)
             .map(|(name, _)| name)
-            .chain(generics.iter().map(|(name, _)| name.as_str()))
+            .chain(
+                generics
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .filter(|_| !declared),
+            )
             .chain(prelude.into_iter().filter(|_| local));
         if let Some(similar) = crate::suggest::closest(name, candidates) {
             diag = diag.with_note(crate::suggest::note(similar), None);

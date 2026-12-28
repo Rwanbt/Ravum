@@ -146,3 +146,61 @@ fn searches_stop_after_twenty_unknown_names() {
     let source = format!("fn length() {{}}\nfn main() {{\n{calls}}}");
     assert_eq!(notes("budget", &source).matches(HINT).count(), 20);
 }
+
+/// Each position only takes a name that can be written there.
+#[test]
+fn a_name_that_does_not_fit_the_position_is_not_proposed() {
+    const ITEMS: &str = "enum Shape { Dot, Ring(i32), Boxed { side: i32 } }\n\
+        impl Shape { fn circle() -> Shape { Shape::Dot } }\n\
+        enum Color { Green }\n\
+        impl Color { fn green() -> Color { Color::Green } }\n\
+        struct Pixel { r: i32 }\n\
+        const LIMIT: i32 = 3;\n\
+        fn length() {}\n";
+    let main = |body: &str| format!("{ITEMS}fn main() {{ {body} }}");
+    let matching = |pattern: &str| {
+        format!("{ITEMS}fn f(s: Shape) {{ match s {{ {pattern} => {{}}, _ => {{}} }} }}\nfn main() {{}}")
+    };
+    let cases = [
+        ("assoc-in-pattern", matching("Shape::circl")),
+        ("assoc-in-tuple-pattern", matching("Shape::circl(x)")),
+        ("unit-as-tuple-pattern", matching("Shape::Do(x)")),
+        ("tuple-as-unit-pattern", matching("Shape::Rin")),
+        ("struct-as-tuple-pattern", matching("Shape::Boxd(x)")),
+        ("function-in-pattern", matching("lenght(x)")),
+        ("enum-literal", main("let c = Colr { r: 1 };")),
+        ("prelude-literal", main("let c = Strin { r: 1 };")),
+        (
+            "unit-variant-literal",
+            main("let c = Shape::Do { side: 1 };"),
+        ),
+        ("assoc-as-value", main("let c = Color::gren;")),
+        ("tuple-variant-as-value", main("let c = Shape::Rin;")),
+        ("struct-as-value", main("let c = Pixle;")),
+        ("function-as-value", main("let c = lenght;")),
+        ("constant-call", main("LIMTI();")),
+        ("unit-variant-call", main("Shape::Do(1);")),
+        ("struct-call", main("Pixle();")),
+        ("struct-as-prefix", main("let c = Pixle::Green;")),
+        (
+            "impl-prelude",
+            format!("impl Strin {{}}\n{ITEMS}fn main() {{}}"),
+        ),
+    ];
+    for (tag, source) in cases {
+        silent(tag, &source);
+    }
+    for (tag, source, name) in [
+        ("tuple-pattern", matching("Shape::Rin(x)"), "Ring"),
+        ("unit-pattern", matching("Shape::Dto"), "Dot"),
+        (
+            "variant-literal",
+            main("let c = Shape::Boxd { side: 1 };"),
+            "Boxed",
+        ),
+        ("struct-literal", main("let c = Pixle { r: 1 };"), "Pixel"),
+        ("assoc-call", main("let c = Shape::circl();"), "circle"),
+    ] {
+        suggests(tag, &source, name);
+    }
+}

@@ -144,6 +144,30 @@ fn incremental_check_equals_full_check_on_the_corpus() {
     );
 }
 
+/// Similar-name searches are budgeted per check, so a reused body must not
+/// skip its share of the budget.
+#[test]
+fn incremental_check_equals_full_check_beyond_the_search_budget() {
+    let program = |first: usize, second: usize| {
+        let calls = |n| "lenght();\n".repeat(n);
+        format!(
+            "fn length() {{}}\nfn a() {{\n{}}}\nfn b() {{\n{}}}\nfn main() {{}}\n",
+            calls(first),
+            calls(second)
+        )
+    };
+    let notes = |ds: &[Diagnostic]| ds.iter().map(|d| d.notes.len()).sum::<usize>();
+    let versions = [(20, 1), (20, 2), (19, 2), (0, 25), (25, 1), (5, 1)];
+    let mut cache = None;
+    for (first, second) in versions {
+        let source = program(first, second);
+        let (warm, next, _) = check_incremental(cache.as_ref(), &source);
+        assert_eq!(norm(&warm), norm(&check_cold(&source)), "{first} {second}");
+        assert_eq!(notes(&warm), (first + second).min(20), "{first} {second}");
+        cache = Some(next);
+    }
+}
+
 /// Measurement (ignored): one function edited in a large synthetic file,
 /// full check vs incremental check.
 /// `cargo test -p ravum-lang-incr --release --test cold_warm measure -- --ignored --nocapture`

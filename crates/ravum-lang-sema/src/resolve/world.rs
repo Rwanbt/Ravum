@@ -20,7 +20,8 @@ impl<'a> World<'a> {
             prelude_conflicts: Vec::new(),
             test_fns: Vec::new(),
             root: 0,
-            searches: Cell::new(crate::suggest::MAX_SEARCHES),
+            searches: Cell::new(0),
+            impl_target: Cell::new(false),
         };
         world.modules.push(ModuleInfo {
             node: program.root.id,
@@ -256,9 +257,9 @@ impl<'a> World<'a> {
 
     /// Takes one search from the budget; `false` once it is spent.
     pub fn take_search(&self) -> bool {
-        let left = self.searches.get();
-        self.searches.set(left.saturating_sub(1));
-        left > 0
+        let asked = self.searches.get();
+        self.searches.set(asked.saturating_add(1));
+        asked < crate::suggest::MAX_SEARCHES
     }
 
     /// The names of namespace `ns` declared or imported in `module` that

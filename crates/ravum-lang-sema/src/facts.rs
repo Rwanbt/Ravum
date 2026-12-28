@@ -287,7 +287,7 @@ pub struct StructInfo {
     pub invariants: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VariantKind {
     Unit,
     Tuple,
@@ -530,6 +530,9 @@ pub struct Facts {
     /// (STD-18.1). What their callers may pass depends on every body, so an
     /// incremental driver checks everything when there is one.
     pub generic_transfer_fns: BTreeSet<NodeId>,
+    /// Functions whose body asked for a similar name. The answer depends on
+    /// the searches made before it, so a driver never reuses such a body.
+    pub name_search_fns: BTreeSet<NodeId>,
     /// Functions whose calls pass their own type parameters on. TYP-11.8 reads
     /// these links from every body, so a driver never reuses such a body.
     pub generic_link_fns: BTreeSet<NodeId>,
@@ -760,6 +763,7 @@ impl Facts {
             direct_effects: _,
             fn_used_imports: _,
             generic_transfer_fns: _,
+            name_search_fns: _,
             generic_link_fns: _,
             call_graph: _,
             expr_types,
@@ -906,6 +910,7 @@ impl Facts {
             direct_effects: _,
             fn_used_imports: _,
             generic_transfer_fns: _,
+            name_search_fns: _,
             generic_link_fns: _,
             call_graph: _,
             expr_types,

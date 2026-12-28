@@ -415,7 +415,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         None
                     }
                     Err(error) => {
-                        self.emit_path_error(target.span, &error, Wanted::Callee);
+                        self.emit_path_error(target.span, &error, Wanted::Spawn);
                         self.facts.resolutions.insert(path.id, Resolution::Error);
                         self.facts.expr_types.insert(target.id, Type::Error);
                         self.check_expr(worker, None);

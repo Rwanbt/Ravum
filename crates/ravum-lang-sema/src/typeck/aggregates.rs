@@ -12,7 +12,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.emit_path_error(path.span, &error, Wanted::Type);
+                    self.emit_path_error(path.span, &error, Wanted::Literal);
                     self.facts.resolutions.insert(path.id, Resolution::Error);
                     for field in fields {
                         self.check_expr(&field.value, None);
@@ -561,7 +561,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 Type::Error
             }
             Err(error) => {
-                self.emit_path_error(pat.span, &error, Wanted::Type);
+                self.emit_path_error(pat.span, &error, Wanted::Pattern(VariantKind::Unit));
                 Type::Error
             }
         }
@@ -598,7 +598,11 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.emit_path_error(pat.span, &error, Wanted::Type);
+                    let kind = match fields {
+                        VariantPatFields::Tuple(_) => VariantKind::Tuple,
+                        VariantPatFields::Struct(_) => VariantKind::Struct,
+                    };
+                    self.emit_path_error(pat.span, &error, Wanted::Pattern(kind));
                     for field in variant_pat_patterns(fields) {
                         self.check_pattern(field, &Type::Error);
                     }
