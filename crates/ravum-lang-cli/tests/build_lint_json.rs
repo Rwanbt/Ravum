@@ -230,3 +230,131 @@ fn build_json_success_moves_the_other_output_to_stderr() {
     assert!(stderr.contains("built: "), "{stderr}");
     assert!(stderr.contains("codegen="), "{stderr}");
 }
+
+// DIAG-7.5: tool failures quote machine paths; the JSON must not.
+
+/// A package whose path holds a space, built with an explicit temporary
+/// directory so that the assertion knows every private prefix.
+fn private_package(source: &str) -> (Package, PathBuf) {
+    let outer = Package::new(CLEAN);
+    let project = outer.path().join("my project");
+    fs::create_dir_all(project.join("src")).expect("create project");
+    fs::create_dir_all(outer.path().join("tmp dir")).expect("create tmp");
+    fs::copy(outer.path().join("ravum.toml"), project.join("ravum.toml")).expect("manifest");
+    fs::write(project.join("src/main.rv"), source).expect("write source");
+    (outer, project)
+}
+
+fn json_in(outer: &Package, project: &Path, args: &[&str], rustc: Option<&Path>) -> Value {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ravum-lang"));
+    command
+        .args(args)
+        .current_dir(project)
+        .env("TMPDIR", outer.path().join("tmp dir"));
+    if let Some(rustc) = rustc {
+        command.env("RAVUM_RUSTC", rustc);
+    }
+    let output = command.output().expect("run ravum-lang");
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    let value = object(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let home = std::env::var("HOME").ok();
+    let canonical = fs::canonicalize(outer.path()).expect("canonical");
+    for private in [
+        Some(outer.path().display().to_string()),
+        Some(canonical.display().to_string()),
+        Some(std::env::temp_dir().display().to_string()),
+        Some(env!("CARGO_MANIFEST_DIR").to_string()),
+        home,
+        Some("my project".to_string()),
+        Some("tmp dir".to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert!(!stdout.contains(&private), "{private} in {stdout}");
+    }
+    for needle in [" /", "\"/", "`/", "=/", "-L/"] {
+        let messages = value["diagnostics"].to_string().replace("\\\"", "\"");
+        assert!(!messages.contains(needle), "{needle:?} in {messages}");
+    }
+    value
+}
+
+fn build_error(value: &Value) -> &str {
+    assert_eq!(codes(value).last(), Some(&"E-BUILD"));
+    let diagnostics = value["diagnostics"].as_array().expect("diagnostics");
+    diagnostics.last().expect("one")["message"]
+        .as_str()
+        .expect("message")
+}
+
+const UNLINKABLE: &str = "extern \"C\" {\n    fn ravum_no_such_symbol(x: i32) -> i32;\n}\n\n\
+     fn main() {\n    let _value = unsafe { ravum_no_such_symbol(1) };\n}\n";
+
+#[test]
+fn a_linker_failure_names_no_machine_path() {
+    let (outer, project) = private_package(UNLINKABLE);
+    for command in ["build", "run"] {
+        let value = json_in(&outer, &project, &[command, ".", "--json"], None);
+        let message = build_error(&value);
+        assert!(message.contains("ravum_no_such_symbol"), "{message}");
+        assert!(message.contains(".ravum/build/"), "{message}");
+    }
+    let test = format!("{UNLINKABLE}\ntest fn links() {{\n    main();\n}}\n");
+    fs::write(project.join("src/main.rv"), test).expect("write source");
+    let value = json_in(&outer, &project, &["test", ".", "--json"], None);
+    assert!(build_error(&value).contains("ravum_no_such_symbol"));
+}
+
+#[test]
+fn write_errors_name_the_package_relative_path() {
+    for blocked in [".ravum", ".ravum/bin"] {
+        for command in ["build", "run", "test"] {
+            let (outer, project) = private_package(CLEAN);
+            if let Some(parent) = Path::new(blocked).parent() {
+                fs::create_dir_all(project.join(parent)).expect("parent");
+            }
+            fs::write(project.join(blocked), "").expect("block");
+            let value = json_in(&outer, &project, &[command, ".", "--json"], None);
+            let message = build_error(&value);
+            assert!(message.contains(&format!("`{blocked}`")), "{message}");
+        }
+    }
+    let (outer, project) = private_package(CLEAN);
+    fs::write(project.join("file"), "").expect("block");
+    let target = project.join("file/x.rs");
+    let args = [
+        "build",
+        ".",
+        "--emit-rust",
+        target.to_str().unwrap(),
+        "--json",
+    ];
+    let value = json_in(&outer, &project, &args, None);
+    assert!(build_error(&value).contains("file/x.rs"));
+}
+
+#[test]
+fn a_missing_rustc_is_named_without_its_directory() {
+    let (outer, project) = private_package(CLEAN);
+    for command in ["build", "run", "test"] {
+        let rustc = outer.path().join("no-such-rustc");
+        let value = json_in(&outer, &project, &[command, ".", "--json"], Some(&rustc));
+        assert!(build_error(&value).contains("`no-such-rustc`"), "{value}");
+    }
+}
+
+#[test]
+fn text_output_keeps_the_full_path() {
+    let (_outer, project) = private_package(CLEAN);
+    fs::write(project.join(".ravum"), "").expect("block");
+    let output = Command::new(env!("CARGO_BIN_EXE_ravum-lang"))
+        .args(["build", "."])
+        .current_dir(&project)
+        .output()
+        .expect("run ravum-lang");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("my project"), "{stderr}");
+}

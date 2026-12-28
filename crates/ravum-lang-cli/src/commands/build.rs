@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::json;
 use crate::pipeline::{self, AnalysisTimings, BuildOptions, BuildTarget, BuildTimings, Frontend};
+use crate::portable;
 use crate::util;
 
 #[allow(clippy::too_many_arguments)] // one parameter per CLI flag, passed through unchanged
@@ -140,7 +141,11 @@ pub fn run(
             error.print();
             (
                 error.exit_code(),
-                vec![json::synthetic("E-BUILD", "error", error.message())],
+                vec![json::synthetic(
+                    "E-BUILD",
+                    "error",
+                    portable::message(&error.message(), &frontend.root()),
+                )],
             )
         }
     };
