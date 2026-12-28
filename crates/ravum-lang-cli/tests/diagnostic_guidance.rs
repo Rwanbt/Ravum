@@ -439,3 +439,42 @@ fn no_remedy_when_the_clone_is_not_certain() {
         no_clone_advice(tag, source, code);
     }
 }
+
+/// Without a clone remedy the move note only says what holds in every case:
+/// cloning at the later use leaves the program refused.
+#[test]
+fn a_clone_at_the_later_use_does_not_undo_the_move() {
+    const SAID: &str = "a `.clone()` at the later use does not undo it";
+    let cases = [
+        // The later use is in `USE`.
+        ("branches", "if v.len() > 0 {\n        keep(v);\n    } else {\n        keep(v);\n    }\n    keep(USE);"),
+        ("two-moves", "keep(v);\n    keep(v);\n    keep(USE);"),
+        ("conditional", "let mut i = 0;\n    while i < 2 {\n        if i == 1 {\n            keep(v);\n            break;\n        }\n        i = i + 1;\n    }\n    keep(USE);"),
+        ("loop", "let mut i = 0;\n    while i < 2 {\n        let _n = USE.len();\n        keep(v);\n        i = i + 1;\n    }"),
+    ];
+    for (tag, body) in cases {
+        for (kind, used) in [("plain", "v"), ("cloned", "v.clone()")] {
+            let source = format!(
+                "fn keep(s: String) {{\n    let _n = s.len();\n}}\n\
+                 fn main() {{\n    let v = String::from(\"a\");\n    {}\n}}\n",
+                body.replace("USE", used)
+            );
+            let output = Package::new(&format!("{tag}-{kind}"), &source).run(&["check", "--json"]);
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(!output.status.success(), "{tag}: {text}");
+            assert!(text.contains(SAID), "{tag}: {text}");
+        }
+    }
+}
+
+/// A move met again by the next iteration is its own later use: a clone there
+/// does fix it, so nothing is said against it.
+#[test]
+fn a_move_repeated_by_a_loop_says_nothing_against_cloning_there() {
+    let source = "fn main() {\n    let v = String::from(\"a\");\n    let mut i = 0;\n    \
+                  while i < 2 {\n        drop(v);\n        i = i + 1;\n    }\n}\n";
+    let output = Package::new("same-site", source).run(&["check", "--json"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains(MOVED), "{text}");
+    assert!(!text.contains("does not undo"), "{text}");
+}

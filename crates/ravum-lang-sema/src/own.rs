@@ -482,7 +482,7 @@ pub(super) struct OwnChecker<'a> {
     /// Loop depth at each move of the current function.
     pub(super) move_depths: BTreeMap<(u32, u32), usize>,
     /// Diagnostics of the current function, pushed once it has been read.
-    pending: Vec<(Diagnostic, Option<advice::CloneRequest>)>,
+    pending: Vec<advice::Pending>,
 }
 
 mod advice;

@@ -32,6 +32,18 @@ pub(super) struct CloneRequest {
     used: Span,
 }
 
+/// A diagnostic of the current function, not yet pushed.
+pub(super) struct Pending {
+    pub(super) diag: Diagnostic,
+    pub(super) remedy: Option<CloneRequest>,
+    /// The use is written elsewhere than the move the first note points at.
+    pub(super) used_elsewhere: bool,
+}
+
+/// True whatever the type, the branches or the other moves: the value is
+/// still moved when a `.clone()` of it is reached here.
+const LATER_CLONE: &str = "; a `.clone()` at the later use does not undo it";
+
 impl Uses {
     pub(super) fn written(&mut self, binding: BindingId) {
         self.written.insert(binding);
@@ -107,12 +119,17 @@ impl OwnChecker<'_> {
 
     /// Push the diagnostics of the function, with the remedies that hold.
     pub(super) fn flush_diagnostics(&mut self) {
-        for (mut diag, request) in std::mem::take(&mut self.pending) {
+        for pending in std::mem::take(&mut self.pending) {
+            let mut diag = pending.diag;
             // A diagnostic over the file budget is not worth a remedy.
-            if let Some(request) = request.filter(|_| self.diags.accepts_error(diag.span.file)) {
-                if let Some((note, span)) = self.clone_advice(&request) {
-                    diag = diag.with_note(note, span);
-                }
+            let remedy = pending
+                .remedy
+                .filter(|_| self.diags.accepts_error(diag.span.file))
+                .and_then(|request| self.clone_advice(&request));
+            if let Some((note, span)) = remedy {
+                diag = diag.with_note(note, span);
+            } else if let Some(moved) = diag.notes.first_mut().filter(|_| pending.used_elsewhere) {
+                moved.message.push_str(LATER_CLONE);
             }
             self.diags.push(diag);
         }

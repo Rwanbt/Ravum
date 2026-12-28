@@ -921,7 +921,7 @@ impl<'a> OwnChecker<'a> {
         message: String,
         notes: Vec<(String, Option<Span>)>,
     ) {
-        self.emit_move_diag(code, span, message, notes, None);
+        self.emit_move_diag(code, span, message, notes, None, false);
     }
 
     fn emit_move_diag(
@@ -931,6 +931,7 @@ impl<'a> OwnChecker<'a> {
         message: String,
         notes: Vec<(String, Option<Span>)>,
         remedy: Option<super::advice::CloneRequest>,
+        used_elsewhere: bool,
     ) {
         if !self.emit || self.budget_hit {
             return;
@@ -938,21 +939,26 @@ impl<'a> OwnChecker<'a> {
         self.emitted = self.emitted.saturating_add(1);
         if self.emitted > MAX_DIAGS_PER_FN {
             self.budget_hit = true;
-            self.pending.push((
-                Diagnostic::error(
+            self.pending.push(super::advice::Pending {
+                diag: Diagnostic::error(
                     E_LIMIT,
                     span,
                     "too many borrow errors in this function; analysis stopped",
                 ),
-                None,
-            ));
+                remedy: None,
+                used_elsewhere: false,
+            });
             return;
         }
         let mut diag = Diagnostic::error(code, span, message);
         for (note, note_span) in notes {
             diag = diag.with_note(note, note_span);
         }
-        self.pending.push((diag, remedy));
+        self.pending.push(super::advice::Pending {
+            diag,
+            remedy,
+            used_elsewhere,
+        });
     }
 
     pub(super) fn report_uninit(&mut self, place: &Place, span: Span) {
@@ -1018,7 +1024,8 @@ impl<'a> OwnChecker<'a> {
             steps: Vec::new(),
         };
         let remedy = self.clone_request(&moved, first, span);
-        self.emit_move_diag(code, span, message, notes, remedy);
+        let elsewhere = first.is_some_and(|moved| moved != span);
+        self.emit_move_diag(code, span, message, notes, remedy, elsewhere);
     }
 
     pub(super) fn report_partial_use_after_move(
@@ -1043,7 +1050,7 @@ impl<'a> OwnChecker<'a> {
             steps: rec.steps.clone(),
         };
         let remedy = self.clone_request(&moved, Some(rec.span), span);
-        self.emit_move_diag(code, span, message, notes, remedy);
+        self.emit_move_diag(code, span, message, notes, remedy, rec.span != span);
     }
 
     pub(super) fn report_partial_move(
@@ -1070,6 +1077,7 @@ impl<'a> OwnChecker<'a> {
             format!("use of the aggregate `{name}` after a partial move"),
             notes,
             remedy,
+            record.is_some_and(|rec| rec.span != span),
         );
     }
 
