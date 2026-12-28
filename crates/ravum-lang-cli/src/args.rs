@@ -839,6 +839,7 @@ pub fn help_for(topic: &str) -> Option<String> {
                   and effects from the AST. Default output: `<package>/.ravum/doc/`. No HTML.\n",
         "cache" => "USAGE: ravum-lang cache status|clean [PATH]\n\n\
                     status: size, entries and GC policy of `<package>/.ravum/`.\n\
+                    Only `watch` evicts: old build directories of its own session.\n\
                     clean: safely removes only `<package>/.ravum/` (never a symlink).\n",
         "doctor" => "USAGE: ravum-lang doctor [--json]\n\n\
                      Reports rustc presence/version, edition, paths, cache and whether the\n\

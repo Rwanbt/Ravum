@@ -1063,6 +1063,11 @@ pub fn compile_program_with_timings(
     // full path approaches `MAX_PATH`.
     let identity_relative = Path::new("build").join(identity.directory());
     let identity_dir = cache.join(&identity_relative);
+    // Held until publication: `watch` removes nothing meanwhile.
+    let _build_lock = crate::retention::build_lock(&cache);
+    util::ensure_cache_subdir(&cache, Path::new("build")).map_err(BuildError::Write)?;
+    let created = std::fs::create_dir(&identity_dir).is_ok();
+    crate::retention::used(&identity_dir, created);
     let gen_dir = util::ensure_cache_subdir(&cache, &identity_relative.join("gen"))
         .map_err(BuildError::Write)?;
     let out_dir = new_out_dir(&cache, &identity_relative.join("out"))?;

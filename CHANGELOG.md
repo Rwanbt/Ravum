@@ -7,6 +7,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Changed
+- `watch` keeps only the last 5 `.ravum/build/` directories its session created,
+  plus the running and rollback ones (DEC-1227-4).
+
 ### Security
 - `ravum-daemon` refuses a request line longer than 16 MiB (DEC-1226-2).
 
