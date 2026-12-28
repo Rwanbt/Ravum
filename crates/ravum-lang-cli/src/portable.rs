@@ -39,18 +39,12 @@ fn spellings(directory: &Path) -> Vec<String> {
         })
         .collect();
     forms.dedup();
-    variants(forms)
+    with_rootless(forms)
 }
 
-/// The other ways a tool quotes a directory. `lld` drops the leading `/` of
-/// debug-info paths (unless the rest is too short, such as `tmp`, to be told
-/// from a relative path); a Debug-formatted Windows path doubles every `\`.
-fn variants(mut forms: Vec<String>) -> Vec<String> {
-    let doubled: Vec<String> = forms
-        .iter()
-        .filter(|form| form.contains('\\'))
-        .map(|form| form.replace('\\', r"\\"))
-        .collect();
+/// `lld` quotes debug-info paths without their leading `/`: add those spellings,
+/// unless one is too short (`tmp`) to be told from a relative path.
+fn with_rootless(mut forms: Vec<String>) -> Vec<String> {
     let rootless: Vec<String> = forms
         .iter()
         .filter_map(|form| form.strip_prefix('/'))
@@ -58,18 +52,106 @@ fn variants(mut forms: Vec<String>) -> Vec<String> {
         .map(str::to_string)
         .collect();
     forms.extend(rootless);
-    forms.extend(doubled);
     forms
+}
+
+/// The length of the `\\?\` that makes a Windows path verbatim, however its
+/// separators are written (`//?/`, doubled by a Debug format).
+fn verbatim_prefix(text: &str) -> Option<usize> {
+    let marked = text.trim_start_matches(SEPARATORS);
+    let after = marked.strip_prefix('?')?;
+    let inside = after.trim_start_matches(SEPARATORS);
+    (text.len() - marked.len() >= 2 && inside.len() < after.len())
+        .then(|| text.len() - inside.len())
+}
+
+fn has_drive(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// What follows the prefix of a UNC path (`\\server\share`, `\\?\UNC\…`).
+fn unc_names(text: &str) -> Option<&str> {
+    if let Some(length) = verbatim_prefix(text) {
+        let after = strip_ignoring_case(&text[length..], "UNC")?;
+        return Some(after.trim_start_matches(SEPARATORS));
+    }
+    let names = text.trim_start_matches(SEPARATORS);
+    (text.len() - names.len() >= 2).then_some(names)
+}
+
+fn strip_ignoring_case<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut chars = text.chars();
+    for expected in name.chars() {
+        if !chars.next()?.to_lowercase().eq(expected.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(chars.as_str())
+}
+
+fn is_windows(directory: &str) -> bool {
+    has_drive(directory) || directory.starts_with(r"\\")
+}
+
+/// The length of `directory` as written at the start of `rest`. A Unix directory
+/// has one spelling. A Windows one has many, so it is compared name by name:
+/// any case, any run of `/` or `\` between names, verbatim or not.
+fn directory_length(rest: &str, directory: &str) -> Option<usize> {
+    if !is_windows(directory) {
+        return rest.strip_prefix(directory).map(|_| directory.len());
+    }
+    let verbatim = verbatim_prefix(directory).map(|length| &directory[length..]);
+    let (mut text, names) = match verbatim {
+        Some(names) if has_drive(names) => (rest, names),
+        None if has_drive(directory) => (rest, directory),
+        _ => (unc_names(rest)?, unc_names(directory)?),
+    };
+    text = &text[verbatim_prefix(text).unwrap_or(0)..];
+    for (position, name) in names
+        .split(SEPARATORS)
+        .filter(|name| !name.is_empty())
+        .enumerate()
+    {
+        if position > 0 {
+            let next = text.trim_start_matches(SEPARATORS);
+            if next.len() == text.len() {
+                return None;
+            }
+            text = next;
+        }
+        text = strip_ignoring_case(text, name)?;
+    }
+    Some(rest.len() - text.len())
+}
+
+/// The length of the first of `directories` that `rest` names in full.
+fn known(rest: &str, directories: &[String]) -> Option<usize> {
+    directories
+        .iter()
+        .filter_map(|directory| directory_length(rest, directory))
+        .find(|&length| ends_name(&rest[length..]))
 }
 
 fn rewrite(text: &str, roots: &[String], private: &[String]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for (index, _) in text.char_indices() {
-        if index < copied || !may_start_path(&text[..index]) {
+        if index < copied {
             continue;
         }
-        if let Some((length, stand_in)) = replacement(&text[index..], roots, private) {
+        let rest = &text[index..];
+        // A known Windows directory is rewritten wherever it is glued.
+        let glued = || {
+            roots
+                .iter()
+                .chain(private)
+                .any(|d| is_windows(d) && directory_length(rest, d).is_some())
+        };
+        if !may_start_path(&text[..index]) && !glued() {
+            continue;
+        }
+        if let Some((length, stand_in)) = replacement(rest, roots, private) {
             out.push_str(&text[copied..index]);
             out.push_str(stand_in);
             copied = index + length;
@@ -106,13 +188,7 @@ fn replacement<'a>(
     roots: &[String],
     private: &[String],
 ) -> Option<(usize, &'a str)> {
-    let known = |directories: &[String]| {
-        directories
-            .iter()
-            .find(|d| rest.strip_prefix(d.as_str()).is_some_and(ends_name))
-            .map(String::len)
-    };
-    if let Some(length) = known(roots) {
+    if let Some(length) = known(rest, roots) {
         let after = &rest[length..];
         let inside = after.trim_start_matches(SEPARATORS);
         return Some(if inside.len() < after.len() {
@@ -122,7 +198,7 @@ fn replacement<'a>(
         });
     }
     // A private directory may hold spaces: the path ends after it, not in it.
-    let private = known(private);
+    let private = known(rest, private);
     let skip = match private {
         Some(length) => length,
         None => absolute_prefix(rest)?,
@@ -143,16 +219,13 @@ fn replacement<'a>(
 
 /// For an absolute path, the length of its start that may hold a `:`.
 fn absolute_prefix(rest: &str) -> Option<usize> {
-    let drive = |text: &str| {
-        let bytes = text.as_bytes();
-        bytes.len() > 2
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'/' | b'\\')
-    };
-    if let Some(after) = rest.strip_prefix(r"\\?\") {
-        Some(if drive(after) { 6 } else { 4 })
-    } else if drive(rest) || rest.starts_with(r"\\") {
+    let verbatim = verbatim_prefix(rest);
+    let after = &rest[verbatim.unwrap_or(0)..];
+    if has_drive(after) && after[2..].starts_with(SEPARATORS) {
+        Some(verbatim.unwrap_or(0) + 2)
+    } else if verbatim.is_some() {
+        verbatim
+    } else if rest.starts_with(r"\\") {
         Some(2)
     } else {
         let after = rest.strip_prefix('/')?;
@@ -166,7 +239,7 @@ mod tests {
 
     /// Root `/srv/w/proj`, home `/home/u`, temporary directory `/var/tmp`.
     fn clean(text: &str) -> String {
-        let forms = |dirs: &[&str]| variants(dirs.iter().map(|d| d.to_string()).collect());
+        let forms = |dirs: &[&str]| with_rootless(dirs.iter().map(|d| d.to_string()).collect());
         rewrite(
             text,
             &forms(&["/srv/w/proj"]),
@@ -238,7 +311,7 @@ mod tests {
 
     /// `USERPROFILE=C:\Users\John Smith`, with `TEMP` below it.
     fn clean_windows(text: &str) -> String {
-        let forms = |dir: &str| variants(vec![dir.to_string()]);
+        let forms = |dir: &str| with_rootless(vec![dir.to_string()]);
         let mut private = forms(r"C:\Users\John Smith");
         private.extend(forms(r"C:\Users\John Smith\AppData\Local\Temp"));
         rewrite(text, &forms(r"C:\Users\John Smith\proj"), &private)
@@ -278,6 +351,66 @@ mod tests {
             (r"in C:\Users\John Smith\proj: no", "in .: no"),
         ] {
             assert_eq!(clean_windows(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn every_windows_spelling_of_a_known_directory_is_rewritten() {
+        for prefix in ["", r"\\?\", r"\\\\?\\", "//?/"] {
+            for separator in [r"\", r"\\", "/", r"\\\\"] {
+                for names in [["C:", "Users", "John Smith"], ["c:", "USERS", "john smith"]] {
+                    let profile = format!("{prefix}{}", names.join(separator));
+                    let cases = [
+                        (
+                            format!("{profile}{separator}proj{separator}.ravum"),
+                            ".ravum",
+                        ),
+                        (
+                            format!("{profile}{separator}.cargo{separator}a.lib"),
+                            "a.lib",
+                        ),
+                        (profile.clone(), "_"),
+                        (format!("x{profile}{separator}a.lib"), "a.lib"),
+                    ];
+                    for (input, expected) in cases {
+                        let shown = clean_windows(&format!("`{input}`"));
+                        assert!(!shown.to_lowercase().contains("john"), "{input}: {shown}");
+                        assert!(shown.ends_with(&format!("{expected}`")), "{input}: {shown}");
+                    }
+                }
+            }
+        }
+        assert_eq!(clean_windows(r"C:/Users\\John Smith\proj//x.exe"), "x.exe");
+    }
+
+    #[test]
+    fn a_known_directory_may_itself_be_verbatim() {
+        for (directory, inputs) in [
+            (
+                r"\\?\C:\Users\John Smith",
+                [r"C:\Users\John Smith\x", r"\\?\C:\Users\John Smith\x"],
+            ),
+            (
+                r"\\?\UNC\host\John Smith",
+                [r"\\host\John Smith\x", r"\\\\?\\UNC\\host\\John Smith\\x"],
+            ),
+            (
+                r"\\host\John Smith",
+                [r"//host/John Smith/x", r"\\?\UNC\host\John Smith\x"],
+            ),
+        ] {
+            for input in inputs {
+                let shown = rewrite(input, &[directory.to_string()], &[]);
+                assert_eq!(shown, "x", "{directory}: {input}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_verbatim_path_keeps_its_file_name() {
+        for input in [r"\\\\?\\D:\\other dir\\x.lib", "//?/D:/other/x.lib"] {
+            let shown = clean_windows(input);
+            assert!(shown.ends_with("x.lib") && !shown.contains('?'), "{shown}");
         }
     }
 
