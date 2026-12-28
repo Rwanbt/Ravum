@@ -6,6 +6,7 @@
 use ravum_lang_sema::Profile;
 use std::path::Path;
 
+use crate::json;
 use crate::pipeline::{self, Frontend};
 use crate::util;
 
@@ -19,7 +20,7 @@ const DENIABLE: [&str; 5] = [
     "W-RES-UNUSED-IMPORT",
 ];
 
-pub fn run(path: &Path, deny: &[String]) -> i32 {
+pub fn run(path: &Path, deny: &[String], json_output: bool) -> i32 {
     // A misspelt code would otherwise deny nothing and report success.
     if let Some(unknown) = deny.iter().find(|code| !DENIABLE.contains(&code.as_str())) {
         eprintln!(
@@ -30,6 +31,24 @@ pub fn run(path: &Path, deny: &[String]) -> i32 {
     }
     let frontend = pipeline::analyze(path, Profile::Core, false);
     let denied = count_denied(&frontend, deny);
+    let exit = if frontend.error_count() > 0 || denied > 0 {
+        util::EXIT_FAIL
+    } else {
+        util::EXIT_OK
+    };
+
+    if json_output {
+        let diagnostics = json::diagnostics(frontend.diags.as_slice(), &frontend.pkg.sources);
+        json::print(&super::envelope(
+            "lint",
+            path,
+            &frontend,
+            Profile::Core,
+            exit,
+            diagnostics,
+        ));
+        return exit;
+    }
 
     let rendered = pipeline::render_diags(&frontend);
     if !rendered.is_empty() {
@@ -57,11 +76,7 @@ pub fn run(path: &Path, deny: &[String]) -> i32 {
         }
     );
 
-    if frontend.error_count() > 0 || denied > 0 {
-        util::EXIT_FAIL
-    } else {
-        util::EXIT_OK
-    }
+    exit
 }
 
 fn count_denied(frontend: &Frontend, deny: &[String]) -> usize {

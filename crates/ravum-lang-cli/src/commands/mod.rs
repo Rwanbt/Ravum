@@ -14,7 +14,45 @@ pub mod test;
 pub mod watch;
 pub mod watch_jit;
 
+use std::path::Path;
+
 use crate::args::Command;
+use crate::json;
+use crate::pipeline::{self, Frontend};
+use crate::util;
+use ravum_lang_sema::loader::{CrateKind, LockfileState};
+use ravum_lang_sema::Profile;
+
+/// The `--json` object of `build` and `lint`: the fields of `check`, without
+/// contracts.
+fn envelope(
+    command: &'static str,
+    path: &Path,
+    frontend: &Frontend,
+    profile: Profile,
+    exit_code: i32,
+    diagnostics: Vec<json::JsonDiagnostic>,
+) -> json::JsonEnvelope {
+    let meta = json::ReportMeta {
+        command,
+        success: exit_code == util::EXIT_OK,
+        exit_code,
+        target_kind: if frontend.pkg.crate_kind == Some(CrateKind::File) {
+            "file"
+        } else {
+            "package"
+        },
+        target_path: util::target_display(path),
+        profile: Some(profile.name().to_string()),
+        dependencies_digest: Some(frontend.pkg.dependencies_digest.clone()),
+        lockfile_stale: match frontend.pkg.lockfile_state {
+            LockfileState::Stale => Some(true),
+            LockfileState::Created | LockfileState::Current => Some(false),
+            _ => None,
+        },
+    };
+    json::envelope(meta, diagnostics, pipeline::base_summary(frontend, profile))
+}
 
 pub fn dispatch(command: Command) -> i32 {
     match command {
@@ -49,6 +87,7 @@ pub fn dispatch(command: Command) -> i32 {
             timings,
             rt_entry,
             dsp_block,
+            json,
         } => build::run(
             &path,
             release,
@@ -58,6 +97,7 @@ pub fn dispatch(command: Command) -> i32 {
             timings,
             rt_entry.as_deref(),
             dsp_block,
+            json,
         ),
         Command::Run {
             path,
@@ -91,7 +131,7 @@ pub fn dispatch(command: Command) -> i32 {
             det_seeds,
         } => test::run(&path, filter.as_deref(), json, det_seeds),
         Command::Fmt { path, check } => fmt::run(&path, check),
-        Command::Lint { path, deny } => lint::run(&path, &deny),
+        Command::Lint { path, deny, json } => lint::run(&path, &deny, json),
         Command::Doc { path, out } => doc::run(&path, out.as_deref()),
         Command::Cache { action, path } => cache::run(action, &path),
         Command::Doctor { json } => doctor::run(json),

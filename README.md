@@ -81,13 +81,13 @@ unavailable.
 ```text
 ravum-lang init <dir> [--lib] [--force]
 ravum-lang check [PATH] [--json|--sarif] [--profile core|pure|rt|det] [--rt-entry FN] [--locked] [--timings]
-ravum-lang build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings]
+ravum-lang build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings] [--json]
 ravum-lang run   [PATH] [--json] [--target TRIPLE] [--profile det [--seed N] [--record|--replay FILE]] [-- ARGS...]
 ravum-lang watch [PATH] [--run|--reload] [--release]
 ravum-lang watch [PATH] --backend jit [--entry NAME]
 ravum-lang test  [PATH] [--filter TEXT] [--json] [--profile det [--seeds N]]
 ravum-lang fmt   [PATH] [--check]
-ravum-lang lint  [PATH] [--deny CODE]...
+ravum-lang lint  [PATH] [--deny CODE]... [--json]
 ravum-lang doc   [PATH] [--out DIR]
 ravum-lang cache status|clean [PATH]
 ravum-lang lsp
@@ -96,8 +96,8 @@ ravum-lang help [COMMAND]
 ```
 
 Paths default to the current directory. A directory must contain `ravum.toml`;
-a single `.rv` file is checked as a standalone program. `check`, `test`, `run`
-and `doctor` accept `--json`; `check` also emits SARIF. `ravum-lang help` is
+a single `.rv` file is checked as a standalone program. `check`, `build`, `lint`,
+`test`, `run` and `doctor` accept `--json`; `check` also emits SARIF. `ravum-lang help` is
 the reference for all options.
 
 ### Language server
