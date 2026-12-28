@@ -145,6 +145,7 @@ fn later_phases_on_valid_functions(
             fn_used_imports: checked.facts.fn_used_imports.clone(),
             static_str_fns: checked.facts.static_str_fns.clone(),
             generic_transfer_fns: checked.facts.generic_transfer_fns.clone(),
+            name_search_fns: checked.facts.name_search_fns.clone(),
             generic_link_fns: checked.facts.generic_link_fns.clone(),
         };
         (bag, df)
@@ -184,6 +185,7 @@ pub struct DriverFacts {
     pub static_str_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
     pub generic_transfer_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
     pub generic_link_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
+    pub name_search_fns: std::collections::BTreeSet<ravum_lang_syntax::ast::NodeId>,
 }
 
 /// T13 step 2: check `program` without re-checking the bodies in `reuse`
@@ -349,11 +351,13 @@ fn check_core_raw(
         drop(world);
         let started = Instant::now();
         let back = program.clone();
+        let searched = facts.name_search_fns.clone();
         let later = later_phases_on_valid_functions(program, facts, sources, options, rt_entry);
         timings.effects = started.elapsed();
         if let Some((later, df)) = later {
             keep_outside(&mut diags, later, &faulty);
             *driver = df;
+            driver.name_search_fns.extend(searched);
         }
         diags.sort();
         return (CheckResult::failed(diags), timings, Some(back));
@@ -385,6 +389,7 @@ fn check_core_raw(
     driver.static_str_fns = checked.facts.static_str_fns.clone();
     driver.generic_transfer_fns = checked.facts.generic_transfer_fns.clone();
     driver.generic_link_fns = checked.facts.generic_link_fns.clone();
+    driver.name_search_fns = checked.facts.name_search_fns.clone();
     driver.direct_effects = checked.facts.direct_effects.clone();
 
     let started = Instant::now();

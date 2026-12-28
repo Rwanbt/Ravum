@@ -752,7 +752,11 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         }
         let before = self.import_uses();
         self.fn_var_base = self.vars.len();
+        let searches = self.world.searches.get();
         self.check_fn_inner(module, item, decl_span, f, impl_ctx);
+        if self.world.searches.get() != searches {
+            self.facts.name_search_fns.insert(item);
+        }
         let after = self.import_uses();
         let used: Vec<String> = after
             .into_iter()

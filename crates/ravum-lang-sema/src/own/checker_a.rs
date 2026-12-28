@@ -200,7 +200,7 @@ impl<'a> OwnChecker<'a> {
                 self.diags.push(Diagnostic::error(
                     E_LIMIT,
                     span,
-                    "imbrication trop profonde pour l'analyse d'ownership ; analyse interrompue",
+                    "nesting too deep for ownership analysis; analysis stopped",
                 ));
             }
             return false;
@@ -232,7 +232,7 @@ impl<'a> OwnChecker<'a> {
                 self.loans.truncate(self.loan_floor);
                 self.eval_value(tail);
                 if fn_body && self.is_nonstatic_ref(tail) {
-                    self.report_ref_escape(tail.span, "retournée");
+                    self.report_ref_escape(tail.span, "returned");
                 }
                 if !fn_body && self.may_borrow(tail) {
                     let locals: Vec<SlotId> = self
@@ -322,7 +322,7 @@ impl<'a> OwnChecker<'a> {
             let static_ref = ty.is_reference() && init_static;
             let view = l.init.as_ref().is_some_and(|e| self.is_access_view(e));
             if (ty.is_reference() && !static_ref) || view {
-                self.report_ref_escape(stmt_span, "stockée");
+                self.report_ref_escape(stmt_span, "stored");
             }
             let slot = self.declare_slot(&name.name, ty, static_ref, l.pat.span);
             if !has_init && !*mutable {
@@ -410,7 +410,7 @@ impl<'a> OwnChecker<'a> {
         if loans.iter().any(|loan| {
             locals.contains(&loan.place.slot) && !loan.place.steps.contains(&Step::Deref)
         }) {
-            self.report_ref_escape(span, "retournée");
+            self.report_ref_escape(span, "returned");
         }
         self.carried.extend(loans);
     }
@@ -554,7 +554,7 @@ impl<'a> OwnChecker<'a> {
                 if (target_ty.is_reference() || super::checker_b::holds_nested_ref(&target_ty))
                     && self.is_nonstatic_ref(value)
                 {
-                    self.report_ref_escape(value.span, "stockée");
+                    self.report_ref_escape(value.span, "stored");
                 }
                 if let Some(place) = self.eval_place_for(target, true) {
                     self.write_place(&place, target.span, target.id);
@@ -592,7 +592,7 @@ impl<'a> OwnChecker<'a> {
                 for item in items {
                     self.eval_value(item);
                     if self.is_nonstatic_ref(item) {
-                        self.report_ref_escape(item.span, "stockée");
+                        self.report_ref_escape(item.span, "stored");
                     }
                 }
             }
@@ -602,9 +602,9 @@ impl<'a> OwnChecker<'a> {
                     self.emit_diag(
                         E_NOT_COPY,
                         value.span,
-                        "répétition d'un tableau avec une valeur mobile".to_string(),
+                        "array repetition of a value that moves".to_string(),
                         vec![(
-                            "la valeur serait dupliquée ; elle doit être `Copy`".to_string(),
+                            "the value would be duplicated; it must be `Copy`".to_string(),
                             None,
                         )],
                     );
@@ -622,7 +622,7 @@ impl<'a> OwnChecker<'a> {
                 for field in fields {
                     self.eval_value(&field.value);
                     if self.is_nonstatic_ref(&field.value) {
-                        self.report_ref_escape(field.value.span, "stockée");
+                        self.report_ref_escape(field.value.span, "stored");
                     }
                 }
             }
@@ -660,7 +660,7 @@ impl<'a> OwnChecker<'a> {
                 if let Some(value) = value {
                     self.eval_value(value);
                     if self.is_nonstatic_ref(value) {
-                        self.report_ref_escape(value.span, "retournée");
+                        self.report_ref_escape(value.span, "returned");
                     }
                 }
                 self.diverged = true;
@@ -1056,7 +1056,7 @@ impl<'a> OwnChecker<'a> {
             // borrow of the scrutinee's part, valid for the arm only.
             let bounded = self.facts.ref_matches.contains(&scrutinee.id);
             if b.ty.is_reference() && !static_ref && !bounded {
-                self.report_ref_escape(b.span, "stockée");
+                self.report_ref_escape(b.span, "stored");
             }
             // L-OWN-020-2: a bounded `&&str` binding reads a text out of the
             // matched value: a payload (nested, static by rule 2), or the

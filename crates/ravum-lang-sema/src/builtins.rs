@@ -1817,6 +1817,14 @@ pub fn builtin_method(kind: MethodSelfKind, name: &str) -> Option<&'static Built
         .find(|m| m.name == name && m.kinds.iter().any(|k| kind_accepts(*k, kind)))
 }
 
+/// Names of the builtin methods of a receiver kind.
+pub fn builtin_method_names(kind: MethodSelfKind) -> impl Iterator<Item = &'static str> {
+    BUILTIN_METHODS
+        .iter()
+        .filter(move |m| m.kinds.iter().any(|k| kind_accepts(*k, kind)))
+        .map(|m| m.name)
+}
+
 fn kind_accepts(entry: MethodSelfKind, receiver: MethodSelfKind) -> bool {
     if entry == receiver {
         return true;

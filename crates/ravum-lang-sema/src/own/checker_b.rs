@@ -35,7 +35,7 @@ impl<'a> OwnChecker<'a> {
             // a container of static texts): static by rule 2.
             let static_ref = is_borrowed_text(&b.ty) && !bounded;
             if b.ty.is_reference() && !static_ref && !bounded {
-                self.report_ref_escape(b.span, "stockée");
+                self.report_ref_escape(b.span, "stored");
             }
             let slot = self.declare_slot(&b.name, b.ty.clone(), static_ref, b.span);
             // L-OWN-020-2: `for x in &v` with `v: Vec<&str>`: the elements
@@ -170,7 +170,7 @@ impl<'a> OwnChecker<'a> {
                     for arg in args {
                         self.eval_value(arg);
                         if self.is_nonstatic_ref(arg) {
-                            self.report_ref_escape(arg.span, "stockée");
+                            self.report_ref_escape(arg.span, "stored");
                         }
                     }
                 } else {
@@ -183,7 +183,7 @@ impl<'a> OwnChecker<'a> {
                 for arg in args {
                     self.eval_value(arg);
                     if self.is_nonstatic_ref(arg) {
-                        self.report_ref_escape(arg.span, "stockée");
+                        self.report_ref_escape(arg.span, "stored");
                     }
                 }
             }
@@ -327,12 +327,12 @@ impl<'a> OwnChecker<'a> {
                 // A known parameter that is not a reference: the callers that
                 // pass a parameter type always forbid reference temporaries.
                 Some(_) => {
-                    self.report_ref_escape(arg.span, "stockée");
+                    self.report_ref_escape(arg.span, "stored");
                     self.eval_value(arg);
                 }
                 None => {
                     if !allow_ref_temporaries {
-                        self.report_ref_escape(arg.span, "stockée");
+                        self.report_ref_escape(arg.span, "stored");
                     }
                     self.eval_value(arg);
                 }
@@ -434,9 +434,9 @@ impl<'a> OwnChecker<'a> {
                 self.emit_diag(
                     E_IMMUTABLE,
                     span,
-                    format!("seconde affectation de la liaison immuable `{name}`"),
+                    format!("second assignment to the immutable binding `{name}`"),
                     vec![(
-                        "une liaison sans `mut` reçoit sa valeur une seule fois".to_string(),
+                        "a binding without `mut` receives its value only once".to_string(),
                         None,
                     )],
                 );
@@ -916,7 +916,7 @@ impl<'a> OwnChecker<'a> {
             self.diags.push(Diagnostic::error(
                 E_LIMIT,
                 span,
-                "trop d'erreurs d'emprunt dans cette fonction ; analyse interrompue",
+                "too many borrow errors in this function; analysis stopped",
             ));
             return;
         }
@@ -933,8 +933,8 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_UNINIT,
             span,
-            format!("utilisation de `{name}` avant son initialisation"),
-            vec![("déclarée ici, sans valeur initiale".to_string(), decl)],
+            format!("use of `{name}` before it is initialised"),
+            vec![("declared here, without an initial value".to_string(), decl)],
         );
     }
 
@@ -1027,9 +1027,9 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_PARTIAL_MOVE,
             span,
-            format!("utilisation de l'agrégat `{name}` après un déplacement partiel"),
+            format!("use of the aggregate `{name}` after a partial move"),
             vec![(
-                "un champ ou un élément a déjà été déplacé".to_string(),
+                "a field or an element has already been moved".to_string(),
                 moved_span,
             )],
         );
@@ -1040,13 +1040,11 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_PARTIAL_MOVE,
             span,
-            format!(
-                "ré-initialisation de `{name}` impossible : le tableau a subi un autre                  déplacement partiel"
-            ),
+            format!("cannot reinitialise `{name}`: the array has another partial move"),
             vec![
-                ("déplacement partiel effectué ici".to_string(), Some(moved_span)),
+                ("partially moved here".to_string(), Some(moved_span)),
                 (
-                    "ré-assigner le tableau entier pour le ré-initialiser".to_string(),
+                    "assign the whole array to reinitialise it".to_string(),
                     None,
                 ),
             ],
@@ -1057,9 +1055,9 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_MOVE_INDEXED,
             span,
-            "déplacement d'un élément de `Vec` par indexation interdit".to_string(),
+            "cannot move an element out of a `Vec` by indexing".to_string(),
             vec![(
-                "utiliser `.pop()`, un motif ou une méthode sur `&mut self`".to_string(),
+                "use `.pop()`, a pattern or a `&mut self` method".to_string(),
                 None,
             )],
         );
@@ -1069,9 +1067,9 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_MOVE_BORROWED,
             span,
-            "déplacement d'une valeur à travers une référence interdit".to_string(),
+            "cannot move a value out through a reference".to_string(),
             vec![(
-                "la valeur empruntée n'est pas possédée par cette fonction".to_string(),
+                "the borrowed value is not owned by this function".to_string(),
                 None,
             )],
         );
@@ -1087,20 +1085,20 @@ impl<'a> OwnChecker<'a> {
     ) {
         let name = self.display_place(place);
         let message = match access {
-            Access::Move => format!("déplacement de `{name}` pendant qu'il est emprunté"),
-            Access::Read => format!("lecture de `{name}` pendant un emprunt exclusif"),
-            Access::Write => format!("écriture de `{name}` pendant qu'il est emprunté"),
+            Access::Move => format!("cannot move `{name}` while it is borrowed"),
+            Access::Read => format!("cannot read `{name}` while it is exclusively borrowed"),
+            Access::Write => format!("cannot write `{name}` while it is borrowed"),
             Access::BorrowExclusive => {
-                format!("emprunt exclusif de `{name}` en conflit avec un prêt actif")
+                format!("exclusive borrow of `{name}` conflicts with an active borrow")
             }
             Access::BorrowShared => {
-                format!("emprunt partagé de `{name}` en conflit avec un emprunt exclusif")
+                format!("shared borrow of `{name}` conflicts with an exclusive borrow")
             }
         };
         let kind = if loan_mutable {
-            "un prêt exclusif est déjà actif ici"
+            "an exclusive borrow is already active here"
         } else {
-            "un prêt partagé est déjà actif ici"
+            "a shared borrow is already active here"
         };
         self.emit_diag(
             E_BORROW_CONFLICT,
@@ -1114,9 +1112,9 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_REF_ESCAPE,
             span,
-            format!("une référence ne peut pas être {action} en Core 1.0"),
+            format!("a reference cannot be {action} in Core 1.0"),
             vec![(
-                "une référence ne vit que le temps de l'instruction ; seule `&'static str` est stockable"
+                "a reference lives only for its statement; only `&'static str` can be stored"
                     .to_string(),
                 None,
             )],

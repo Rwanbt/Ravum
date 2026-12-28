@@ -257,8 +257,9 @@ pub fn check_incremental(
             }
             continue;
         }
-        // Never reused: its requirement must be seen at every check.
-        if df.generic_transfer_fns.contains(id) {
+        // Never reused: its requirement, or its share of the similar-name
+        // search budget, must be seen at every check.
+        if df.generic_transfer_fns.contains(id) || df.name_search_fns.contains(id) {
             continue;
         }
         let Some(direct) = df.direct_effects.get(id) else {

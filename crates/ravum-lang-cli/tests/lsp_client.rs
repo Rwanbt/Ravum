@@ -1221,3 +1221,39 @@ fn end_to_end_diagnostic_latency_on_the_thousand_line_corpus() {
     export_latency("scale-1025", lines, times.len(), p50, p95);
     assert!(p50 > 0.0 && p95 >= p50, "invalid measurement");
 }
+
+#[test]
+fn an_unknown_name_carries_the_same_suggestion_as_the_command_line() {
+    let package = TempPackage::new("suggest", SOURCE);
+    let mut client = LspClient::start();
+    client.initialize(package.dir());
+    client.open(
+        &package.main_uri(),
+        &SOURCE.replace("add(1, 2)", "ad2d(1, 2)"),
+    );
+    let published = client.wait_notification("textDocument/publishDiagnostics");
+    let error = |published: &Value| {
+        diagnostics_of(published)
+            .iter()
+            .find(|d| d["severity"] == 1)
+            .expect("an error")["message"]
+            .to_string()
+    };
+    let without = error(&published);
+    assert!(!without.contains("similar name"), "{without}");
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": package.main_uri(), "version": 2 },
+            "contentChanges": [ { "text": SOURCE.replace("total.to", "totl.to") } ],
+        }),
+    );
+    let published = client.wait_notification("textDocument/publishDiagnostics");
+    let message = error(&published);
+    assert!(
+        message.contains("a similar name exists here: `total`"),
+        "{message}"
+    );
+    client.shutdown_and_exit();
+}
