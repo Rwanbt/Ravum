@@ -5,9 +5,9 @@
 //! names are equally close, when the closest one is too far, or when the two
 //! only differ by their digits (`x1`/`x2` are usually distinct things).
 
-/// Searches per compilation. Matches the per-file diagnostic budget, and keeps
-/// a file full of unknown names linear in the number of its declarations.
-pub(crate) const MAX_SEARCHES: u32 = 100;
+/// Searches per compilation: the first errors are the ones fixed first, and a
+/// search reads every visible name, so a larger budget slows a failing check.
+pub(crate) const MAX_SEARCHES: u32 = 20;
 /// Longer names are not compared.
 const MAX_NAME: usize = 64;
 

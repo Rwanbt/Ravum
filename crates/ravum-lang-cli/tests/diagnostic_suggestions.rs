@@ -139,3 +139,10 @@ fn nothing_is_proposed_when_unsure_or_not_visible() {
         silent(tag, source);
     }
 }
+
+#[test]
+fn searches_stop_after_twenty_unknown_names() {
+    let calls: String = (0..25).map(|_| "lenght();\n").collect();
+    let source = format!("fn length() {{}}\nfn main() {{\n{calls}}}");
+    assert_eq!(notes("budget", &source).matches(HINT).count(), 20);
+}
