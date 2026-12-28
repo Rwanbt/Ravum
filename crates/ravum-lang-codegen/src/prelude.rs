@@ -16,8 +16,17 @@
 //! The runtime performs no effect checking and no overflow instrumentation: the
 //! checker decides effects and the CLI compiles with `-C overflow-checks=on`.
 
-/// Complete runtime prelude, including the optional UI queue.
-pub const PRELUDE: &str = concat!(
+// Select whole source fragments at compiler build time. Both variants retain
+// the socket and HTTP types used by signatures and the journal codecs.
+macro_rules! omit {
+    ($($source:expr),* $(,)?) => {
+        ""
+    };
+}
+
+macro_rules! runtime {
+    ($network:ident) => {
+        concat!(
     r##"// ---------------------------------------------------------------------------
 // Ravum Core 1.0 runtime prelude (generated; do not edit by hand).
 //
@@ -792,7 +801,8 @@ mod rv_rec {
     }
 }
 
-// The `*_async` network functions under `--record`/`--replay` (DET-9..DET-11).
+"##,
+    $network!(r##"// The `*_async` network functions under `--record`/`--replay` (DET-9..DET-11).
 // Recording journals each result when its future completes, so the journal
 // holds the completion order. Replaying never builds the real future: it stays
 // pending until the next journal event is its own (same name and arguments),
@@ -864,7 +874,8 @@ fn rv_rec_async<T: 'static>(
     }
 }
 
-// The socket is shared (`Arc`) so that an `async` operation can own a handle to
+"##),
+    r##"// The socket is shared (`Arc`) so that an `async` operation can own a handle to
 // it without borrowing the Ravum value: the future is `'static`, the Ravum
 // value stays usable, and buffered bytes are never lost between the blocking
 // and the asynchronous functions (they read the same `BufReader`).
@@ -918,8 +929,9 @@ fn rv_reader(
 
 "##,
     include_str!("deadline_socket.rs"),
-    r##"
-fn rv_net_error(what: &str, error: std::io::Error) -> Error {
+    include_str!("http_types.rs"),
+    "\n",
+    $network!(r##"fn rv_net_error(what: &str, error: std::io::Error) -> Error {
     Error::new(&format!("{}: {}", what, error))
 }
 
@@ -1143,7 +1155,8 @@ pub fn rv_http_post(url: &str, content_type: &str, body: &str) -> Result<HttpRes
     )
 }
 
-/// A running thread (`std::thread`, RFC-E11-CONCURRENCY). Dropping a handle
+"##),
+    r##"/// A running thread (`std::thread`, RFC-E11-CONCURRENCY). Dropping a handle
 /// that was not joined joins it: no thread outlives its handle (CONC-3.5).
 pub struct JoinHandle<T> {
     inner: Option<std::thread::JoinHandle<T>>,
@@ -1814,7 +1827,8 @@ pub fn rv_task_timeout<T: 'static>(ms: u64, task: Future<T>) -> Future<Option<T>
     }))
 }
 
-fn rv_would_block(error: &std::io::Error) -> bool {
+"##,
+    $network!(r##"fn rv_would_block(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::WouldBlock
 }
 
@@ -2303,7 +2317,8 @@ fn rv_net_write_str_async_real(stream: &mut TcpStream, text: &str) -> Future<Res
     })
 }
 
-/// A future that is pending once: the other ready tasks run before it resumes.
+"##),
+    r##"/// A future that is pending once: the other ready tasks run before it resumes.
 pub fn rv_task_yield_now() -> Future<()> {
     Box::pin(RvYield(false))
 }
@@ -2515,7 +2530,13 @@ where
     include_str!("../../ravum-lang-sema/src/ui_runtime_impl.rs"),
     include_str!("ui_node.rs"),
     include_str!("ui_prelude.rs"),
-);
+        )
+    };
+}
+
+/// Complete runtime prelude, including networking and the optional UI queue.
+pub const PRELUDE: &str = runtime!(concat);
+pub(crate) const WITHOUT_NETWORK: &str = runtime!(omit);
 
 /// Shared bounded UI queue, embedded from the canonical sema implementation.
 pub const UI_RUNTIME: &str = ravum_lang_sema::ui_runtime::RUST_SOURCE;
@@ -2525,8 +2546,8 @@ pub const UI_PRELUDE: &str = concat!(include_str!("ui_node.rs"), include_str!("u
 pub(crate) const UI_NODE: &str = include_str!("ui_node.rs");
 
 /// Keep the complete runtime if its layout changes.
-pub(crate) fn without_ui_queue() -> Option<&'static str> {
-    PRELUDE
+pub(crate) fn without_ui_queue(runtime: &str) -> Option<&str> {
+    runtime
         .strip_suffix(UI_PRELUDE)
         .and_then(|prefix| prefix.strip_suffix(UI_RUNTIME))
 }

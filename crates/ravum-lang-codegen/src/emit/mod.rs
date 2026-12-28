@@ -636,6 +636,44 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn emit_runtime(&self, buf: &mut Buf) {
+        // Use the same resolved targets as call lowering, including calls in
+        // helpers and tests. Without UI calls the queue stays empty, so its
+        // lifecycle hooks are identities. NodeId remains a valid signature type.
+        let mut uses_ui = false;
+        // Only prune for a known binary root: rlib consumers can reference
+        // public Rust helpers even when no Ravum function calls them.
+        let mut uses_network = !self
+            .checked
+            .files
+            .get(self.checked.program.file as usize)
+            .is_some_and(|file| std::path::Path::new(&file.path).ends_with("main.rv"));
+        for target in self.facts().calls.values() {
+            if let CallTarget::BuiltinFn { path } = target {
+                match builtin_free(path) {
+                    Some(FreeBuiltin::Ui(_)) => uses_ui = true,
+                    Some(FreeBuiltin::Net(_)) => uses_network = true,
+                    Some(FreeBuiltin::Conc(name)) if name.starts_with("http_") => {
+                        uses_network = true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let runtime = if uses_network {
+            PRELUDE
+        } else {
+            crate::prelude::WITHOUT_NETWORK
+        };
+        if let Some(core) = crate::prelude::without_ui_queue(runtime).filter(|_| !uses_ui) {
+            buf.raw(core);
+            buf.raw(crate::prelude::UI_NODE);
+            buf.raw("pub fn rv_ui_reset() {}\npub fn rv_ui_finish() {}\n");
+        } else {
+            buf.raw(runtime);
+        }
+    }
+
     fn run(&self) -> Result<String, CodegenError> {
         let mut buf = Buf::new(0);
         buf.line(&format!(
@@ -662,20 +700,7 @@ impl<'a> Emitter<'a> {
             buf.line("#![forbid(unsafe_code)]");
         }
         buf.blank();
-        // Use the same resolved targets as call lowering, including calls in
-        // helpers and tests. Without UI calls the queue stays empty, so its
-        // lifecycle hooks are identities. NodeId remains a valid signature type.
-        let uses_ui = self.facts().calls.values().any(|target| {
-            matches!(target, CallTarget::BuiltinFn { path }
-                if matches!(builtin_free(path), Some(FreeBuiltin::Ui(_))))
-        });
-        if let Some(core) = crate::prelude::without_ui_queue().filter(|_| !uses_ui) {
-            buf.raw(core);
-            buf.raw(crate::prelude::UI_NODE);
-            buf.raw("pub fn rv_ui_reset() {}\npub fn rv_ui_finish() {}\n");
-        } else {
-            buf.raw(PRELUDE);
-        }
+        self.emit_runtime(&mut buf);
         buf.raw(ravum_lang_sema::number_parse::RUST_SOURCE);
         buf.blank();
         if let Some(contract) = &self.options.reload {

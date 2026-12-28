@@ -1,11 +1,3 @@
-/// An HTTP/1.1 request read from a connection (`std::http`, RFC-E11-NET-HTTP §4).
-pub struct HttpRequest {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-    body: String,
-}
-
 /// STD-17.9 (DEC-1225-2): the longest line `net::read_line` accepts, its
 /// `\n` not counted, and the largest count `net::read_exact` reads.
 pub const RV_NET_MAX_READ: usize = 16 * 1024 * 1024;
@@ -198,12 +190,6 @@ fn rv_http_response_text(status: u16, content_type: &str, body: &str) -> Result<
         body.len(),
         body
     ))
-}
-
-/// An HTTP/1.1 response received by `http::get` / `http::post`.
-pub struct HttpResponse {
-    status: u16,
-    body: String,
 }
 
 fn rv_http_send(

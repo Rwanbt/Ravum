@@ -1270,3 +1270,55 @@ fn main() {}
     assert_eq!(dsp.matches("pub mod rv_dsp_abi").count(), 1, "{dsp}");
     rustc(&dsp, &["--emit=metadata", "--crate-type", "cdylib"]);
 }
+
+#[test]
+fn network_types_alone_do_not_pull_operations_into_a_binary() {
+    let source = r#"
+fn keep(stream: TcpStream) -> TcpStream { stream }
+fn echo(response: HttpResponse) -> HttpResponse { response }
+fn main() {}
+"#;
+    let code = compile_source("net-types", source).unwrap();
+    assert_emitted(
+        &code,
+        &["pub struct TcpStream", "pub struct HttpResponse"],
+        source,
+    );
+    for operation in [
+        "fn rv_net_listen(",
+        "fn rv_http_get(",
+        "fn rv_net_accept_async(",
+    ] {
+        assert!(!code.contains(operation), "{operation}");
+    }
+}
+
+#[test]
+fn library_preserves_public_network_helpers() {
+    let code = compile_lib_source(
+        "net-lib",
+        "pub fn answer() -> i32 { 42 }",
+        &GenOptions::default(),
+    )
+    .unwrap();
+    assert!(code.contains("pub fn rv_http_get("));
+    assert!(code.contains("pub fn rv_net_accept_async("));
+}
+
+#[test]
+fn network_accessors_in_uncalled_helpers_keep_their_implementations() {
+    for (source, operation) in [
+        (
+            "use std::net; fn port(l: &TcpListener) -> u16 { net::local_port(l) } fn main() {}",
+            "rv_net_local_port",
+        ),
+        (
+            "use std::http; fn status(r: &HttpResponse) -> u16 { http::status(r) } fn main() {}",
+            "rv_http_status",
+        ),
+    ] {
+        let code = compile_source("net-accessor", source).unwrap();
+        assert!(code.contains(&format!("pub fn {operation}(")));
+        assert!(code.contains(&format!("crate::{operation}(")));
+    }
+}
