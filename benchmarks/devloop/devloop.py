@@ -5,7 +5,7 @@ One command (from the repository root):
 
     python3 benchmarks/devloop/devloop.py
 
-It builds the `ravum-lang` release and debug binaries under a shared `flock`,
+It builds the required `ravum-lang` binaries under a shared `flock`,
 then measures each group under an exclusive `flock` (one group is one slice,
 far below 30 minutes). A group whose foreign CPU use exceeds --max-foreign
 cores is retried once, then kept in the raw data as REJECTED_LOAD and left out
@@ -699,7 +699,7 @@ class Run:
                 if not wrote:
                     w.writerow(dict(extra, n=len(rows)))
 
-    def meta(self) -> None:
+    def meta(self, profiles) -> None:
         cpu = next((l.split(":", 1)[1].strip() for l in Path("/proc/cpuinfo").read_text().splitlines()
                     if l.startswith("model name")), "?")
         governor = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
@@ -717,9 +717,23 @@ class Run:
             "tmpdir": tempfile.gettempdir(), "seed": self.a.seed, "quick": self.a.quick,
             "max_foreign_cores": self.a.max_foreign, "load_check": not self.a.allow_load,
             "strict_max_foreign_cores": STRICT_FOREIGN, "qualifying": self.qualifying(),
-            "binaries": {k: v.stat().st_size for k, v in self.bins.items() if v.exists()},
+            "binaries": {k: v.stat().st_size for k, v in self.bins.items() if k in profiles and v.exists()},
             "not_run": NOT_RUN,
         }, indent=2) + "\n")
+
+
+def selected_slices(run, only):
+    slices = [(f"jit-{s}-release", "release", lambda s=s: run.jit_scale(s, "release")) for s in SCALE]
+    slices += [("jit-1k-debug", "debug", lambda: run.jit_scale("1k", "debug"))]
+    slices += [(f"jit-ledger-{p}", p, lambda p=p: run.jit_ledger(p)) for p in ("release", "debug")]
+    slices += [("jit-dependency", "release", lambda: run.jit_dependency("release")),
+               ("jit-dsp", "release", lambda: run.jit_dsp("release")),
+               ("reload-debug", "release", lambda: run.reload_rich(False)),
+               ("reload-release", "release", lambda: run.reload_rich(True))]
+    slices += [(f"lsp-{s}", "release", lambda s=s: run.lsp(s)) for s in SCALE]
+    slices += [(f"artifact-{s}-{p}", "release", lambda s=s, p=p: run.cold_and_artifact(s, p))
+               for s in ("ledger", "1k", "5k", "36k") for p in ("debug", "release")]
+    return [item for item in slices if not only or only in item[0]]
 
 
 def main() -> int:
@@ -736,26 +750,20 @@ def main() -> int:
     a = ap.parse_args()
     Path(a.lock).parent.mkdir(parents=True, exist_ok=True)
     run = Run(a)
-    if not a.no_build:
-        with open(a.lock, "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_SH)
-            for flags in (["--release"], []):
-                subprocess.run(["cargo", "build", "-p", "ravum-lang-cli", *flags], cwd=ROOT, check=True)
-    run.meta()
-    slices = [(f"jit-{s}-release", lambda s=s: run.jit_scale(s, "release")) for s in SCALE]
-    slices += [("jit-1k-debug", lambda: run.jit_scale("1k", "debug"))]
-    slices += [(f"jit-ledger-{p}", lambda p=p: run.jit_ledger(p)) for p in ("release", "debug")]
-    slices += [("jit-dependency", lambda: run.jit_dependency("release")),
-               ("jit-dsp", lambda: run.jit_dsp("release")),
-               ("reload-debug", lambda: run.reload_rich(False)),
-               ("reload-release", lambda: run.reload_rich(True))]
-    slices += [(f"lsp-{s}", lambda s=s: run.lsp(s)) for s in SCALE]
-    slices += [(f"artifact-{s}-{p}", lambda s=s, p=p: run.cold_and_artifact(s, p))
-               for s in ("ledger", "1k", "5k", "36k") for p in ("debug", "release")]
+    slices = selected_slices(run, a.only)
+    profiles = {profile for _, profile, _ in slices}
     try:
-        for name, work in slices:
-            if not a.only or a.only in name:
-                run.guarded(name, work)
+        if not slices:
+            ap.error("--only matched no slices")
+        if not a.no_build:
+            with open(a.lock, "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                for profile in sorted(profiles, reverse=True):
+                    flags = ["--release"] if profile == "release" else []
+                    subprocess.run(["cargo", "build", "-p", "ravum-lang-cli", *flags], cwd=ROOT, check=True)
+        run.meta(profiles)
+        for name, _, work in slices:
+            run.guarded(name, work)
     finally:
         shutil.rmtree(run.work, ignore_errors=True)
     failures = [r for r in run.rows if r.get("outcome") == "HARNESS_FAIL"]
