@@ -455,6 +455,9 @@ impl<'a> Emitter<'a> {
     /// up to which `std` implements its traits.
     fn holds_wide_tuple(&self, id: NodeId) -> bool {
         let mut seen = vec![id];
+        // Each struct or enum is expanded once. Without this bound a broken
+        // visited check loops on recursive types until memory runs out.
+        let most_seen = 1 + self.checked.facts.structs.len() + self.checked.facts.enums.len();
         let mut pending = self.member_types(id);
         while let Some(ty) = pending.pop() {
             match ty {
@@ -464,6 +467,7 @@ impl<'a> Emitter<'a> {
                     pending.extend(args);
                     if !seen.contains(def) {
                         seen.push(*def);
+                        debug_assert!(seen.len() <= most_seen, "item expanded twice");
                         pending.extend(self.member_types(*def));
                     }
                 }
