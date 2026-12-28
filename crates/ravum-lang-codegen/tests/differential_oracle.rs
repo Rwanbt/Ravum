@@ -636,8 +636,24 @@ fn run_mode(label: &str, programs: usize, collect: bool) {
     let mut total_rejected = 0;
     let mut total_divergences = 0;
     let mut worst_rate = f64::INFINITY;
-    for seed in seeds {
-        let stats = run_seed(seed, programs, statements, release_every, collect);
+    let run = |seed| run_seed(seed, programs, statements, release_every, collect);
+    // Let the shorter typed oracle overlap the first seed. Only the macOS
+    // workspace job opts into overlapping the two remaining isolated seeds.
+    let results = if label == "fast" && std::env::var("RAVUM_DIFF_PARALLEL").as_deref() == Ok("1") {
+        let first = run(seeds[0]);
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| run(seeds[1]));
+            let third = run(seeds[2]);
+            [
+                first,
+                second.join().expect("second oracle seed panicked"),
+                third,
+            ]
+        })
+    } else {
+        seeds.map(run)
+    };
+    for stats in results {
         let rate = stats.accepted as f64 / stats.generated.max(1) as f64 * 100.0;
         worst_rate = worst_rate.min(rate);
         eprintln!(
