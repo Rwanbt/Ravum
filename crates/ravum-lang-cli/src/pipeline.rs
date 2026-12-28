@@ -1550,26 +1550,70 @@ mod tests {
     }
 
     #[test]
-    fn publication_oracle_rejects_field_and_byte_corruption() {
-        let identity = publication_identity();
-        let text = publication(&identity, 42);
-        let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let matches = |bytes: &[u8]| publication(&identity, 42).as_bytes() == bytes;
-        assert!(matches(text.as_bytes()));
-        for key in manifest.as_object().unwrap().keys() {
-            let mut changed = manifest.clone();
-            changed[key] = serde_json::Value::Null;
-            let bytes = format!("{}\n", serde_json::to_string_pretty(&changed).unwrap());
-            assert!(!matches(bytes.as_bytes()), "{key}");
-        }
-        let mut bytes = text.into_bytes();
-        assert_eq!(bytes.pop(), Some(b'\n'));
-        assert!(!matches(&bytes));
-        bytes.extend_from_slice(b"\n ");
-        assert!(!matches(&bytes));
-        bytes.pop();
-        bytes[0] = 0xff;
-        assert!(!matches(&bytes));
+    fn publication_oracle_pins_complete_manifest() {
+        use ravum_lang_sema::loader::{NativeKind, NativeLib};
+
+        let identity = BuildIdentity {
+            digest: "sha256:identity".into(),
+            source_digest: "sha256:source".into(),
+            dependencies_digest: "sha256:dependencies".into(),
+            crate_name: "demo".into(),
+            crate_kind: "bin",
+            test_mode: false,
+            release: false,
+            opt_level: "0",
+            target: "host",
+            rustc: "rustc 1.95.0".into(),
+            generator: "ravum-lang-codegen fixture".into(),
+            reload_schema: None,
+        };
+        let native = NativeLib {
+            name: "math".into(),
+            package: "demo".into(),
+            kind: NativeKind::Static,
+            dir: PathBuf::from("native"),
+            lib: "demo_math".into(),
+            digest: "sha256:native".into(),
+        };
+        let actual = build_manifest(
+            &identity,
+            &BuildOptions::default(),
+            "demo",
+            false,
+            "demo-bin",
+            &[native],
+            UNIX_EPOCH + std::time::Duration::from_millis(1_234_567_890_123),
+        );
+        // Independent wire reference, including indentation and final newline.
+        let expected = br#"{
+  "artifact": "demo-bin",
+  "built_at_unix_ms": 1234567890123,
+  "crate_kind": "bin",
+  "crate_name": "demo",
+  "debuginfo": "2",
+  "dependencies_digest": "sha256:dependencies",
+  "generator": "ravum-lang-codegen fixture",
+  "identity": "sha256:identity",
+  "library": false,
+  "natives": [
+    {
+      "digest": "sha256:native",
+      "kind": "static",
+      "lib": "demo_math",
+      "name": "math"
+    }
+  ],
+  "opt_level": "0",
+  "overflow_checks": "on",
+  "release": false,
+  "rustc": "rustc 1.95.0",
+  "schema": 1,
+  "source_digest": "sha256:source",
+  "target": "host",
+  "test_mode": false
+}
+"#;
+        assert_eq!(actual.as_bytes(), expected);
     }
 
     #[test]
