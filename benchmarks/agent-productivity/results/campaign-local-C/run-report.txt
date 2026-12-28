@@ -1,0 +1,32 @@
+runs 180/180, infra errors 0
+h1 ravum-compact: success 0/10 wilson95=(-0.0, 0.278) cycles=6.00[6.00,6.00] total_s=60.80[60.78,60.85] model_s=55.56[55.47,55.62] build_s=3.86[3.85,3.94] input=11420.00[11420.00,11420.00] output=1231.00[1231.00,1231.00]
+h1 ravum-nodoc: success 0/10 wilson95=(-0.0, 0.278) cycles=6.00[6.00,6.00] total_s=52.85[52.76,52.92] model_s=47.52[47.51,47.57] build_s=3.94[3.91,3.96] input=7280.00[7280.00,7280.00] output=1231.00[1231.00,1231.00]
+h1 rust: success 0/10 wilson95=(-0.0, 0.278) cycles=6.00[6.00,6.00] total_s=44.20[44.15,44.30] model_s=41.85[41.80,41.90] build_s=1.48[1.48,1.53] input=6681.00[6681.00,6681.00] output=1059.00[1059.00,1059.00]
+h2 ravum-compact: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=9.24[9.21,9.30] model_s=7.71[7.68,7.73] build_s=0.64[0.63,0.65] input=1122.00[1122.00,1122.00] output=207.00[207.00,207.00]
+h2 ravum-nodoc: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=7.79[7.77,7.81] model_s=6.29[6.28,6.31] build_s=0.63[0.62,0.64] input=432.00[432.00,432.00] output=207.00[207.00,207.00]
+h2 rust: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=6.32[6.28,6.33] model_s=5.60[5.58,5.63] build_s=0.25[0.24,0.26] input=403.00[403.00,403.00] output=180.00[180.00,180.00]
+h3 ravum-compact: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=10.17[10.01,10.58] model_s=8.61[8.48,8.97] build_s=0.67[0.63,0.70] input=1034.00[1034.00,1034.00] output=250.00[245.50,264.25]
+h3 ravum-nodoc: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=8.58[8.31,8.98] model_s=7.02[6.72,7.45] build_s=0.64[0.63,0.66] input=344.00[344.00,344.00] output=239.50[228.00,256.50]
+h3 rust: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=6.84[6.64,7.04] model_s=6.07[5.88,6.31] build_s=0.25[0.24,0.26] input=319.00[319.00,319.00] output=204.00[196.50,212.75]
+h4 ravum-compact: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=8.83[8.80,8.86] model_s=7.24[7.22,7.29] build_s=0.65[0.63,0.68] input=1086.00[1086.00,1086.00] output=191.00[191.00,191.00]
+h4 ravum-nodoc: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=7.43[7.42,7.48] model_s=5.85[5.84,5.86] build_s=0.64[0.63,0.67] input=396.00[396.00,396.00] output=191.00[191.00,191.00]
+h4 rust: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=5.46[5.39,5.86] model_s=4.68[4.65,5.12] build_s=0.26[0.25,0.26] input=367.00[367.00,367.00] output=146.00[145.00,164.00]
+h5 ravum-compact: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=10.90[10.85,11.97] model_s=9.32[9.31,10.38] build_s=0.66[0.64,0.67] input=1147.00[1147.00,1147.00] output=269.00[269.00,311.00]
+h5 ravum-nodoc: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.75] total_s=10.26[9.65,15.78] model_s=8.71[8.01,14.16] build_s=0.66[0.62,0.72] input=457.00[457.00,1061.50] output=298.00[269.00,455.50]
+h5 rust: success 7/10 wilson95=(0.397, 0.892) cycles=2.50[1.25,5.75] total_s=20.18[10.77,50.38] model_s=19.09[9.96,47.91] build_s=0.55[0.32,1.34] input=1799.50[628.25,6871.75] output=586.50[332.25,1281.25]
+h6 ravum-compact: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=9.08[9.05,9.12] model_s=7.51[7.49,7.52] build_s=0.66[0.64,0.66] input=1192.00[1192.00,1192.00] output=196.00[196.00,196.00]
+h6 ravum-nodoc: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=7.75[7.72,7.79] model_s=6.19[6.18,6.21] build_s=0.64[0.63,0.65] input=502.00[502.00,502.00] output=196.00[196.00,196.00]
+h6 rust: success 10/10 wilson95=(0.722, 1.0) cycles=1.00[1.00,1.00] total_s=5.69[5.67,5.74] model_s=4.95[4.94,4.98] build_s=0.25[0.24,0.26] input=473.00[473.00,473.00] output=149.00[148.00,149.00]
+pooled ravum-compact: success 50/60 wilson95=(0.72, 0.907) input/success=3485.3 output/success=488.0 total_s/success=22.5 cycles/success=2.3
+pooled ravum-nodoc: success 50/60 wilson95=(0.72, 0.907) input/success=1932.6 output/success=486.4 total_s/success=19.4 cycles/success=2.3
+pooled rust: success 47/60 wilson95=(0.664, 0.869) input/success=2522.6 output/success=571.8 total_s/success=21.8 cycles/success=2.8
+ravum-compact/rust input: NA (missing values or a task without success)
+ravum-compact/rust output: NA (missing values or a task without success)
+ravum-compact/rust total_s: NA (missing values or a task without success)
+ravum-compact/rust cycles: NA (missing values or a task without success)
+ravum-compact-rust success rate: +0.050 ci95=[+0.017,+0.100]
+ravum-nodoc/rust input: NA (missing values or a task without success)
+ravum-nodoc/rust output: NA (missing values or a task without success)
+ravum-nodoc/rust total_s: NA (missing values or a task without success)
+ravum-nodoc/rust cycles: NA (missing values or a task without success)
+ravum-nodoc-rust success rate: +0.050 ci95=[+0.017,+0.100]
