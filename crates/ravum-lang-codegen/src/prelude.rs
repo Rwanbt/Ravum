@@ -2511,20 +2511,18 @@ where
     }
 }
 
-/// Opaque generational node handle. Ravum cannot read or manufacture its field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct NodeId(u64);
-
 "##,
     include_str!("../../ravum-lang-sema/src/ui_runtime_impl.rs"),
+    include_str!("ui_node.rs"),
     include_str!("ui_prelude.rs"),
 );
 
 /// Shared bounded UI queue, embedded from the canonical sema implementation.
 pub const UI_RUNTIME: &str = ravum_lang_sema::ui_runtime::RUST_SOURCE;
 
-/// Publication wrappers for the opaque node handle defined in the common prelude.
-pub const UI_PRELUDE: &str = include_str!("ui_prelude.rs");
+/// Publication wrappers and the opaque Ravum-facing node handle.
+pub const UI_PRELUDE: &str = concat!(include_str!("ui_node.rs"), include_str!("ui_prelude.rs"));
+pub(crate) const UI_NODE: &str = include_str!("ui_node.rs");
 
 /// Keep the complete runtime if its layout changes.
 pub(crate) fn without_ui_queue() -> Option<&'static str> {

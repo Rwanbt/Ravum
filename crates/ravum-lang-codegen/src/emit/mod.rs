@@ -671,6 +671,7 @@ impl<'a> Emitter<'a> {
         });
         if let Some(core) = crate::prelude::without_ui_queue().filter(|_| !uses_ui) {
             buf.raw(core);
+            buf.raw(crate::prelude::UI_NODE);
             buf.raw("pub fn rv_ui_reset() {}\npub fn rv_ui_finish() {}\n");
         } else {
             buf.raw(PRELUDE);
