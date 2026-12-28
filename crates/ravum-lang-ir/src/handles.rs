@@ -73,6 +73,7 @@ mod http {
     fn rv_net_error(label: &str, e: std::io::Error) -> Error {
         Error(super::net_error(label, e))
     }
+    include!("../../ravum-lang-codegen/src/http_types.rs");
     include!("../../ravum-lang-codegen/src/http_request.rs");
     pub(super) fn response(status: u16, content_type: &str, body: &str) -> Result<String, String> {
         rv_http_response_text(status, content_type, body).map_err(|e| e.0)
