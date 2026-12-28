@@ -121,17 +121,14 @@ fn a_loan_taken_by_an_argument_holds_inside_a_later_nested_block() {
         "fn h(a: &i32, b: i32) -> i32 { *a + b }\n\
          fn main() { let mut x = 1; let r = h(&x, { x = 2; 1 }); }",
     );
-    assert_eq!(write, ["écriture de `x` pendant qu'il est emprunté"]);
+    assert_eq!(write, ["cannot write `x` while it is borrowed"]);
 
     let field_write = messages(
         "struct P { a: i32 }\n\
          fn h(a: &P, b: i32) -> i32 { b }\n\
          fn main() { let mut p = P { a: 1 }; let r = h(&p, { p.a = 3; 1 }); }",
     );
-    assert_eq!(
-        field_write,
-        ["écriture de `p.a` pendant qu'il est emprunté"]
-    );
+    assert_eq!(field_write, ["cannot write `p.a` while it is borrowed"]);
 
     let read_under_exclusive = errors(
         "fn g(a: &mut i32, b: i32) { }\n\
@@ -269,8 +266,8 @@ fn a_compound_assignment_reads_then_writes_under_an_exclusive_loan() {
     assert_eq!(
         found,
         [
-            "lecture de `x` pendant un emprunt exclusif",
-            "écriture de `x` pendant qu'il est emprunté"
+            "cannot read `x` while it is exclusively borrowed",
+            "cannot write `x` while it is borrowed"
         ]
     );
 }

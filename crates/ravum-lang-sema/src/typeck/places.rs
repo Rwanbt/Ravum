@@ -69,10 +69,12 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         ty
                     }
                     None => {
-                        self.error(
+                        let similar = self.similar_method(name, Some(*def), None);
+                        self.error_similar(
                             "E-RES-UNKNOWN",
                             *name_span,
                             format!("no method `{name}` on type `{base}`"),
+                            similar,
                         );
                         for arg in args {
                             self.check_expr(arg, None);
@@ -178,7 +180,10 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                             Some(note) => {
                                 self.error_note("E-RES-UNKNOWN", *name_span, message, note, None)
                             }
-                            None => self.error("E-RES-UNKNOWN", *name_span, message),
+                            None => {
+                                let similar = self.similar_method(name, None, kind);
+                                self.error_similar("E-RES-UNKNOWN", *name_span, message, similar);
+                            }
                         }
                         for arg in args {
                             self.check_expr(arg, None);
@@ -354,10 +359,17 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                             ),
                         );
                     } else {
-                        self.error(
+                        let fields = self.facts.structs.get(&def).map(|info| info.fields.clone());
+                        let visible = self.aggregate_field_visible(&def);
+                        let similar = self.similar_field(
+                            name,
+                            fields.iter().flatten().filter(|f| f.public || visible),
+                        );
+                        self.error_similar(
                             "E-TYP-FIELD",
                             span,
                             format!("no field `{name}` on type `{ty}`"),
+                            similar,
                         );
                     }
                     return Type::Error;

@@ -211,8 +211,7 @@ pub(super) fn report_stored_reference(
     diags.error(
         E_REF_ESCAPE,
         ty.span,
-        "une référence ne peut pas être stockée dans un champ ou une charge utile d'énumération"
-            .to_string(),
+        "a reference cannot be stored in a struct field or an enum payload".to_string(),
     );
 }
 

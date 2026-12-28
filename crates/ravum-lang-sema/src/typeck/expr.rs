@@ -262,15 +262,11 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.type_of_value_path(expr, &target, expected)
             }
             Err(error) => {
-                self.emit_path_error(expr.span, &error);
+                self.emit_path_error(expr.span, &error, Wanted::Value);
                 self.facts.resolutions.insert(path.id, Resolution::Error);
                 Type::Error
             }
         }
-    }
-
-    pub(super) fn emit_path_error(&mut self, span: Span, error: &PathError) {
-        self.error(error.code, span, error.message.clone());
     }
 
     pub(super) fn record_value_resolution(&mut self, path: &Path, target: &ValuePath) {

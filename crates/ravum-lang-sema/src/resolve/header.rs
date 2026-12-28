@@ -948,11 +948,7 @@ pub(crate) fn resolve_type_path(
             );
             return Type::Error;
         }
-        diags.error(
-            "E-RES-UNKNOWN",
-            segment.name.span,
-            format!("unknown type `{name}`"),
-        );
+        unknown_type(world, diags, module, module, generics, segment);
         return Type::Error;
     }
 
@@ -1088,11 +1084,7 @@ pub(crate) fn resolve_type_path(
                     );
                     return Type::Error;
                 } else {
-                    diags.error(
-                        "E-RES-UNKNOWN",
-                        segment.name.span,
-                        format!("unknown type `{name}`"),
-                    );
+                    unknown_type(world, diags, m, module, &[], segment);
                     return Type::Error;
                 }
             }
@@ -1106,6 +1098,38 @@ pub(crate) fn resolve_type_path(
             }
         }
     }
+}
+
+/// `E-RES-UNKNOWN` for a type name looked up in `scope` from `module`.
+fn unknown_type(
+    world: &World,
+    diags: &mut DiagnosticBag,
+    scope: ModuleId,
+    module: ModuleId,
+    generics: &[(String, usize)],
+    segment: &ast::PathSegment,
+) {
+    let name = &segment.name.name;
+    let mut diag = Diagnostic::error(
+        "E-RES-UNKNOWN",
+        segment.name.span,
+        format!("unknown type `{name}`"),
+    );
+    if world.take_search() {
+        let local = scope == module;
+        let prelude = [
+            "String", "Vec", "Option", "Result", "Map", "Arena", "Handle",
+        ];
+        let candidates = world
+            .visible_names(scope, Ns::Type, module)
+            .map(|(name, _)| name)
+            .chain(generics.iter().map(|(name, _)| name.as_str()))
+            .chain(prelude.into_iter().filter(|_| local));
+        if let Some(similar) = crate::suggest::closest(name, candidates) {
+            diag = diag.with_note(crate::suggest::note(similar), None);
+        }
+    }
+    diags.push(diag);
 }
 
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {

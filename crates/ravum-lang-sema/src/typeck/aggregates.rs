@@ -12,7 +12,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.emit_path_error(path.span, &error);
+                    self.emit_path_error(path.span, &error, Wanted::Type);
                     self.facts.resolutions.insert(path.id, Resolution::Error);
                     for field in fields {
                         self.check_expr(&field.value, None);
@@ -201,10 +201,18 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 );
             }
             let Some(decl) = declared.iter().find(|d| d.name == field.name.name) else {
-                self.error(
+                let similar = self.similar_field(
+                    &field.name.name,
+                    declared.iter().filter(|d| {
+                        (d.public || self.aggregate_field_visible(def))
+                            && !provided.iter().any(|p| p.name.name == d.name)
+                    }),
+                );
+                self.error_similar(
                     "E-TYP-FIELD",
                     field.name.span,
                     format!("no field `{}` in this aggregate", field.name.name),
+                    similar,
                 );
                 self.check_expr(&field.value, None);
                 continue;
@@ -553,7 +561,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 Type::Error
             }
             Err(error) => {
-                self.emit_path_error(pat.span, &error);
+                self.emit_path_error(pat.span, &error, Wanted::Type);
                 Type::Error
             }
         }
@@ -590,7 +598,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.emit_path_error(pat.span, &error);
+                    self.emit_path_error(pat.span, &error, Wanted::Type);
                     for field in variant_pat_patterns(fields) {
                         self.check_pattern(field, &Type::Error);
                     }
@@ -724,10 +732,18 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                             self.check_pattern(&field.pat, &ty);
                         }
                         None => {
-                            self.error(
+                            let similar = self.similar_field(
+                                &field.name.name,
+                                variant_info
+                                    .fields
+                                    .iter()
+                                    .filter(|f| !field_pats.iter().any(|p| p.name.name == f.name)),
+                            );
+                            self.error_similar(
                                 "E-TYP-FIELD",
                                 field.name.span,
                                 format!("no field `{}` in this variant", field.name.name),
+                                similar,
                             );
                             self.check_pattern(&field.pat, &Type::Error);
                         }

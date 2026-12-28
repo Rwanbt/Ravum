@@ -587,7 +587,7 @@ fn a_binding_declared_without_a_value_is_assigned_once() {
         "fn main() { let e: i32; e = 2; e = 3; let r = e; }",
         &[(
             "E-OWN-IMMUTABLE",
-            "seconde affectation de la liaison immuable `e`",
+            "second assignment to the immutable binding `e`",
         )],
     );
 }
@@ -598,7 +598,7 @@ fn a_binding_declared_without_a_value_cannot_be_assigned_in_a_loop() {
         "fn main() { let e: i32; let mut i = 0; while i < 2 { e = i; i = i + 1; } }",
         &[(
             "E-OWN-IMMUTABLE",
-            "seconde affectation de la liaison immuable `e`",
+            "second assignment to the immutable binding `e`",
         )],
     );
 }
@@ -611,7 +611,7 @@ fn a_binding_declared_without_a_value_is_assigned_once_per_path() {
          fn main() { let a = f(true); let b = g(true); }",
         &[(
             "E-OWN-IMMUTABLE",
-            "seconde affectation de la liaison immuable `e`",
+            "second assignment to the immutable binding `e`",
         )],
     );
 }
@@ -717,7 +717,7 @@ fn unwrap_or_on_static_text_is_static_only_with_a_static_default() {
          fn main() { let a = f(None); }",
         &[(
             "E-OWN-REF-ESCAPE",
-            "une référence ne peut pas être retournée en Core 1.0",
+            "a reference cannot be returned in Core 1.0",
         )],
     );
 }
@@ -750,11 +750,11 @@ fn a_let_initialised_with_non_static_text_cannot_be_returned() {
         &[
             (
                 "E-OWN-REF-ESCAPE",
-                "une référence ne peut pas être stockée en Core 1.0",
+                "a reference cannot be stored in Core 1.0",
             ),
             (
                 "E-OWN-REF-ESCAPE",
-                "une référence ne peut pas être retournée en Core 1.0",
+                "a reference cannot be returned in Core 1.0",
             ),
         ],
     );
@@ -768,7 +768,7 @@ fn text_bound_by_a_tuple_pattern_is_not_returned_as_static() {
         "fn f(c: bool) -> &str { let t = (\"a\", \"b\"); match t { (x, y) => if c { x } else { y } } }\n\
          fn main() { let s = f(true); }",
         &[
-            ("E-OWN-REF-ESCAPE", "une référence ne peut pas être retournée en Core 1.0"),
+            ("E-OWN-REF-ESCAPE", "a reference cannot be returned in Core 1.0"),
         ],
     );
 }
@@ -781,7 +781,7 @@ fn text_bound_by_a_struct_variant_pattern_is_not_returned_as_static() {
          fn main() { let s = f(); }",
         &[(
             "E-OWN-REF-ESCAPE",
-            "une référence ne peut pas être retournée en Core 1.0",
+            "a reference cannot be returned in Core 1.0",
         )],
     );
 }
@@ -883,7 +883,7 @@ fn text_returned_through_self_is_not_static() {
          impl S { fn f(&self) -> &str { \"x\" } fn g(&self) -> &str { self.f() } fn h(&self) -> &str { self.n.as_str() } }\n\
          fn main() { }",
         &[
-            ("E-OWN-REF-ESCAPE", "une référence ne peut pas être retournée en Core 1.0"),
+            ("E-OWN-REF-ESCAPE", "a reference cannot be returned in Core 1.0"),
         ],
     );
 }

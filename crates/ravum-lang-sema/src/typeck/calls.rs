@@ -53,7 +53,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.emit_path_error(callee.span, &error);
+                    self.emit_path_error(callee.span, &error, Wanted::Callee);
                     for arg in args {
                         self.check_expr(arg, None);
                     }
@@ -415,7 +415,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         None
                     }
                     Err(error) => {
-                        self.emit_path_error(target.span, &error);
+                        self.emit_path_error(target.span, &error, Wanted::Callee);
                         self.facts.resolutions.insert(path.id, Resolution::Error);
                         self.facts.expr_types.insert(target.id, Type::Error);
                         self.check_expr(worker, None);

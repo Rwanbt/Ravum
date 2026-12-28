@@ -5,6 +5,14 @@ impl PathError {
         Self {
             code: "E-RES-UNKNOWN",
             message: format!("unknown name `{name}`"),
+            missing: None,
+        }
+    }
+
+    pub(crate) fn missing(name: &str, place: Missing) -> Self {
+        Self {
+            missing: Some((name.to_string(), place)),
+            ..Self::unknown(name)
         }
     }
 
@@ -12,6 +20,7 @@ impl PathError {
         Self {
             code: "E-RES-PRIVATE",
             message: format!("`{name}` is private"),
+            missing: None,
         }
     }
 
@@ -21,6 +30,7 @@ impl PathError {
             message: format!(
                 "variant `{name}` must be qualified as `{enum_name}::{name}` in Core 1.0"
             ),
+            missing: None,
         }
     }
 }
@@ -47,6 +57,7 @@ pub(crate) fn resolve_value_path(
             return Err(PathError {
                 code: "E-PARSE-UNEXPECTED",
                 message: "explicit generic arguments are not supported in expressions".to_string(),
+                missing: None,
             });
         }
         if generics.iter().any(|(n, _)| n == name) {
@@ -62,6 +73,7 @@ pub(crate) fn resolve_value_path(
                 other => Err(PathError {
                     code: "E-RES-UNKNOWN",
                     message: format!("`{name}` is a {}, not a value", other.label()),
+                    missing: None,
                 }),
             };
         }
@@ -101,7 +113,7 @@ pub(crate) fn resolve_value_path(
         if let Some((enum_item, enum_name)) = find_unqualified_variant(world, name) {
             return Err(PathError::variant_unqualified(name, &enum_name).with_enum(enum_item));
         }
-        return Err(PathError::unknown(name));
+        return Err(PathError::missing(name, Missing::Bare));
     }
 
     // Point de départ : module ou type.
@@ -140,6 +152,7 @@ pub(crate) fn resolve_value_path(
                 return Err(PathError {
                     code: "E-RES-UNKNOWN",
                     message: format!("module `{first}` is not in scope (add `use std::{first};`)"),
+                    missing: None,
                 });
             } else if let Some(sym) = world.lookup(module, Ns::Type, first) {
                 world.mark_used(module, sym);
@@ -152,7 +165,7 @@ pub(crate) fn resolve_value_path(
                 index = 1;
                 Cursor::Type(t)
             } else {
-                return Err(PathError::unknown(first));
+                return Err(PathError::missing(first, Missing::First));
             }
         }
     };
@@ -200,6 +213,7 @@ pub(crate) fn resolve_value_path(
                         other => Err(PathError {
                             code: "E-RES-UNKNOWN",
                             message: format!("`{name}` is a {}, not a value", other.label()),
+                            missing: None,
                         }),
                     };
                 } else if let Some(sym) = world.lookup(m, Ns::Module, name) {
@@ -219,7 +233,7 @@ pub(crate) fn resolve_value_path(
                     }
                     return Ok(ValuePath::Type(type_of_symbol(world, sym.sym)));
                 } else {
-                    return Err(PathError::unknown(name));
+                    return Err(PathError::missing(name, Missing::Item(m)));
                 }
             }
             Cursor::Builtin(p) => {
@@ -337,7 +351,7 @@ pub(crate) fn resolve_associated(
             if let Some(entry) = world.method(*def, name, true) {
                 return Ok(ValuePath::AssocFn(entry.item));
             }
-            Err(PathError::unknown(name))
+            Err(PathError::missing(name, Missing::Member(ty.clone())))
         }
         Type::Option(_) => match name {
             "Some" => Ok(ValuePath::BuiltinCtor {
@@ -366,7 +380,11 @@ pub(crate) fn builtin_assoc(type_name: &str, name: &str) -> Result<ValuePath, Pa
     if let Some(sig) = builtins::builtin_assoc_fn(&path) {
         Ok(ValuePath::BuiltinFn(sig.path))
     } else {
-        Err(PathError::unknown(name))
+        let ty = match type_name {
+            "String" => Type::String,
+            _ => prelude_container(type_name).unwrap_or(Type::Error),
+        };
+        Err(PathError::missing(name, Missing::Member(ty)))
     }
 }
 

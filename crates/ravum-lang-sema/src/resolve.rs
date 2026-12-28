@@ -196,6 +196,8 @@ pub(crate) struct World<'a> {
     pub prelude_conflicts: Vec<(ModuleId, Ns, String, Span)>,
     pub test_fns: Vec<NodeId>,
     pub root: ModuleId,
+    /// Nearest-name searches left ([`crate::suggest::MAX_SEARCHES`]).
+    pub searches: Cell<u32>,
 }
 
 mod copy;

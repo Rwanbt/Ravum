@@ -133,6 +133,8 @@ mod helpers;
 mod instances;
 mod places;
 mod static_str;
+mod suggest;
+use suggest::Wanted;
 
 pub(crate) use helpers::substitute;
 use helpers::*;

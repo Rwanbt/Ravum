@@ -20,6 +20,7 @@ impl<'a> World<'a> {
             prelude_conflicts: Vec::new(),
             test_fns: Vec::new(),
             root: 0,
+            searches: Cell::new(crate::suggest::MAX_SEARCHES),
         };
         world.modules.push(ModuleInfo {
             node: program.root.id,
@@ -253,6 +254,46 @@ impl<'a> World<'a> {
         Some(current)
     }
 
+    /// Takes one search from the budget; `false` once it is spent.
+    pub fn take_search(&self) -> bool {
+        let left = self.searches.get();
+        self.searches.set(left.saturating_sub(1));
+        left > 0
+    }
+
+    /// The names of namespace `ns` declared or imported in `module` that
+    /// `from` may use.
+    pub fn visible_names(
+        &self,
+        module: ModuleId,
+        ns: Ns,
+        from: ModuleId,
+    ) -> impl Iterator<Item = (&str, Sym)> {
+        let items = self
+            .table(module, ns)
+            .iter()
+            .filter_map(move |(name, item)| {
+                let sym = SymRef {
+                    sym: item.sym,
+                    vis: item.vis,
+                    def_module: module,
+                    import: None,
+                };
+                self.visible_from(&sym, from)
+                    .then_some((name.as_str(), item.sym))
+            });
+        let imports = self.modules[module].imports.iter().filter_map(move |imp| {
+            let sym = SymRef {
+                sym: imp.sym,
+                vis: Vis::Private,
+                def_module: module,
+                import: None,
+            };
+            (imp.ns == ns && self.visible_from(&sym, from)).then_some((imp.name.as_str(), imp.sym))
+        });
+        items.chain(imports)
+    }
+
     pub fn nominal_kind(&self, def: NodeId) -> Option<NominalKind> {
         if self.structs.contains_key(&def) {
             Some(NominalKind::Struct)
@@ -365,4 +406,19 @@ pub(crate) enum ValuePath {
 pub(crate) struct PathError {
     pub code: &'static str,
     pub message: String,
+    /// The name that was not found and where it was looked for.
+    pub missing: Option<(String, Missing)>,
+}
+
+/// Where an unknown path segment was looked for.
+#[derive(Debug, Clone)]
+pub(crate) enum Missing {
+    /// The only segment of an unqualified path.
+    Bare,
+    /// The first segment of a longer unqualified path.
+    First,
+    /// The last segment, in a module.
+    Item(ModuleId),
+    /// The last segment, after a type.
+    Member(Type),
 }
