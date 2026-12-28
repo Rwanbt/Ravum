@@ -32,6 +32,7 @@ use std::process::Command;
 
 use crate::json;
 use crate::pipeline::{self, BuildOptions};
+use crate::portable;
 use crate::util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,9 +120,10 @@ pub fn run(path: &Path, filter: Option<&str>, json_output: bool, det_seeds: Opti
         Err(error) => {
             error.print();
             let declared = declared_tests(&frontend);
-            let report = RunReport::not_run(declared.total, error.exit_code(), &error.message());
+            let message = portable::message(&error.message(), &frontend.root());
+            let report = RunReport::not_run(declared.total, error.exit_code(), &message);
             if json_output {
-                let diagnostic = json::synthetic("E-BUILD", "error", error.message());
+                let diagnostic = json::synthetic("E-BUILD", "error", message);
                 json::print(&report_envelope(
                     &frontend,
                     path,

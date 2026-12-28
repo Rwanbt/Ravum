@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 
 use crate::json;
 use crate::pipeline::{self, Artifacts, BuildOptions, BuildTarget};
+use crate::portable;
 use crate::util;
 
 /// Minimal WASI preview1 launcher. It is generated next to the `.wasm` file.
@@ -222,7 +223,8 @@ pub fn run(
         Ok(artifacts) => artifacts,
         Err(error) => {
             error.print();
-            let diagnostic = json::synthetic("E-BUILD", "error", error.message());
+            let message = portable::message(&error.message(), &frontend.root());
+            let diagnostic = json::synthetic("E-BUILD", "error", message);
             return report.not_run(Some(&frontend), error.exit_code(), vec![diagnostic]);
         }
     };

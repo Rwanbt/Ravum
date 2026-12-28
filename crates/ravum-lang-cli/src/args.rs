@@ -53,6 +53,7 @@ pub enum Command {
         rt_entry: Option<String>,
         /// `--emit dsp-block`: build a DSP block `cdylib` (RFC-E11-DSP-BLOCK).
         dsp_block: bool,
+        json: bool,
     },
     Run {
         path: PathBuf,
@@ -93,6 +94,7 @@ pub enum Command {
     Lint {
         path: PathBuf,
         deny: Vec<String>,
+        json: bool,
     },
     Doc {
         path: PathBuf,
@@ -308,10 +310,12 @@ fn parse_build(rest: &[String]) -> Result<Command, String> {
     let mut timings = false;
     let mut rt_entry: Option<String> = None;
     let mut dsp_block = false;
+    let mut json = false;
     let mut i = 0;
     while i < rest.len() {
         let arg = rest[i].as_str();
         match arg {
+            "--json" => json = true,
             "--release" => release = true,
             "--emit" => match option_value(rest, &mut i, "--emit")?.as_str() {
                 "dsp-block" => dsp_block = true,
@@ -368,6 +372,7 @@ fn parse_build(rest: &[String]) -> Result<Command, String> {
         timings,
         rt_entry,
         dsp_block,
+        json,
     })
 }
 
@@ -613,10 +618,12 @@ fn parse_fmt(rest: &[String]) -> Result<Command, String> {
 fn parse_lint(rest: &[String]) -> Result<Command, String> {
     let mut path: Option<PathBuf> = None;
     let mut deny: Vec<String> = Vec::new();
+    let mut json = false;
     let mut i = 0;
     while i < rest.len() {
         let arg = rest[i].as_str();
         match arg {
+            "--json" => json = true,
             "--deny" => deny.push(option_value(rest, &mut i, "--deny")?),
             other if other.starts_with("--deny=") => {
                 deny.push(other.trim_start_matches("--deny=").to_string());
@@ -631,6 +638,7 @@ fn parse_lint(rest: &[String]) -> Result<Command, String> {
     Ok(Command::Lint {
         path: path.unwrap_or_else(default_path),
         deny,
+        json,
     })
 }
 
@@ -716,7 +724,7 @@ COMMANDS:
     init <dir> [--lib] [--force]        Create a package (`ravum.toml` + `src/`)
     check [PATH] [--json|--sarif] [--profile core|pure|rt|det] [--rt-entry FN] [--locked] [--timings]
                                         Load, resolve and check a package or a `.rv` file
-    build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings]
+    build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings] [--json]
                                         Check, generate Rust and compile it with `rustc`
     run [PATH] [--json] [--target TRIPLE] [--profile det [--seed N] [--record|--replay FILE]] [-- ARGS...]
                                         Build, then run the binary (args/stdin/stdout/stderr forwarded)
@@ -725,7 +733,7 @@ COMMANDS:
     test [PATH] [--filter TEXT] [--json] [--profile det [--seeds N]]
                                         Build the test runner, run it, parse `test ... ok/FAILED`
     fmt [PATH] [--check]                Format every `.rv` file, or verify with `--check`
-    lint [PATH] [--deny CODE]...        Report checker warnings; `--deny` turns one into an error
+    lint [PATH] [--deny CODE]... [--json]  Report checker warnings; `--deny` turns one into an error
     doc [PATH] [--out DIR]              Generate Markdown API documentation for public items
     cache status|clean [PATH]           Inspect or remove the package `.ravum/` cache
     lsp                                 Start the language server on stdin/stdout (LSP 3.17)
@@ -752,7 +760,7 @@ EXIT CODES:
     2  invalid command line
     3  external tool missing (`rustc`)
 
-JSON (`check`, `test`, `doctor` with --json), schema_version 1, stdout only:
+JSON (`check`, `build`, `test`, `lint`, `doctor` with --json), schema_version 1, stdout only:
     {{schema_version, command, success, diagnostics, summary}}
     diagnostics: [{{code, severity, message, file, line, column, end_line,
                    end_column, notes}}], package-relative paths where possible.
@@ -782,7 +790,7 @@ pub fn help_for(topic: &str) -> Option<String> {
                     that entry (T6, RFC-RT-TRAPS-1, PENDING_HUMAN_APPROVAL); without it the\n\
                     whole package keeps the historical `rt` check.\n",
         "build" => "USAGE: ravum-lang build [PATH] [--release] [--target TRIPLE] \
-                    [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings]\n\n\
+                    [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings] [--json]\n\n\
                     Checks the package, generates safe Rust and compiles it with\n\
                     `rustc --edition 2021 -C overflow-checks=on -C debuginfo=2`.\n\
                     `--rt-entry <module::function>` checks the build with the `rt` profile\n\
@@ -791,7 +799,8 @@ pub fn help_for(topic: &str) -> Option<String> {
                     (library packages: `.ravum/lib/<name>.rlib`).\n\
                     `--target wasm32-wasip1` writes `.ravum/bin/<name>.wasm`; it requires the\n\
                     `wasm32-wasip1` rustc target. --emit-ir dumps the checked facts; it is not\n\
-                    a stable IR.\n",
+                    a stable IR. --json writes one JSON object on stdout and moves the other\n\
+                    output to stderr.\n",
         "run" => "USAGE: ravum-lang run [PATH] [--json] [--target TRIPLE] [-- ARGS...]\n\n\
                   Builds the binary crate, then executes it from the package root with stdin,\n\
                   stdout, stderr and the exit code forwarded. Child arguments must follow `--`.\n\
@@ -830,10 +839,11 @@ pub fn help_for(topic: &str) -> Option<String> {
         "fmt" => "USAGE: ravum-lang fmt [PATH] [--check]\n\n\
                   Formats every `.rv` file under `src/` (or the given file) with the Ravum\n\
                   formatter. --check writes nothing and exits 1 if a file would change.\n",
-        "lint" => "USAGE: ravum-lang lint [PATH] [--deny CODE]...\n\n\
+        "lint" => "USAGE: ravum-lang lint [PATH] [--deny CODE]... [--json]\n\n\
                    Runs the checker and reports its warnings (W-*). --deny CODE turns a matching\n\
                    warning into a failure; --deny all denies every warning. Only documented\n\
-                   checker warnings are reported; no extra heuristic rules are invented.\n",
+                   checker warnings are reported; no extra heuristic rules are invented.\n\
+                   --json writes one JSON object on stdout.\n",
         "doc" => "USAGE: ravum-lang doc [PATH] [--out DIR]\n\n\
                   Generates `index.md` documenting public functions, types, constants, modules\n\
                   and effects from the AST. Default output: `<package>/.ravum/doc/`. No HTML.\n",
