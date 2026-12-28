@@ -1230,6 +1230,7 @@ pub fn compile_program_with_timings(
         is_library,
         &file_name,
         &frontend.pkg.natives,
+        SystemTime::now(),
     );
     util::write_bytes_atomic(&manifest, manifest_json.as_bytes()).map_err(BuildError::Write)?;
     // Build verdict: the trusted base of this artifact (extern assumptions,
@@ -1258,8 +1259,9 @@ fn build_manifest(
     is_library: bool,
     file_name: &str,
     natives: &[ravum_lang_sema::loader::NativeLib],
+    published_at: SystemTime,
 ) -> String {
-    let now_ms = SystemTime::now()
+    let now_ms = published_at
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
@@ -1504,6 +1506,70 @@ mod tests {
             source_snapshot_digest(&first),
             source_snapshot_digest(&changed)
         );
+    }
+
+    // Dry run: the request supplies the instant, never the observed bytes.
+    fn publication(identity: &BuildIdentity, ms: u64) -> String {
+        build_manifest(
+            identity,
+            &BuildOptions::default(),
+            &identity.crate_name,
+            false,
+            "demo",
+            &[],
+            UNIX_EPOCH + std::time::Duration::from_millis(ms),
+        )
+    }
+
+    fn publication_identity() -> BuildIdentity {
+        let scratch = Scratch::new("publication");
+        let dir = scratch.package("demo", "fn main() {}\n");
+        let frontend = analyze(&dir, Profile::Core, false);
+        assert!(frontend.success());
+        build_identity(&frontend, &BuildOptions::default())
+    }
+
+    #[test]
+    fn publication_oracle_synchronizes_only_the_request_clock() {
+        let first = publication_identity();
+        let mut second = publication_identity();
+        assert_eq!(first.digest, second.digest);
+        let old = publication(&first, 1234);
+        let fresh = publication(&second, 1235);
+        assert_eq!(publication(&first, 1235).as_bytes(), fresh.as_bytes());
+        assert_ne!(old, fresh);
+        let mut expected: serde_json::Value = serde_json::from_str(&old).unwrap();
+        assert_eq!(expected["built_at_unix_ms"], 1234);
+        expected["built_at_unix_ms"] = json!(1235);
+        assert_eq!(
+            fresh,
+            format!("{}\n", serde_json::to_string_pretty(&expected).unwrap())
+        );
+        second.source_digest.push('0');
+        assert_ne!(publication(&second, 1235), fresh);
+    }
+
+    #[test]
+    fn publication_oracle_rejects_field_and_byte_corruption() {
+        let identity = publication_identity();
+        let text = publication(&identity, 42);
+        let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let matches = |bytes: &[u8]| publication(&identity, 42).as_bytes() == bytes;
+        assert!(matches(text.as_bytes()));
+        for key in manifest.as_object().unwrap().keys() {
+            let mut changed = manifest.clone();
+            changed[key] = serde_json::Value::Null;
+            let bytes = format!("{}\n", serde_json::to_string_pretty(&changed).unwrap());
+            assert!(!matches(bytes.as_bytes()), "{key}");
+        }
+        let mut bytes = text.into_bytes();
+        assert_eq!(bytes.pop(), Some(b'\n'));
+        assert!(!matches(&bytes));
+        bytes.extend_from_slice(b"\n ");
+        assert!(!matches(&bytes));
+        bytes.pop();
+        bytes[0] = 0xff;
+        assert!(!matches(&bytes));
     }
 
     #[test]
