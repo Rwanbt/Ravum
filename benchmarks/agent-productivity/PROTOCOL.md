@@ -133,3 +133,40 @@ d'avance : écart de taux de succès (moyenne sur les tâches, bootstrap stratif
 tous les essais divisé par le nombre de succès, par condition (descriptif, sans intervalle). Les
 intervalles ne sont pas corrigés pour les comparaisons multiples. Aucune conclusion au-delà de ces
 tâches et de ce modèle.
+
+## Campagne 3 — syntaxe tolérante et notes de diagnostic (préenregistrée avant tout essai)
+
+**Question.** Le compilateur du commit `3b5c401b` (abandon de valeur vérifié, `let _`, `to_string` sur
+un texte, notes de remède dans les diagnostics) change-t-il le succès et le coût Ravum mesurés à la
+campagne 2 ?
+
+**Inchangé** : les 8 tâches, `ravum-notes.md` (les notes ne mentionnent pas la nouvelle syntaxe),
+`run.py`, le runner, la boucle, les budgets, le modèle, le moteur, les paramètres du serveur, la graine
+du modèle (= répétition). Le harnais est lancé par une enveloppe hors dépôt qui appelle les fonctions
+de `run.py` sans les modifier et permet seulement la reprise après interruption. L'empreinte
+`harness_sha256` diffère de celle de la campagne 2 parce qu'elle couvre ce fichier ; l'identité du
+code, des tâches et des notes se vérifie par `git diff 8da0a86d`.
+
+**Plan.** `ravum-nodoc` et `ravum-compact`, N = 10, soit 160 essais, graine d'ordre 2 (l'ordre diffère
+de la campagne 2, qui mélangeait trois conditions). Rust n'est pas touché par le changement : les 80
+essais Rust de la campagne 2 servent de référence **si** le rejeu, avant la campagne, de toutes les
+requêtes Rust enregistrées de la répétition 0 rend des réponses et des nombres de tokens identiques.
+Au moindre écart, la condition `rust` est relancée (240 essais). N, tâches et notes ne changent plus ;
+aucun arrêt anticipé, aucun ajout après lecture.
+
+**Mesures, définies d'avance.** Principal : écart de taux de succès campagne 3 − campagne 2, par
+condition Ravum (moyenne sur les tâches, bootstrap stratifié à 95 %, graine 0). Secondaires : succès par
+tâche ; cycles, tokens et temps par succès (tous essais confondus) ; critère de la campagne 2 face à
+Rust (`NA` si une tâche n'a aucun succès) ; nombre de cycles refusés par `E-TYP-STATEMENT-VALUE`,
+`E-PARSE-EXPECTED` et `E-RES-UNKNOWN` avant et après ; part des premières réponses identiques à celles
+de la campagne 2 (à requête identique, contrôle du moteur).
+
+**Limites de la comparaison, déclarées d'avance.**
+
+- Pas la même session : pas d'ordre entrelacé avec la campagne 2 ; charge de la machine et de la carte
+  graphique différentes. Les temps sont indicatifs ; succès, cycles et tokens sont moins sensibles.
+- Le changement mesuré est un bloc : syntaxe, notes de diagnostic et les autres changements du
+  compilateur entre `8da0a86d` et `3b5c401b` ne sont pas séparables.
+- La syntaxe a été choisie **après** lecture des échecs de la campagne 2 sur ces mêmes tâches : le
+  résultat ne dit rien sur d'autres tâches (surajustement possible).
+- Les limites de la campagne 2 demeurent (un petit modèle, répétitions peu indépendantes).
