@@ -25,6 +25,9 @@ impl<'a> OwnChecker<'a> {
             current_fn: 0,
             user_clones: Default::default(),
             shorthand_fields: Default::default(),
+            uses: Default::default(),
+            move_depths: Default::default(),
+            pending: Vec::new(),
             emitted: 0,
             budget_hit: false,
             too_deep: false,
@@ -40,6 +43,8 @@ impl<'a> OwnChecker<'a> {
     pub(super) fn check_fn(&mut self, item: &Item, f: &FnItem) {
         self.current_fn = item.id;
         self.shorthand_fields.clear();
+        self.uses = Default::default();
+        self.move_depths.clear();
         self.state = State::default();
         self.slots.clear();
         self.scopes.clear();
@@ -106,6 +111,7 @@ impl<'a> OwnChecker<'a> {
 
         self.pop_scope();
         self.loans.truncate(self.loan_floor);
+        self.flush_diagnostics();
     }
 
     // ------------------------------------------------------------------
@@ -330,6 +336,9 @@ impl<'a> OwnChecker<'a> {
                 self.report_ref_escape(stmt_span, "stored");
             }
             let slot = self.declare_slot(&name.name, ty, static_ref, l.pat.span);
+            if let (Some(init), false, Some(info)) = (&l.init, *mutable, self.slots.get(&slot)) {
+                self.uses.flows_to(init, Some(info.binding));
+            }
             if !has_init && !*mutable {
                 if let Some(info) = self.slots.get_mut(&slot) {
                     info.assign_once = true;

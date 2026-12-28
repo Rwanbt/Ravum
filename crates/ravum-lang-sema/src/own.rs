@@ -74,7 +74,7 @@ use ravum_lang_syntax::ast::{
 };
 use ravum_lang_syntax::diag::{Diagnostic, DiagnosticBag};
 use ravum_lang_syntax::span::Span;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Bornes de robustesse / performance (P0-H).
 ///
@@ -477,6 +477,12 @@ pub(super) struct OwnChecker<'a> {
     pub(super) user_clones: std::rc::Rc<std::collections::BTreeSet<NodeId>>,
     /// Spans of the values written by a field shorthand (`S { name }`).
     pub(super) shorthand_fields: std::collections::BTreeSet<(u32, u32)>,
+    /// What the current body writes and where its moves go.
+    uses: advice::Uses,
+    /// Loop depth at each move of the current function.
+    pub(super) move_depths: BTreeMap<(u32, u32), usize>,
+    /// Diagnostics of the current function, pushed once it has been read.
+    pending: Vec<(Diagnostic, Option<advice::CloneRequest>)>,
 }
 
 mod advice;

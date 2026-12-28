@@ -1,32 +1,134 @@
-//! Remedies attached to the move diagnostics. A remedy is printed only when
-//! applying it is known to type-check; otherwise the note is omitted.
+//! The `.clone()` remedy of the move diagnostics.
+//!
+//! A clone makes two independent values, so writing either one afterwards
+//! loses the update in the other. The remedy is printed only when the body
+//! proves that neither can be written: every use of the moved binding, and of
+//! the place each of its moves goes to, only reads. Any other destination (an
+//! argument, a container, an assignment, a pattern, a `mut` binding, a
+//! returned value) gives no remedy.
 
 use super::*;
 use crate::facts::Effect;
 use crate::typeck::clonability;
 
+/// What the body of the current function does with its bindings.
+#[derive(Debug, Default)]
+pub(super) struct Uses {
+    /// Written, or borrowed exclusively.
+    written: BTreeSet<BindingId>,
+    /// The nodes that move out of each binding.
+    moves: BTreeMap<BindingId, BTreeSet<NodeId>>,
+    /// Moves whose destination only reads: `drop` (`None`), or a binding
+    /// declared without `mut`.
+    harmless: BTreeMap<NodeId, Option<BindingId>>,
+}
+
+/// A remedy to decide once the whole function has been read.
+pub(super) struct CloneRequest {
+    binding: BindingId,
+    name: String,
+    ty: Type,
+    moved: Span,
+    used: Span,
+}
+
+impl Uses {
+    pub(super) fn written(&mut self, binding: BindingId) {
+        self.written.insert(binding);
+    }
+
+    pub(super) fn moved(&mut self, binding: BindingId, node: NodeId) {
+        self.moves.entry(binding).or_default().insert(node);
+    }
+
+    /// The value of `expr`, moved or not, ends up in `target` (or is dropped).
+    pub(super) fn flows_to(&mut self, expr: &Expr, target: Option<BindingId>) {
+        match &expr.kind {
+            ExprKind::Path(_)
+            | ExprKind::SelfValue
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. } => {
+                self.harmless.insert(expr.id, target);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.flows_to(&field.value, target);
+                }
+            }
+            ExprKind::Tuple(items) => {
+                for item in items {
+                    self.flows_to(item, target);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Neither `binding` nor anything its value moves into can be written.
+    fn only_read(&self, binding: BindingId, seen: &mut BTreeSet<BindingId>) -> bool {
+        if !seen.insert(binding) {
+            return true;
+        }
+        !self.written.contains(&binding)
+            && self.moves.get(&binding).is_none_or(|nodes| {
+                nodes.iter().all(|node| match self.harmless.get(node) {
+                    Some(Some(target)) => self.only_read(*target, seen),
+                    Some(None) => true,
+                    None => false,
+                })
+            })
+    }
+}
+
 impl OwnChecker<'_> {
-    /// `.clone()` written where `place` was moved (`moved`), or nothing when
-    /// its type has no clone or the clone could add an effect.
-    pub(super) fn clone_advice(
+    /// The remedy to consider for `place`, moved at `moved` and used at `used`.
+    pub(super) fn clone_request(
         &self,
         place: &Place,
         moved: Option<Span>,
         used: Span,
-    ) -> Option<(String, Option<Span>)> {
-        let moved = moved?;
+    ) -> Option<CloneRequest> {
         // An element is moved by a computed index the place cannot spell.
-        if place
+        let unnamed = place
             .steps
             .iter()
-            .any(|step| matches!(step, Step::Index(_) | Step::Deref))
-        {
+            .any(|step| matches!(step, Step::Index(_) | Step::Deref));
+        if unnamed || !self.emit {
             return None;
         }
-        if !self.clone_is_available(&self.place_type(place)) {
+        Some(CloneRequest {
+            binding: self.slot_info(place.slot)?.binding,
+            name: self.display_place(place),
+            ty: self.place_type(place),
+            moved: moved?,
+            used,
+        })
+    }
+
+    /// Push the diagnostics of the function, with the remedies that hold.
+    pub(super) fn flush_diagnostics(&mut self) {
+        for (mut diag, request) in std::mem::take(&mut self.pending) {
+            // A diagnostic over the file budget is not worth a remedy.
+            if let Some(request) = request.filter(|_| self.diags.accepts_error(diag.span.file)) {
+                if let Some((note, span)) = self.clone_advice(&request) {
+                    diag = diag.with_note(note, span);
+                }
+            }
+            self.diags.push(diag);
+        }
+    }
+
+    fn clone_advice(&self, request: &CloneRequest) -> Option<(String, Option<Span>)> {
+        let CloneRequest {
+            binding,
+            name,
+            ty,
+            moved,
+            used,
+        } = request;
+        if !self.uses.only_read(*binding, &mut BTreeSet::new()) || !self.clone_is_available(ty) {
             return None;
         }
-        let name = self.display_place(place);
         let written = if self.shorthand_fields.contains(&(moved.start, moved.end)) {
             format!("{name}: {name}.clone()")
         } else {
@@ -39,10 +141,10 @@ impl OwnChecker<'_> {
         };
         Some((
             format!(
-                "write `{written}` at the move, instead of `{name}`: `{name}` then stays \
-                 usable after it{elsewhere}"
+                "write `{written}` at the move, instead of `{name}`: the two are then \
+                 independent copies{elsewhere}"
             ),
-            Some(moved),
+            Some(*moved),
         ))
     }
 

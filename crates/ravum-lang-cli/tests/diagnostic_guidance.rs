@@ -128,7 +128,13 @@ fn move_in_a_loop() {
         "loop",
         &replace_in_loop("accounts[i] = account;"),
         "E-OWN-USE-AFTER-MOVE",
-        &["`break` or `return`", "write `account.clone()` at the move"],
+        &["`break` or `return`"],
+    );
+    // The vector it goes to can be written: no clone is proposed.
+    no_clone_advice(
+        "loop-no-clone",
+        &replace_in_loop("accounts[i] = account;"),
+        MOVED,
     );
     builds(
         "loop-return",
@@ -138,28 +144,40 @@ fn move_in_a_loop() {
         "loop-break",
         &replace_in_loop("accounts[i] = account;\n            break;"),
     );
-    builds(
-        "loop-clone",
-        &replace_in_loop("accounts[i] = account.clone();"),
-    );
+}
+
+/// `break` leaves one loop only: it is not proposed for a move made in two.
+#[test]
+fn no_break_for_a_move_in_nested_loops() {
+    for (tag, loops) in [
+        ("nested", "while i < 2 {\n        while i < 1 {\n            drop(s);\n            i = i + 1;\n        }\n        i = i + 1;\n    }"),
+        ("for-in-while", "while i < 2 {\n        for _j in 0usize..2usize {\n            drop(s);\n        }\n        i = i + 1;\n    }"),
+    ] {
+        let source = format!(
+            "fn main() {{\n    let s = String::from(\"a\");\n    let mut i = 0;\n    {loops}\n}}\n"
+        );
+        let output = Package::new(tag, &source).run(&["check", "--json"]);
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains(MOVED), "{tag}: {text}");
+        assert!(!text.contains("break"), "{tag}: {text}");
+    }
 }
 
 #[test]
 fn use_after_a_move_outside_a_loop() {
     let program = |moved: &str| {
         format!(
-            "use std::io;\nfn take(s: String) {{\n    let _n = s.len();\n}}\n\
-             fn main() {{\n    let s = String::from(\"a\");\n    take({moved});\n    \
-             io::println(&s);\n}}\n"
+            "use std::io;\nfn main() {{\n    let s = String::from(\"a\");\n    let t = {moved};\n    \
+             io::println(&s);\n    io::println(&t);\n}}\n"
         )
     };
     refused(
         "once",
         &program("s"),
         "E-OWN-USE-AFTER-MOVE",
-        &["moved here", "s.clone()"],
+        &["moved here", "independent copies"],
     );
-    builds("once", &program("s.clone()"));
+    remedied("once-fix", &program, "s", "s.clone()", MOVED);
 }
 
 /// The program is refused with `code`, the remedy names `fix`, and writing
@@ -171,7 +189,7 @@ fn remedied(tag: &str, program: &dyn Fn(&str) -> String, moved: &str, fix: &str,
         code,
         &[&format!("write `{fix}` at the move")],
     );
-    builds(tag, &program(fix));
+    builds(&format!("{tag}-applied"), &program(fix));
 }
 
 /// The program is refused with `code` and no note proposes a clone.
@@ -179,16 +197,21 @@ fn no_clone_advice(tag: &str, source: &str, code: &str) {
     let output = Package::new(tag, source).run(&["check", "--json"]);
     let object: Value = serde_json::from_slice(&output.stdout).expect("one JSON object");
     let diagnostics = object["diagnostics"].as_array().expect("diagnostics");
-    let found = diagnostics
-        .iter()
-        .find(|d| d["code"] == code)
-        .unwrap_or_else(|| panic!("{tag}: no {code} in {object}"));
-    assert!(!found["notes"].to_string().contains("clone"), "{found}");
+    let found: Vec<&Value> = diagnostics.iter().filter(|d| d["code"] == code).collect();
+    assert!(!found.is_empty(), "{tag}: no {code} in {object}");
+    for diagnostic in found {
+        assert!(
+            !diagnostic["notes"]
+                .to_string()
+                .contains(".clone()` at the move"),
+            "{tag}: {diagnostic}"
+        );
+    }
 }
 
 const MOVED: &str = "E-OWN-USE-AFTER-MOVE";
 
-/// A program whose `main` allocates, moves `value` in `statement` and reads it
+/// A program whose `main` allocates, moves `v` in `statement` and reads it
 /// again in `after`.
 fn moved_then_used(
     items: &'static str,
@@ -202,71 +225,21 @@ fn moved_then_used(
     }
 }
 
-#[test]
-fn remedy_for_a_move_in_one_branch_of_a_loop() {
-    let program = |moved: &str| {
-        format!(
-            "struct Account {{\n    name: String,\n}}\n\
-             fn main() {{\n    let mut all: Vec<Account> = Vec::new();\n    \
-             let account = Account {{ name: String::from(\"a\") }};\n    \
-             let mut found = false;\n    let mut i: usize = 0;\n    \
-             while i < all.len() {{\n        if all[i].name == account.name {{\n            \
-             all[i] = {moved};\n            found = true;\n            break;\n        }}\n        \
-             i = i + 1;\n    }}\n    if !found {{\n        all.push(account);\n    }}\n}}\n"
-        )
-    };
-    remedied("branch", &program, "account", "account.clone()", MOVED);
-    refused(
-        "branch-note",
-        &program("account"),
-        MOVED,
-        &["at this later use does not help"],
-    );
-}
+const TEXT: &str = "String::from(\"a\")";
+const READ: &str = "let _n = v.len();";
+const BOXED: &str = "struct Boxed {\n    v: String,\n}";
 
 #[test]
-fn remedy_for_each_way_of_moving() {
-    const TAKE: &str = "fn take(s: String) {\n    let _n = s.len();\n}";
-    const BOXED: &str = "struct Boxed {\n    v: String,\n}";
-    const WRAPPED: &str = "struct Wrapped {\n    text: String,\n}\n\
-        impl Wrapped {\n    fn into_text(self) -> String {\n        self.text\n    }\n}";
-    const TEXT: &str = "String::from(\"a\")";
-    const READ: &str = "let _n = v.len();";
+fn remedy_for_each_read_only_destination() {
     let cases = [
-        ("let", "", TEXT, "let _t = MOVED;", READ),
-        ("argument", TAKE, TEXT, "take(MOVED);", READ),
-        (
-            "field-value",
-            BOXED,
-            TEXT,
-            "let _b = Boxed { v: MOVED };",
-            READ,
-        ),
-        ("drop", "", TEXT, "drop(MOVED);", READ),
-        (
-            "method",
-            WRAPPED,
-            "Wrapped { text: String::from(\"a\") }",
-            "let _t = MOVED.into_text();",
-            "let _n = v.text.len();",
-        ),
-        (
-            "unwrap",
-            "",
-            "Some(String::from(\"a\"))",
-            "let _t = MOVED.unwrap();",
-            "let _b = v.is_some();",
-        ),
-        (
-            "match",
-            "",
-            "Some(String::from(\"a\"))",
-            "match MOVED {\n        Some(t) => drop(t),\n        None => {}\n    }",
-            "let _b = v.is_some();",
-        ),
+        ("let", "", "let _t = MOVED;", READ),
+        ("chain", "", "let t = MOVED;\n    let _u = t;", READ),
+        ("field-value", BOXED, "let _b = Boxed { v: MOVED };", READ),
+        ("tuple-value", "", "let _p = (MOVED, 1);", READ),
+        ("drop", "", "drop(MOVED);", READ),
     ];
-    for (tag, items, value, statement, after) in cases {
-        let program = moved_then_used(items, value, statement, after);
+    for (tag, items, statement, after) in cases {
+        let program = moved_then_used(items, TEXT, statement, after);
         remedied(tag, &program, "v", "v.clone()", MOVED);
     }
 }
@@ -338,6 +311,98 @@ fn remedy_for_a_moved_field() {
         "s.name.clone()",
         "E-OWN-PARTIAL-MOVE",
     );
+}
+
+/// A clone would make two values where one of them is written afterwards: the
+/// update would be lost in the other.
+#[test]
+fn no_remedy_when_a_copy_could_be_written() {
+    const ITEMS: &str = "struct C {\n    n: i64,\n    t: String,\n}\n\
+        impl C {\n    fn bump(&mut self) {\n        self.n = self.n + 1;\n    }\n}\n\
+        fn add(mut v: String) {\n    v.push('x');\n}\n\
+        fn edit(v: &mut String) {\n    v.push('x');\n}";
+    const C: &str = "C { n: 0, t: String::from(\"a\") }";
+    let cases = [
+        // The destination can write it.
+        ("mut-parameter", TEXT, "add(v);", READ),
+        (
+            "container",
+            C,
+            "let mut all: Vec<C> = Vec::new();\n    all.push(v);",
+            "let _n = v.n;",
+        ),
+        (
+            "mut-binding",
+            TEXT,
+            "let mut t = v;\n    t.push('x');",
+            READ,
+        ),
+        (
+            "later-mut-binding",
+            TEXT,
+            "let t = v;\n    let mut u = t;\n    u.push('x');",
+            READ,
+        ),
+        (
+            "wrapped-then-mut",
+            C,
+            "let b = (v, 1);\n    let mut c = b;\n    c.0.n = 5;",
+            "let _n = v.n;",
+        ),
+        (
+            "assigned",
+            TEXT,
+            "let mut t = String::new();\n    t = v;\n    t.push('x');",
+            READ,
+        ),
+        (
+            "match-mut",
+            "Some(String::from(\"a\"))",
+            "match v {\n        Some(mut t) => t.push('x'),\n        None => {}\n    }",
+            "let _b = v.is_some();",
+        ),
+        (
+            "argument",
+            TEXT,
+            "add(v);\n    let mut w = String::new();\n    edit(&mut w);",
+            READ,
+        ),
+        // The source is written afterwards.
+        (
+            "field-write",
+            C,
+            "let mut all: Vec<C> = Vec::new();\n    all.push(v);",
+            "v.n = 5;",
+        ),
+        ("method-write", TEXT, "let _t = v;", "v.push('x');"),
+        ("mut-method", C, "let _t = v;", "v.bump();"),
+        ("mut-borrow", TEXT, "let _t = v;", "edit(&mut v);"),
+        ("moved-on", TEXT, "let _t = v;", "add(v);"),
+        (
+            "moved-to-mut",
+            TEXT,
+            "let _t = v;",
+            "let mut w = v;\n    w.push('x');",
+        ),
+    ];
+    for (tag, value, statement, after) in cases {
+        let source = format!(
+            "{ITEMS}\nfn main() {{\n    let mut v = {value};\n    {statement}\n    {after}\n}}\n"
+        );
+        let output = Package::new(tag, &source).run(&["check", "--json"]);
+        let object: Value = serde_json::from_slice(&output.stdout).expect("one JSON object");
+        let found: Vec<&Value> = object["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .filter(|d| d["code"].as_str().is_some_and(|c| c.starts_with("E-OWN-")))
+            .collect();
+        assert!(!found.is_empty(), "{tag}: {object}");
+        assert!(
+            !object.to_string().contains("at the move, instead"),
+            "{tag}: {object}"
+        );
+    }
 }
 
 #[test]
