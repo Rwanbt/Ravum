@@ -345,6 +345,45 @@ pub fn check_package(
     (result, state, stats)
 }
 
+/// A warm check whose facts are held once, for a caller that checks an owned
+/// program again and again (`watch --backend jit`): they are moved into the
+/// next check instead of copied, and handed back by [`RetainedCheck::keep`].
+/// Facts not handed back only make the next check a complete one.
+#[derive(Default)]
+pub struct RetainedCheck {
+    state: Option<PackageState>,
+    facts: Option<Facts>,
+}
+
+impl RetainedCheck {
+    pub fn check(
+        &mut self,
+        program: Program,
+        sources: &SourceMap,
+        options: &CheckOptions,
+    ) -> (CheckResult, PackageStats) {
+        // After a rejected check the state holds them.
+        let facts = self
+            .facts
+            .take()
+            .or_else(|| self.state.as_mut().and_then(|s| s.facts.take()));
+        let (result, state, stats, _) =
+            check_package_with_facts(self.state.as_ref(), facts, program, sources, options);
+        self.state = Some(state);
+        (result, stats)
+    }
+
+    /// Give back the facts of the last successful check once consumed.
+    pub fn keep(&mut self, facts: Facts) {
+        self.facts = Some(facts);
+    }
+
+    /// Whether a previous check left something to start from.
+    pub fn is_warm(&self) -> bool {
+        self.state.is_some()
+    }
+}
+
 /// [`check_package`] where the caller keeps the facts (P0-A): `prev_facts`
 /// are the facts of the check that produced `prev`, moved in, and the
 /// returned state does not copy the new ones. Facts whose size stamp does
