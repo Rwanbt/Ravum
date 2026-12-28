@@ -24,7 +24,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 _ => false,
             };
             if structural {
-                match clonability(self.world, self.facts, &base) {
+                match clonability(self.facts, &base) {
                     Ok(alloc) => {
                         if !matches!(base, Type::Vec(_)) {
                             let path = if alloc { "Clone::clone" } else { "Clone::copy" };

@@ -644,7 +644,7 @@ impl<'a> OwnChecker<'a> {
                         self.report_partial_use_after_move(place, span, &rec, is_effective_move);
                     }
                     (_, rec) => {
-                        self.report_partial_move(place, span, rec.map(|r| r.span));
+                        self.report_partial_move(place, span, rec.as_ref());
                     }
                 }
                 return false;
@@ -737,6 +737,7 @@ impl<'a> OwnChecker<'a> {
             st.partial.insert(
                 place.steps.clone(),
                 PartialMove {
+                    steps: place.steps.clone(),
                     span,
                     used_since: false,
                 },
@@ -972,24 +973,22 @@ impl<'a> OwnChecker<'a> {
                 format!("use of `{name}` after it was moved"),
             )
         };
-        if from_loop {
+        // `break` only leaves the innermost loop.
+        if from_loop && self.loop_stack.len() == 1 {
             notes.push((
                 format!(
-                    "an earlier iteration of the loop may have moved `{moved_name}`: leave the loop \
-                     right after the move (`break` or `return`), or, if its type supports \
-                     `clone`, move `{moved_name}.clone()` instead"
-                ),
-                None,
-            ));
-        } else {
-            notes.push((
-                format!(
-                    "if its type supports `clone`, moving `{moved_name}.clone()` instead keeps \
-                     `{moved_name}` usable"
+                    "an earlier iteration of the loop may have moved `{moved_name}`: if nothing \
+                     after the loop needs it, leave the loop right after the move (`break` or \
+                     `return`)"
                 ),
                 None,
             ));
         }
+        let moved = Place {
+            slot: place.slot,
+            steps: Vec::new(),
+        };
+        notes.extend(self.clone_advice(&moved, first, span));
         self.emit_diag(code, span, message, notes);
     }
 
@@ -1009,29 +1008,38 @@ impl<'a> OwnChecker<'a> {
                 format!("use of `{name}` after it was moved"),
             )
         };
-        self.emit_diag(
-            code,
-            span,
-            message,
-            vec![("partially moved here".to_string(), Some(rec.span))],
-        );
+        let mut notes = vec![("partially moved here".to_string(), Some(rec.span))];
+        let moved = Place {
+            slot: place.slot,
+            steps: rec.steps.clone(),
+        };
+        notes.extend(self.clone_advice(&moved, Some(rec.span), span));
+        self.emit_diag(code, span, message, notes);
     }
 
     pub(super) fn report_partial_move(
         &mut self,
         place: &Place,
         span: Span,
-        moved_span: Option<Span>,
+        record: Option<&PartialMove>,
     ) {
         let name = self.display_place(place);
+        let mut notes = vec![(
+            "a field or an element has already been moved".to_string(),
+            record.map(|r| r.span),
+        )];
+        if let Some(rec) = record {
+            let moved = Place {
+                slot: place.slot,
+                steps: rec.steps.clone(),
+            };
+            notes.extend(self.clone_advice(&moved, Some(rec.span), span));
+        }
         self.emit_diag(
             E_PARTIAL_MOVE,
             span,
             format!("use of the aggregate `{name}` after a partial move"),
-            vec![(
-                "a field or an element has already been moved".to_string(),
-                moved_span,
-            )],
+            notes,
         );
     }
 

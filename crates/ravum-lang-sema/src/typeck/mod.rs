@@ -137,8 +137,8 @@ mod suggest;
 use crate::facts::VariantKind;
 use suggest::Wanted;
 
-pub(crate) use helpers::substitute;
 use helpers::*;
+pub(crate) use helpers::{clonability, deref_type, substitute};
 use static_str::*;
 
 #[derive(Clone, Debug)]

@@ -22,6 +22,9 @@ impl<'a> OwnChecker<'a> {
             diverged: false,
             loop_stack: Vec::new(),
             static_derefs: Default::default(),
+            current_fn: 0,
+            user_clones: Default::default(),
+            shorthand_fields: Default::default(),
             emitted: 0,
             budget_hit: false,
             too_deep: false,
@@ -35,6 +38,8 @@ impl<'a> OwnChecker<'a> {
     // ------------------------------------------------------------------
 
     pub(super) fn check_fn(&mut self, item: &Item, f: &FnItem) {
+        self.current_fn = item.id;
+        self.shorthand_fields.clear();
         self.state = State::default();
         self.slots.clear();
         self.scopes.clear();
@@ -620,6 +625,10 @@ impl<'a> OwnChecker<'a> {
             }
             ExprKind::StructLit { fields, .. } => {
                 for field in fields {
+                    if field.name.span == field.value.span {
+                        let span = field.value.span;
+                        self.shorthand_fields.insert((span.start, span.end));
+                    }
                     self.eval_value(&field.value);
                     if self.is_nonstatic_ref(&field.value) {
                         self.report_ref_escape(field.value.span, "stored");
