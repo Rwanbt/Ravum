@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ravum_lang_incr::package::{check_package, check_package_with_facts, PackageState};
+use ravum_lang_incr::package::{
+    check_package, check_package_with_facts, PackageState, RetainedCheck,
+};
 use ravum_lang_sema::facts::Facts;
 use ravum_lang_sema::loader::{load_package_with_parse_cache, LoadOptions, ParseCache};
 use ravum_lang_sema::syntax::FileId;
@@ -320,6 +322,7 @@ fn edit_sequences_with_rejections_and_comments_equal_full_checks() {
         let mut accepted = base.clone();
         let mut kept = None;
         let mut owned: (Option<PackageState>, Option<Facts>) = (None, None);
+        let mut retained = RetainedCheck::default();
         let mut last_rejected = false;
         for step in 0..40 {
             let mut files = accepted.clone();
@@ -375,7 +378,13 @@ fn edit_sequences_with_rejections_and_comments_equal_full_checks() {
                 &options(),
             );
             owned.0 = Some(state);
-            for (mode, got) in [("kept facts", &warm), ("moved facts", &lsp)] {
+            let (held, held_stats) = retained.check(program.clone(), &warm_in.sources, &options());
+            assert_eq!(held_stats, stats, "seed {seed} step {step} {what}");
+            for (mode, got) in [
+                ("kept facts", &warm),
+                ("moved facts", &lsp),
+                ("retained facts", &held),
+            ] {
                 let at = format!("seed {seed} step {step} {what} ({mode}, {stats:?})");
                 assert_eq!(norm_diags(got), norm_diags(&cold), "{at}");
                 assert_eq!(
@@ -385,6 +394,9 @@ fn edit_sequences_with_rejections_and_comments_equal_full_checks() {
                 );
             }
             owned.1 = lsp.checked.map(|c| c.facts);
+            if let Some(c) = held.checked {
+                retained.keep(c.facts);
+            }
             if warm.checked.is_some() {
                 recovered += usize::from(last_rejected && stats.reused_bodies > 0);
                 moved_reuse += usize::from(what.starts_with("comment") && stats.full.is_none());

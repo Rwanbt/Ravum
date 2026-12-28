@@ -24,7 +24,7 @@ fn the_poll_interval_follows_the_scan_cost_within_its_bounds() {
 fn stale_start_error_and_restore_match_cold() {
     let file = std::env::temp_dir().join(format!("watch-snapshot-{}.rv", std::process::id()));
     let mut target = Target::File(file.clone());
-    let (mut session, mut incr) = (None, None);
+    let (mut session, mut incr) = (None, Default::default());
     let write = |v| fs::write(&file, format!("fn check() -> i64 {{ {v} }}\n")).unwrap();
     let mut build = |text, replacement| {
         write(text);
@@ -57,7 +57,7 @@ fn stale_start_error_and_restore_match_cold() {
         &mut target,
         Some("check"),
         &mut cold,
-        &mut None,
+        &mut Default::default(),
         &mut seen,
         || {},
     );
@@ -93,7 +93,7 @@ edition = "core-1.0"
         file_ids: Default::default(),
         loaded_paths: Default::default(),
     });
-    let (mut session, mut incr) = (None, None);
+    let (mut session, mut incr) = (None, Default::default());
     write(0);
     let mut seen = target.contents();
     let mut build = |hook: &mut dyn FnMut()| {
@@ -153,7 +153,7 @@ fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain + s
 "#;
     fs::write(&file, initial).unwrap();
     let mut target = Target::File(file.clone());
-    let (mut session, mut incr) = (None, None);
+    let (mut session, mut incr) = (None, Default::default());
     let mut seen = target.contents();
     assert!(rebuild(
         &mut target,
@@ -232,7 +232,7 @@ fn dependency_edit_before_publication_rebuilds_from_the_new_snapshot() {
         loaded_paths: Default::default(),
     });
     let mut seen = target.contents();
-    let (mut session, mut incr) = (None, None);
+    let (mut session, mut incr) = (None, Default::default());
     assert!(rebuild(
         &mut target,
         Some("check"),
@@ -300,7 +300,7 @@ fn a_dependency_broken_after_publication_withdraws_the_candidate() {
         file_ids: Default::default(),
         loaded_paths: Default::default(),
     });
-    let (mut session, mut incr) = (None, None);
+    let (mut session, mut incr) = (None, Default::default());
     // `then` replaces the dependency at the second freshness check: the first
     // one guards the commit, the second one the adoption.
     let mut build = |session: &mut Option<Session>, then: Option<&str>| {
@@ -360,7 +360,7 @@ fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain + s
 "#;
     fs::write(&file, initial).unwrap();
     let mut target = Target::File(file.clone());
-    let (mut session, mut incr) = (None, None);
+    let (mut session, mut incr) = (None, Default::default());
     let mut seen = target.contents();
     assert!(rebuild(
         &mut target,
@@ -400,7 +400,7 @@ fn process_sample(state: &mut State, input: f32) -> f32 { input * state.gain + s
 fn warm_ir_equals_cold_ir_across_syntax_errors_and_refusals() {
     let program = |scale: &str, ty: &str, body: &str| {
         format!(
-            "const SCALE: i64 = {scale};\nfn id<T: Copy>(x: T) -> T {{ x }}\n\
+            "const SCALE: i64 = {scale};\nfn id<T>(x: T) -> T {{ x }}\n\
              fn twice(x: {ty}) -> {ty} {{ id(x) + id(x) }}\n\
              fn untouched(x: i64) -> i64 {{ x * SCALE }}\n\
              fn check() -> i64 {{ {body} }}\n"
@@ -411,20 +411,50 @@ fn warm_ir_equals_cold_ir_across_syntax_errors_and_refusals() {
         base.clone(),
         "fn check( {".to_string(),
         program("3", "i64", "twice(untouched(1))"),
-        program("3", "i32", "twice(untouched(1))"),
-        program("3", "i32", "twice(2) as i64 + untouched(id(1))"),
+        program("3", "i32", "twice(untouched(1) as i32) as i64"),
+        program("3", "i32", "twice(2) as i64 + untouched(3)"),
+        // Functions, types and generic instances added, changed and removed.
+        format!("{base}fn extra() -> i64 {{ 7 }}\n"),
+        program("2", "i64", "extra()") + "fn extra() -> i64 { untouched(7) }\n",
+        program("2", "i64", "extra()"),
+        "struct P { a: i64 }\n".to_string() + &program("2", "i64", "id(P { a: 4 }.a)"),
+        "struct P { b: i64, a: i64 }\n".to_string()
+            + &program("2", "i64", "id(P { b: 1, a: 4 }.a)"),
+        "struct P { a: i64 }\n".to_string() + &program("2", "i64", "P { b: 1 }.a"),
+        "enum E { V(i64), N }\nfn pick<T>(a: T, b: T) -> T { drop(b); a }\n".to_string()
+            + &program(
+                "2",
+                "i64",
+                "match pick(E::V(5), E::N) { E::V(n) => pick(n, 1), E::N => 0 }",
+            ),
+        program("2", "i64", "pick(1, 2)"),
         "fn".to_string(),
         format!("// moved\n{base}"),
         base.clone(),
     ];
-    let mut warm = None;
+    let mut warm = RetainedCheck::default();
+    let (mut accepted, mut reusing) = (0, 0);
     for (step, text) in edits.iter().enumerate() {
-        let had_state = warm.is_some();
+        let had_state = warm.is_warm();
         let got = compile_incremental(text, Some("check"), &mut warm, &mut Stages::from_env());
-        let cold = compile_incremental(text, Some("check"), &mut None, &mut Stages::from_env());
+        let cold = compile_incremental(
+            text,
+            Some("check"),
+            &mut Default::default(),
+            &mut Stages::from_env(),
+        );
         assert_eq!(got, cold, "step {step}");
-        assert!(!had_state || warm.is_some(), "state dropped at step {step}");
+        assert!(!had_state || warm.is_warm(), "state dropped at step {step}");
+        accepted += usize::from(got.is_ok());
+        reusing += usize::from(got.is_ok() && warm.reused_bodies() > 0);
     }
+    // All but the two syntax errors and the three edits that use a removed
+    // function, field or generic: the comparison is not between two refusals.
+    assert_eq!(accepted, edits.len() - 5, "accepted {accepted}");
+    // The equality above also covers IR built from reused facts.
+    assert!(reusing >= 4, "accepted versions reusing bodies: {reusing}");
+    // The last edit removes a leading comment: every body is reused.
+    assert_eq!(warm.reused_bodies(), 4);
 }
 
 #[cfg(unix)]

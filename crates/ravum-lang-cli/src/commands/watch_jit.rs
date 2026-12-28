@@ -30,6 +30,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use ravum_lang_incr::package::RetainedCheck;
 use ravum_lang_ir::lower::LowerError;
 use ravum_lang_ir::CompileError;
 use ravum_lang_jit::hot::{EntryKind, HotEngine, RtRunner};
@@ -226,7 +227,7 @@ impl Session {
 fn compile_incremental(
     src: &str,
     entry: Option<&str>,
-    state: &mut Option<ravum_lang_incr::package::PackageState>,
+    state: &mut RetainedCheck,
     stages: &mut Stages,
 ) -> Result<ravum_lang_ir::Module, CompileError> {
     let mut sources = SourceMap::new();
@@ -244,14 +245,8 @@ fn compile_incremental(
         edition: LANGUAGE_EDITION.to_string(),
     };
     stages.mark("load");
-    let (result, next, stats) = ravum_lang_incr::package::check_package(
-        state.as_ref(),
-        &parsed.program,
-        &sources,
-        &options,
-    );
+    let (result, stats) = state.check(parsed.program, &sources, &options);
     stages.mark("check");
-    *state = Some(next);
     say(&format!(
         "[ravum] check: {} bodies reused, {} checked{}",
         stats.reused_bodies,
@@ -267,14 +262,17 @@ fn compile_incremental(
         .filter(|d| d.severity == Severity::Error)
         .map(|d| d.code.clone())
         .collect();
-    match result.checked {
-        Some(checked) if errors.is_empty() => {
-            let ir = lower_for_session(&checked, entry);
-            stages.mark("lower");
-            ir
-        }
-        _ => Err(CompileError::Rejected(errors)),
-    }
+    let Some(checked) = result.checked else {
+        return Err(CompileError::Rejected(errors));
+    };
+    let ir = if errors.is_empty() {
+        lower_for_session(&checked, entry)
+    } else {
+        Err(CompileError::Rejected(errors))
+    };
+    state.keep(checked.facts);
+    stages.mark("lower");
+    ir
 }
 
 /// The entries the session needs: the one it runs (`--entry`, else
@@ -383,7 +381,7 @@ fn compile_package(
     w: &mut PackageWatch,
     snapshot: &Snapshot,
     entry: Option<&str>,
-    state: &mut Option<ravum_lang_incr::package::PackageState>,
+    state: &mut RetainedCheck,
     stages: &mut Stages,
 ) -> Result<ravum_lang_ir::Module, PackageFailure> {
     let options = LoadOptions {
@@ -402,7 +400,7 @@ fn compile_package(
             .collect(),
         file_ids: Some(w.file_ids.clone()),
     };
-    let package = load_package_with_parse_cache(&w.root, &options, &mut w.cache);
+    let mut package = load_package_with_parse_cache(&w.root, &options, &mut w.cache);
     let paths = package
         .file_ids
         .iter()
@@ -431,7 +429,7 @@ fn compile_package(
         let codes = lines.clone();
         PackageFailure::Error(CompileError::Rejected(codes), lines)
     };
-    let program = match &package.program {
+    let program = match package.program.take() {
         Some(p) if !package.diags.has_errors() => p,
         _ => {
             return Err(rejected(render(
@@ -445,14 +443,8 @@ fn compile_package(
         edition: LANGUAGE_EDITION.to_string(),
     };
     stages.mark("load");
-    let (result, next, stats) = ravum_lang_incr::package::check_package(
-        state.as_ref(),
-        program,
-        &package.sources,
-        &options,
-    );
+    let (result, stats) = state.check(program, &package.sources, &options);
     stages.mark("check");
-    *state = Some(next);
     say(&format!(
         "[ravum] check: {} bodies reused, {} checked{}",
         stats.reused_bodies,
@@ -463,14 +455,17 @@ fn compile_package(
             .unwrap_or_default()
     ));
     let errors = render(&package.sources, &mut result.diags.iter());
-    match result.checked {
-        Some(checked) if errors.is_empty() => {
-            let ir = lower_for_session(&checked, entry);
-            stages.mark("lower");
-            ir.map_err(|e| PackageFailure::Error(e, Vec::new()))
-        }
-        _ => Err(rejected(errors)),
-    }
+    let Some(checked) = result.checked else {
+        return Err(rejected(errors));
+    };
+    let ir = if errors.is_empty() {
+        lower_for_session(&checked, entry).map_err(|e| PackageFailure::Error(e, Vec::new()))
+    } else {
+        Err(rejected(errors))
+    };
+    state.keep(checked.facts);
+    stages.mark("lower");
+    ir
 }
 
 /// Whether `src/` of a package holds module files besides its root
@@ -559,7 +554,7 @@ fn rebuild(
     target: &mut Target,
     entry: Option<&str>,
     session: &mut Option<Session>,
-    incr: &mut Option<ravum_lang_incr::package::PackageState>,
+    incr: &mut RetainedCheck,
     seen: &mut Snapshot,
     mut before_commit: impl FnMut(),
 ) -> bool {
@@ -645,7 +640,7 @@ fn attempt(
     target: &mut Target,
     entry_opt: Option<&str>,
     session: &mut Option<Session>,
-    incr: &mut Option<ravum_lang_incr::package::PackageState>,
+    incr: &mut RetainedCheck,
     snapshot: &Snapshot,
     mut fresh: impl FnMut(&Target) -> bool,
 ) -> bool {
@@ -821,7 +816,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
     ));
     let mut session: Option<Session> = None;
     // T13: the incremental check state, kept across edits.
-    let mut incr: Option<ravum_lang_incr::package::PackageState> = None;
+    let mut incr = RetainedCheck::default();
     // The bytes last checked: a new stamp with the same contents (a
     // duplicate file-system notification, a touch) is not a change and does
     // not count against `--max-rebuilds`.
@@ -851,7 +846,7 @@ pub fn run(path: &Path, entry: Option<&str>, max_rebuilds: Option<u64>) -> i32 {
         {
             target = Target::Package(PackageWatch::new(path.to_path_buf()));
             say(&format!("[ravum] now watching {}", target.describe()));
-            incr = None;
+            incr = RetainedCheck::default();
             settled = false;
         }
         let now = target.stamps();
