@@ -151,6 +151,12 @@ Les chemins affichés sont naturels (sans préfixe verbatim `\\?\`).
   enfant et un répertoire `.ravum/watch/<pid>/` (petites copies) : un prochain
   `watch` de même PID le supprime au démarrage, et `cache clean` supprime
   `.ravum/`. Les processus orphelins ne peuvent pas être récoltés dans ce cas.
+- `.ravum/build/` : une session `watch` (backend rustc, avec ou sans
+  `--run`/`--reload`) ne garde que les 5 derniers répertoires **qu'elle a
+  créés**, plus ceux des versions en cours et de repli (DEC-1227-4). Elle ne
+  supprime ni un répertoire déjà présent, ni un répertoire utilisé par un autre
+  processus, ni rien pendant qu'un autre build tourne. Le reste s'efface avec
+  `cache clean`.
 - Pas de redémarrage en mode `--target` WASM : `watch` construit toujours pour
   l'hôte.
 - `stdin` de `watch` est hérité par l'enfant ; `stdout`/`stderr` des enfants sont

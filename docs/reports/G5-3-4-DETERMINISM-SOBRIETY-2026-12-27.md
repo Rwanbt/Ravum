@@ -85,6 +85,10 @@ politique des ressources. Proposition : sous `watch`, ne garder que les N
 derniers répertoires créés par la session, sans toucher à ceux qu'un build
 concurrent utilise.
 
+**Suite (DEC-1227-4)** : proposition approuvée et appliquée avec N = 5. La
+croissance décrite ci-dessus est désormais bornée pour une session `watch` ;
+les commandes ponctuelles n'évincent toujours rien.
+
 ## 5. Non mesuré (`NOT_RUN`)
 
 Daemon en cours d'analyse (voir les bancs `ravum-daemon-bench` existants),
