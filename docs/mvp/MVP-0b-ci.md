@@ -163,8 +163,8 @@ Le mapping est déclaré **INCERTAIN** dans les cas non prouvables :
 ### 4.2 Politique FULL dans le workflow
 
 Depuis le découpage en jobs parallèles, la suite complète n'est plus un seul step : le job
-`impact-full` exécute `tools/ci/test_shards.py` (paquets `codegen`, `cli`, et `rest` = tous
-les autres membres du workspace), toujours avec `--test-threads=1`, et le check `impact`
+`impact-full` exécute `tools/ci/test_shards.py` (paquet `codegen`, paquet `cli` partagé par
+cibles de test entre `cli` et `cli-engines`, et `rest` = tous les autres membres du workspace), toujours avec `--test-threads=1`, et le check `impact`
 exige le succès du plan et de tous les shards. `mvp.yml` suit le même découpage sous le
 check requis `mvp`. `tools/tests/test_ci_shards.py` vérifie que les shards partitionnent
 le workspace.
