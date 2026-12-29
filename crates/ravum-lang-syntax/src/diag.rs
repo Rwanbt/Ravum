@@ -197,6 +197,13 @@ impl DiagnosticBag {
         self.diags.push(d);
     }
 
+    /// Whether an error of `file` would still be stored.
+    pub fn accepts_error(&self, file: FileId) -> bool {
+        self.per_file
+            .get(&file)
+            .is_none_or(|(stored, others)| *stored < DIAGNOSTIC_BUDGET || *others > 0)
+    }
+
     /// Records diagnostics of the file of `span` that are not stored.
     fn add_omitted(&mut self, span: Span, errors: usize, others: usize) {
         if errors + others == 0 {

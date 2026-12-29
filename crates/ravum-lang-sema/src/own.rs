@@ -74,7 +74,7 @@ use ravum_lang_syntax::ast::{
 };
 use ravum_lang_syntax::diag::{Diagnostic, DiagnosticBag};
 use ravum_lang_syntax::span::Span;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Bornes de robustesse / performance (P0-H).
 ///
@@ -126,11 +126,13 @@ pub fn check_ownership(checked: &CheckedProgram, diags: &mut DiagnosticBag) -> O
     // RFC-OWN-FACTS-2 step C1: the checker publishes its copy-ness decision once,
     // for every resolved type node, so the backend never re-derives it.
     publish_copy_type(&checked.facts, &mut own);
+    let user_clones = std::rc::Rc::new(user_clones(&checked.facts, &fns));
     for (item, f) in fns {
         if checked.facts.reuse_bodies.contains_key(&item.id) {
             continue; // T13 step 2: reused body
         }
         let mut checker = OwnChecker::new(&checked.facts, diags, &mut own);
+        checker.user_clones = user_clones.clone();
         checker.check_fn(item, f);
     }
     own
@@ -263,6 +265,19 @@ pub(super) fn collect_fns<'a>(module: &'a Module, out: &mut Vec<(&'a Item, &'a F
     }
 }
 
+/// The types whose `impl` declares a method named `clone`.
+fn user_clones(facts: &Facts, fns: &[(&Item, &FnItem)]) -> std::collections::BTreeSet<NodeId> {
+    fns.iter()
+        .filter(|(_, f)| f.name.name == "clone")
+        .filter_map(|(item, _)| facts.fn_sigs.get(&item.id)?.params.first())
+        .filter(|param| param.is_receiver)
+        .filter_map(|param| match crate::typeck::deref_type(&param.ty) {
+            Type::Nominal { def, .. } => Some(def),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(super) type SlotId = u32;
 
 /// One projection on a place. `Deref` separates reference levels.
@@ -336,6 +351,8 @@ pub(super) struct PatBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PartialMove {
+    /// The projection that was moved.
+    pub(super) steps: Vec<Step>,
     pub(super) span: Span,
     pub(super) used_since: bool,
 }
@@ -454,8 +471,21 @@ pub(super) struct OwnChecker<'a> {
     /// text, recorded while `x` is in scope (a `match` tail is judged after
     /// its arm's bindings are gone).
     pub(super) static_derefs: std::collections::BTreeSet<crate::syntax::ast::NodeId>,
+    /// The function under analysis.
+    pub(super) current_fn: NodeId,
+    /// Types that declare their own `clone` method.
+    pub(super) user_clones: std::rc::Rc<std::collections::BTreeSet<NodeId>>,
+    /// Spans of the values written by a field shorthand (`S { name }`).
+    pub(super) shorthand_fields: std::collections::BTreeSet<(u32, u32)>,
+    /// What the current body writes and where its moves go.
+    uses: advice::Uses,
+    /// Loop depth at each move of the current function.
+    pub(super) move_depths: BTreeMap<(u32, u32), usize>,
+    /// Diagnostics of the current function, pushed once it has been read.
+    pending: Vec<advice::Pending>,
 }
 
+mod advice;
 mod checker_a;
 mod checker_b;
 mod state;

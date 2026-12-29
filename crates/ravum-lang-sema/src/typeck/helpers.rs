@@ -98,7 +98,7 @@ pub(super) fn int_literal_to_i128(value: u128, ty: &Type) -> i128 {
     }
 }
 
-pub(super) fn deref_type(ty: &Type) -> Type {
+pub(crate) fn deref_type(ty: &Type) -> Type {
     let mut current = ty.clone();
     while let Type::Ref { inner, .. } = current {
         current = *inner;
@@ -489,9 +489,8 @@ pub(super) fn truncate_int(value: i128, target: &Type) -> i128 {
 /// effect `alloc`); `Err(why)` names the first component that is not.
 /// Clonability is a property of the type: a *resource* of `std` or of the
 /// runtime is never clonable, and neither is anything that contains one.
-pub(super) fn clonability(world: &World, facts: &Facts, ty: &Type) -> Result<bool, String> {
+pub(crate) fn clonability(facts: &Facts, ty: &Type) -> Result<bool, String> {
     Clonability {
-        world,
         facts,
         active: Vec::new(),
         done: BTreeMap::new(),
@@ -500,7 +499,6 @@ pub(super) fn clonability(world: &World, facts: &Facts, ty: &Type) -> Result<boo
 }
 
 struct Clonability<'a> {
-    world: &'a World<'a>,
     facts: &'a Facts,
     /// The user types being decided: a recursive type meets itself.
     active: Vec<Type>,
@@ -563,7 +561,8 @@ impl Clonability<'_> {
                 if ty.exceeds_size(MAX_TYPE_SIZE) || self.active.len() >= MAX_TYPE_DEPTH {
                     return Err(format!("`{name}` expands into too large a type"));
                 }
-                let subst = nominal_subst(self.world, def, args);
+                // One argument per parameter in a well-formed nominal.
+                let subst: BTreeMap<usize, Type> = args.iter().cloned().enumerate().collect();
                 let fields: Vec<(String, Type)> = if let Some(info) = self.facts.structs.get(def) {
                     info.fields
                         .iter()

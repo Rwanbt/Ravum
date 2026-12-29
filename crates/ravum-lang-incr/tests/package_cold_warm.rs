@@ -880,3 +880,43 @@ fn a_file_over_its_diagnostic_budget_equals_a_full_check() {
     assert_eq!(warm.diags.reported(), 101 + 20);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The clone remedy of a move diagnostic depends on the moved type and on the
+/// function's own effects: a warm check prints the same note as a full one.
+#[test]
+fn a_move_remedy_equals_a_full_check_after_each_edit() {
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+    let base = "struct Inner {\n    t: String,\n}\nstruct S {\n    i: Inner,\n}\n\
+                fn twice() {\n    let v = S { i: Inner { t: String::from(\"a\") } };\n    \
+                let _a = v;\n    let _b = v;\n}\n\
+                fn other() -> i64 {\n    return 1;\n}\n";
+    let edits = [
+        ("base", base.to_string(), true),
+        ("other body", base.replace("return 1;", "return 2;"), true),
+        (
+            "component becomes a resource",
+            base.replace("t: String,", "t: Channel<i64>,")
+                .replace("String::from(\"a\")", "sync::channel()")
+                .replace("struct Inner", "use std::sync;\nstruct Inner"),
+            false,
+        ),
+        (
+            "a user clone appears",
+            format!("{base}impl S {{\n    fn clone(&self) -> i64 {{\n        1\n    }}\n}}\n"),
+            false,
+        ),
+        ("back", base.to_string(), true),
+    ];
+    let mut state = None;
+    for (what, text, advised) in edits {
+        let mut sources = SourceMap::new();
+        let file = sources.add("src/lib.rv", &text);
+        let program = parse_file(file, &text).program;
+        let (warm, next, _) = check_package(state.as_ref(), &program, &sources, &options());
+        let cold = check(&program, &sources, &options());
+        assert_eq!(norm_diags(&warm), norm_diags(&cold), "{what}");
+        let notes = format!("{:?}", norm_diags(&cold));
+        assert_eq!(notes.contains("v.clone()"), advised, "{what}: {notes}");
+        state = Some(next);
+    }
+}

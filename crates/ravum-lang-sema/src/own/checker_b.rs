@@ -159,6 +159,7 @@ impl<'a> OwnChecker<'a> {
                 if last_path_segment(&path) == "drop" {
                     // `drop(x)` is an explicit move (or a no-op copy).
                     for arg in args {
+                        self.uses.flows_to(arg, None);
                         self.eval_value(arg);
                     }
                 } else if builtin_ctor_stores_argument(&path) {
@@ -561,12 +562,22 @@ impl<'a> OwnChecker<'a> {
 
     /// Record a value use for the backend (RFC-OWN-FACTS-1, step A).
     pub(super) fn record_use(&mut self, node: NodeId, kind: UseKind, place: &Place) {
+        if let Some(binding) = self.slot_info(place.slot).map(|info| info.binding) {
+            match kind {
+                UseKind::Move => self.uses.moved(binding, node),
+                UseKind::BorrowMut => self.uses.written(binding),
+                _ => {}
+            }
+        }
         self.own.use_kind.insert(node, kind);
         self.own.place.insert(node, self.own_place(place));
     }
 
     /// Record a place without a value-use kind (writes).
     pub(super) fn record_place(&mut self, node: NodeId, place: &Place) {
+        if let Some(binding) = self.slot_info(place.slot).map(|info| info.binding) {
+            self.uses.written(binding);
+        }
         self.own.place.insert(node, self.own_place(place));
     }
 
@@ -644,7 +655,7 @@ impl<'a> OwnChecker<'a> {
                         self.report_partial_use_after_move(place, span, &rec, is_effective_move);
                     }
                     (_, rec) => {
-                        self.report_partial_move(place, span, rec.map(|r| r.span));
+                        self.report_partial_move(place, span, rec.as_ref());
                     }
                 }
                 return false;
@@ -681,6 +692,8 @@ impl<'a> OwnChecker<'a> {
     }
 
     pub(super) fn perform_move(&mut self, place: &Place, span: Span) {
+        self.move_depths
+            .insert((span.start, span.end), self.loop_stack.len());
         if place.steps.is_empty() {
             if let Some(st) = self.state.slots.get_mut(&place.slot) {
                 st.init = false;
@@ -737,6 +750,7 @@ impl<'a> OwnChecker<'a> {
             st.partial.insert(
                 place.steps.clone(),
                 PartialMove {
+                    steps: place.steps.clone(),
                     span,
                     used_since: false,
                 },
@@ -907,24 +921,44 @@ impl<'a> OwnChecker<'a> {
         message: String,
         notes: Vec<(String, Option<Span>)>,
     ) {
+        self.emit_move_diag(code, span, message, notes, None, false);
+    }
+
+    fn emit_move_diag(
+        &mut self,
+        code: &str,
+        span: Span,
+        message: String,
+        notes: Vec<(String, Option<Span>)>,
+        remedy: Option<super::advice::CloneRequest>,
+        used_elsewhere: bool,
+    ) {
         if !self.emit || self.budget_hit {
             return;
         }
         self.emitted = self.emitted.saturating_add(1);
         if self.emitted > MAX_DIAGS_PER_FN {
             self.budget_hit = true;
-            self.diags.push(Diagnostic::error(
-                E_LIMIT,
-                span,
-                "too many borrow errors in this function; analysis stopped",
-            ));
+            self.pending.push(super::advice::Pending {
+                diag: Diagnostic::error(
+                    E_LIMIT,
+                    span,
+                    "too many borrow errors in this function; analysis stopped",
+                ),
+                remedy: None,
+                used_elsewhere: false,
+            });
             return;
         }
         let mut diag = Diagnostic::error(code, span, message);
         for (note, note_span) in notes {
             diag = diag.with_note(note, note_span);
         }
-        self.diags.push(diag);
+        self.pending.push(super::advice::Pending {
+            diag,
+            remedy,
+            used_elsewhere,
+        });
     }
 
     pub(super) fn report_uninit(&mut self, place: &Place, span: Span) {
@@ -972,25 +1006,26 @@ impl<'a> OwnChecker<'a> {
                 format!("use of `{name}` after it was moved"),
             )
         };
-        if from_loop {
+        // `break` only leaves the innermost loop.
+        let outer_move =
+            first.is_some_and(|moved| self.move_depths.get(&(moved.start, moved.end)) == Some(&1));
+        if from_loop && outer_move {
             notes.push((
                 format!(
-                    "an earlier iteration of the loop may have moved `{moved_name}`: leave the loop \
-                     right after the move (`break` or `return`), or, if its type supports \
-                     `clone`, move `{moved_name}.clone()` instead"
-                ),
-                None,
-            ));
-        } else {
-            notes.push((
-                format!(
-                    "if its type supports `clone`, moving `{moved_name}.clone()` instead keeps \
-                     `{moved_name}` usable"
+                    "an earlier iteration of the loop may have moved `{moved_name}`: if nothing \
+                     after the loop needs it, leave the loop right after the move (`break` or \
+                     `return`)"
                 ),
                 None,
             ));
         }
-        self.emit_diag(code, span, message, notes);
+        let moved = Place {
+            slot: place.slot,
+            steps: Vec::new(),
+        };
+        let remedy = self.clone_request(&moved, first, span);
+        let elsewhere = first.is_some_and(|moved| moved != span);
+        self.emit_move_diag(code, span, message, notes, remedy, elsewhere);
     }
 
     pub(super) fn report_partial_use_after_move(
@@ -1009,29 +1044,40 @@ impl<'a> OwnChecker<'a> {
                 format!("use of `{name}` after it was moved"),
             )
         };
-        self.emit_diag(
-            code,
-            span,
-            message,
-            vec![("partially moved here".to_string(), Some(rec.span))],
-        );
+        let notes = vec![("partially moved here".to_string(), Some(rec.span))];
+        let moved = Place {
+            slot: place.slot,
+            steps: rec.steps.clone(),
+        };
+        let remedy = self.clone_request(&moved, Some(rec.span), span);
+        self.emit_move_diag(code, span, message, notes, remedy, rec.span != span);
     }
 
     pub(super) fn report_partial_move(
         &mut self,
         place: &Place,
         span: Span,
-        moved_span: Option<Span>,
+        record: Option<&PartialMove>,
     ) {
         let name = self.display_place(place);
-        self.emit_diag(
+        let notes = vec![(
+            "a field or an element has already been moved".to_string(),
+            record.map(|r| r.span),
+        )];
+        let remedy = record.and_then(|rec| {
+            let moved = Place {
+                slot: place.slot,
+                steps: rec.steps.clone(),
+            };
+            self.clone_request(&moved, Some(rec.span), span)
+        });
+        self.emit_move_diag(
             E_PARTIAL_MOVE,
             span,
             format!("use of the aggregate `{name}` after a partial move"),
-            vec![(
-                "a field or an element has already been moved".to_string(),
-                moved_span,
-            )],
+            notes,
+            remedy,
+            record.is_some_and(|rec| rec.span != span),
         );
     }
 
