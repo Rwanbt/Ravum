@@ -16,14 +16,16 @@ use ravum_lang_sema::facts::CheckedProgram;
 pub mod bounded_read;
 pub mod emit;
 pub mod prelude;
+mod split;
 
 pub use emit::Generator;
+pub use split::{GeneratedRust, SplitRust, MODULE_DIR};
 
 /// Version of the generator, part of the CLI's deterministic build identity: a
 /// new generator version must never reuse an artifact produced by an older one.
 pub const GENERATOR_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    "+selective-runtime.3.panic-lines.1"
+    "+selective-runtime.3.split-modules.1.panic-lines.1"
 );
 
 #[derive(Debug, Clone)]
@@ -69,6 +71,14 @@ impl std::error::Error for CodegenError {}
 
 /// Generate a complete Rust source file (prelude included).
 pub fn generate(checked: &CheckedProgram, options: &GenOptions) -> Result<String, CodegenError> {
+    generate_modules(checked, options).map(|generated| generated.text)
+}
+
+/// [`generate`], keeping where the modules are so the text can be split.
+pub fn generate_modules(
+    checked: &CheckedProgram,
+    options: &GenOptions,
+) -> Result<GeneratedRust, CodegenError> {
     Generator::new(checked, options).generate()
 }
 

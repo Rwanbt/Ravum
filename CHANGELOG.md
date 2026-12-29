@@ -8,6 +8,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Changed
+- `build`, `run` and `test` give `rustc` one file per module instead of one
+  large file: about half the time on a 260-module, 98,000-line project, no
+  measured change on small ones. `.ravum/gen/main.rs` and `--emit-rust` are
+  unchanged; `rustc` messages name `gen/rvm_root/m<n>.rs`.
 - **Breaking** (DEC-1229-1, G-5.12): in a constant, an `i128`/`u128` `<<` that
   loses bits is now `E-TYP-CONST`, as for smaller widths. Run time is unchanged.
 - `watch` keeps only the last 5 `.ravum/build/` directories its session created,

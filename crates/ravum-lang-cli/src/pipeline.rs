@@ -23,7 +23,9 @@
 //! Inside one identity the generated source is written atomically (its bytes are
 //! deterministic, so concurrent writers agree) while each invocation compiles into
 //! its own output directory: two processes building the same package at the same
-//! time cannot truncate each other's output.
+//! time cannot truncate each other's output. That source is one file per Ravum
+//! module (`gen/rvm_root/m<n>.rs`), because `rustc` is slower than linear on one
+//! large file; the published `.ravum/gen/main.rs` is the same program in one file.
 //!
 //! The user-facing paths stay the documented ones: `<package>/.ravum/gen/main.rs`
 //! (or `tests.rs`), `<package>/.ravum/bin/<name>[.exe|.wasm|]` and
@@ -45,7 +47,9 @@
 //! *verifiably* stale manifest (which is what the source-digest comparison is
 //! for), never a manifest claiming an artifact that does not exist.
 
-use ravum_lang_codegen::{generate, GenOptions, GENERATOR_VERSION};
+use ravum_lang_codegen::{
+    generate_modules, GenOptions, GeneratedRust, GENERATOR_VERSION, MODULE_DIR,
+};
 use ravum_lang_sema::facts::{CheckOptions, CheckedProgram};
 use ravum_lang_sema::loader::{load_package_with_options, CrateKind, LoadOptions};
 use ravum_lang_sema::{check_entry_with_timings, LoadedPackage, PhaseTimings, Profile};
@@ -350,7 +354,9 @@ pub(crate) fn ms(duration: Duration) -> f64 {
 /// the reference machine (phase 3.4: an 800-function program took 868 ms of
 /// `rustc` with incremental against 785 ms without, cold and after a one-line
 /// edit), so the flag is enabled only with `RAVUM_INCREMENTAL=1`. Release and
-/// test builds never receive it.
+/// test builds never receive it. `rustc` reuses nothing here because the source
+/// and `-o` paths change with every build; stable paths would make it link
+/// objects found in `.ravum`, which a project may ship (H-9).
 ///
 /// The directory is keyed by a **session** identity (crate name/kind, target,
 /// opt level, rustc and generator versions) and deliberately **not** by the
@@ -1026,6 +1032,35 @@ fn new_out_dir(cache: &Path, out: &Path) -> Result<PathBuf, BuildError> {
     }
 }
 
+/// Write what `rustc` compiles into the identity directory, one file per module,
+/// and return the crate root file.
+///
+/// The bytes are deterministic for the identity, so concurrent writers agree,
+/// and each file is replaced atomically, so readers see complete files. All of
+/// them are written on every build: nothing found on disk is trusted, and a file
+/// that no declaration names is never read. The crate root comes last: once it
+/// is there, its modules are too.
+fn write_sources(
+    cache: &Path,
+    gen_dir: &Path,
+    root_file: &str,
+    rust: &GeneratedRust,
+) -> Result<PathBuf, BuildError> {
+    let split = rust.split();
+    if !split.modules.is_empty() {
+        let relative = gen_dir.strip_prefix(cache).unwrap_or(gen_dir);
+        let directory = util::ensure_cache_subdir(cache, &relative.join(MODULE_DIR))
+            .map_err(BuildError::Write)?;
+        for (name, text) in &split.modules {
+            util::write_derived(&directory.join(name), text.as_bytes())
+                .map_err(BuildError::Write)?;
+        }
+    }
+    let root = gen_dir.join(root_file);
+    util::write_derived(&root, split.root.as_bytes()).map_err(BuildError::Write)?;
+    Ok(root)
+}
+
 pub fn compile_program(
     frontend: &Frontend,
     options: &BuildOptions,
@@ -1080,20 +1115,16 @@ pub fn compile_program_with_timings(
         dsp: options.dsp.clone(),
     };
     let codegen_started = Instant::now();
-    let rust =
-        generate(checked, &gen_options).map_err(|error| BuildError::Codegen(error.message))?;
+    let rust = generate_modules(checked, &gen_options)
+        .map_err(|error| BuildError::Codegen(error.message))?;
     timings.codegen = codegen_started.elapsed();
 
-    // Intermediate generated Rust: inside the identity directory. Its bytes are
-    // deterministic for the identity, so two concurrent writers agree and the
-    // atomic write keeps readers on complete files.
     let generated_file = if options.test_mode {
         "tests.rs"
     } else {
         "main.rs"
     };
-    let intermediate = gen_dir.join(generated_file);
-    util::write_bytes_atomic(&intermediate, rust.as_bytes()).map_err(BuildError::Write)?;
+    let intermediate = write_sources(&cache, &gen_dir, generated_file, &rust)?;
 
     let file_name = artifact_file_name(frontend, options, &crate_name, is_library);
     let stable_name = if is_library || options.dsp.is_some() {
@@ -1214,10 +1245,10 @@ pub fn compile_program_with_timings(
     // linker mis-parses.
     util::publish_rename(&intermediate_artifact, &stable_artifact).map_err(BuildError::Write)?;
     let stable_generated = stable_gen_dir.join(generated_file);
-    util::write_bytes_atomic(&stable_generated, rust.as_bytes()).map_err(BuildError::Write)?;
+    util::write_bytes_atomic(&stable_generated, rust.text.as_bytes()).map_err(BuildError::Write)?;
     let generated = match &options.emit_rust {
         Some(path) => {
-            util::write_bytes_atomic(path, rust.as_bytes()).map_err(BuildError::Write)?;
+            util::write_bytes_atomic(path, rust.text.as_bytes()).map_err(BuildError::Write)?;
             path.clone()
         }
         None => stable_generated,

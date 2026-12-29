@@ -93,7 +93,7 @@
   },
   "witnesses": {
     "collections": {
-      "generated_rust_bytes": 69764,
+      "generated_rust_bytes": 72819,
       "runtime_blocks": {
         "http": false,
         "network": false,
@@ -113,7 +113,7 @@
       }
     },
     "compute": {
-      "generated_rust_bytes": 69679,
+      "generated_rust_bytes": 72789,
       "runtime_blocks": {
         "http": false,
         "network": false,
@@ -133,7 +133,7 @@
       }
     },
     "minimal": {
-      "generated_rust_bytes": 68922,
+      "generated_rust_bytes": 71940,
       "runtime_blocks": {
         "http": false,
         "network": false,
@@ -153,7 +153,7 @@
       }
     },
     "network": {
-      "generated_rust_bytes": 108987,
+      "generated_rust_bytes": 112047,
       "runtime_blocks": {
         "http": true,
         "network": true,
@@ -173,7 +173,7 @@
       }
     },
     "ui": {
-      "generated_rust_bytes": 99565,
+      "generated_rust_bytes": 102348,
       "runtime_blocks": {
         "http": false,
         "network": false,
