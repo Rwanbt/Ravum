@@ -411,7 +411,10 @@ impl<'a> Emitter<'a> {
                         "constant with an integer value has non-integer type `{ty}`"
                     ))
                 })?;
-                if *number < 0 {
+                // An unsigned value is held as its bits (`u128` above `i128::MAX`).
+                if !ty.is_signed_int() {
+                    format!("{}{name}", *number as u128)
+                } else if *number < 0 {
                     format!("-{}{}", number.unsigned_abs(), name)
                 } else {
                     format!("{number}{name}")

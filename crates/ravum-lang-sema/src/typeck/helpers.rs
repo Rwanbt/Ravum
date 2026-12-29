@@ -78,7 +78,8 @@ pub(super) fn int_i128_fits(value: i128, ty: &Type) -> bool {
     }
     let (min_magnitude, max, signed) = int_bounds(ty);
     if signed {
-        value >= -(min_magnitude as i128) && value <= max as i128
+        // `i128`: the magnitude of the minimum is the minimum itself.
+        value >= (min_magnitude as i128).wrapping_neg() && value <= max as i128
     } else {
         value >= 0 && value as u128 <= max
     }
