@@ -14,7 +14,8 @@ const U128_MAX: &str = "340282366920938463463374607431768211455";
 const I128_MIN: &str = "-170141183460469231731687303715884105728";
 const TWO_126: &str = "85070591730234615865843651857942052864";
 
-/// Left shifts of 128-bit values that lose bits: `(type, left, amount, value)`.
+/// Left shifts of 128-bit values that lose bits, computed at run time (a
+/// constant refuses them, G-5.12): `(type, left, amount, value)`.
 const LOSSY: &[(&str, &str, u32, &str)] = &[
     ("i128", "1", 127, I128_MIN),
     ("i128", "3", 127, I128_MIN),
@@ -101,16 +102,11 @@ fn source() -> String {
     for (i, (ty, value, _)) in CASES.iter().enumerate() {
         out.push_str(&format!("const C{i}: {ty} = {value};\n"));
     }
-    for (i, (ty, left, amount, _)) in LOSSY.iter().enumerate() {
-        out.push_str(&format!("const L{i}: {ty} = {left} << {amount}u32;\n"));
-    }
     out.push_str("fn main() -> () effects(io, alloc) {\n");
     for i in 0..CASES.len() {
         out.push_str(&format!("    io::println(&C{i}.to_string());\n"));
     }
-    // Each shift as a constant, then computed at run time.
     for (i, (ty, left, amount, _)) in LOSSY.iter().enumerate() {
-        out.push_str(&format!("    io::println(&L{i}.to_string());\n"));
         out.push_str(&format!(
             "    let mut v{i}: {ty} = {left};\n    v{i} <<= {amount}u32;\n"
         ));
@@ -138,13 +134,13 @@ fn constants_have_the_value_of_their_type_on_the_three_engines() {
     );
     let reference = String::from_utf8(out.stdout).unwrap();
     let printed: Vec<_> = reference.lines().collect();
-    assert_eq!(printed.len(), CASES.len() + 2 * LOSSY.len(), "{reference}");
+    assert_eq!(printed.len(), CASES.len() + LOSSY.len(), "{reference}");
     let (folded, shifted) = printed.split_at(CASES.len());
     for ((ty, value, expected), got) in CASES.iter().zip(folded) {
         assert_eq!(got, expected, "const _: {ty} = {value};");
     }
-    for ((ty, left, amount, expected), got) in LOSSY.iter().zip(shifted.chunks(2)) {
-        assert_eq!(got, [*expected; 2], "{ty}: {left} << {amount}");
+    for ((ty, left, amount, expected), got) in LOSSY.iter().zip(shifted) {
+        assert_eq!(got, expected, "{ty}: {left} << {amount}");
     }
 
     let ir = compile_source(&source).unwrap();

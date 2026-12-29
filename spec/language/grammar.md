@@ -222,7 +222,7 @@ const_atom     = INT_LIT | FLOAT_LIT | "true" | "false" | CHAR_LIT | STRING_LIT
 | ID | Règle | Niveau |
 |---|---|---|
 | G-5.14 | Un `const_expr` n'a ni variable, ni appel, ni accès de champ, ni indexation, ni `?`, ni bloc. Présence → `E-TYP-CONST`. | MUST |
-| G-5.12 | L'évaluation est faite par le compilateur, en arithmétique **vérifiée** : un débordement ou une division par zéro dans un `const_expr` est `E-TYP-CONST` (erreur de compilation, jamais une valeur enveloppée silencieuse). | MUST |
+| G-5.12 | L'évaluation est faite par le compilateur, en arithmétique **vérifiée** : un débordement ou une division par zéro dans un `const_expr` est `E-TYP-CONST` (erreur de compilation, jamais une valeur enveloppée silencieuse). Un `<<` qui perd des bits est un débordement à toutes les largeurs : le résultat doit valoir exactement gauche × 2^quantité dans le type, signé compris (DEC-1229-1). L'exécution est inchangée (EXPR-3.3). | MUST |
 | G-5.13 | Un `const` ne peut pas référencer un autre `const` en Core 1.0 (pas de dépendances entre constantes) : `E-TYP-CONST`. Voir Q-GRAM-4. | MUST |
 
 ## 6. Instructions, expressions, patterns

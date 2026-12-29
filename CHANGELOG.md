@@ -8,6 +8,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Changed
+- **Breaking** (DEC-1229-1, G-5.12): in a constant, an `i128`/`u128` `<<` that
+  loses bits is now `E-TYP-CONST`, as for smaller widths. Run time is unchanged.
 - `watch` keeps only the last 5 `.ravum/build/` directories its session created,
   plus the running and rollback ones (DEC-1227-4).
 

@@ -80,25 +80,46 @@ fn the_minimum_divided_by_minus_one_is_refused() {
     }
 }
 
-/// Open question (`RFC-CONST-SHIFT-BITS`): lost bits of a 128-bit left shift
-/// are accepted or refused exactly as before.
+/// G-5.12 (DEC-1229-1): a left shift that loses bits is refused at every width.
 #[test]
-fn lost_bits_of_128_bit_shifts_keep_their_verdict() {
+fn a_left_shift_that_loses_bits_is_refused() {
     for constant in [
+        "M: u8 = 2 << 7u32",
+        "M: i8 = 1 << 7u32",
+        "M: i8 = -3 << 6u32",
+        "M: i64 = 1 << 63u32",
         "M: i128 = 1 << 127u32",
         "M: i128 = 3 << 127u32",
         "M: i128 = 5 << 126u32",
+        "M: i128 = -3 << 126u32",
+        "M: i128 = -170141183460469231731687303715884105728 << 1u32",
         "M: u128 = 2 << 127u32",
-        "M: u128 = 5 << 126u32",
-        "M: u128 = 170141183460469231731687303715884105728 << 1u32",
-    ] {
-        assert_eq!(codes(constant), Vec::<String>::new(), "{constant}");
-    }
-    for constant in [
         "M: u128 = 3 << 127u32",
+        "M: u128 = 5 << 126u32",
         "M: u128 = 6 << 126u32",
         "M: u128 = !0 << 1u32",
+        "M: u128 = 170141183460469231731687303715884105728 << 1u32",
     ] {
         assert_eq!(codes(constant), ["E-TYP-CONST"], "{constant}");
+    }
+}
+
+#[test]
+fn a_left_shift_that_keeps_the_value_is_accepted() {
+    for constant in [
+        "M: u8 = 1 << 7u32",
+        "M: i8 = -1 << 7u32",
+        "M: i8 = 1 << 6u32",
+        "M: i64 = -1 << 63u32",
+        "M: i128 = 1 << 126u32",
+        "M: i128 = -1 << 127u32",
+        "M: i128 = -2 << 126u32",
+        "M: i128 = 0 << 127u32",
+        "M: u128 = 1 << 127u32",
+        "M: u128 = 3 << 126u32",
+        "M: u128 = !0 << 0u32",
+        "M: u128 = 0 << 127u32",
+    ] {
+        assert_eq!(codes(constant), Vec::<String>::new(), "{constant}");
     }
 }
