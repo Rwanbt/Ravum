@@ -375,19 +375,17 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             B::BitOr => (ty.clone(), ints.map(|(a, b)| ConstValue::Int(a | b))),
             B::BitXor => (ty.clone(), ints.map(|(a, b)| ConstValue::Int(a ^ b))),
             B::Shl => {
+                // G-5.12 (DEC-1229-1): the result is `a * 2^n` exactly, so
+                // shifting it back must give `a`.
                 let result = ints.map(|(a, b)| {
                     let n = amount(b)?;
                     if unsigned {
                         let bits = a as u128;
                         let out = bits << n;
-                        // Lost bits are refused, except in a `u128` result whose
-                        // top bit is clear: accepted before, still an open
-                        // question (`docs/rfc/RFC-CONST-SHIFT-BITS.md`).
-                        let kept = out >> n == bits || (*ty == Type::U128 && out >> 127 == 0);
-                        (kept && int_value_fits(out, ty)).then_some(out as i128)
+                        (out >> n == bits && int_value_fits(out, ty)).then_some(out as i128)
                     } else {
-                        // An `i128` loses its shifted-out bits (same question).
-                        a.checked_shl(n).filter(|v| int_i128_fits(*v, ty))
+                        a.checked_shl(n)
+                            .filter(|v| v >> n == a && int_i128_fits(*v, ty))
                     }
                 });
                 self.const_arith(expr, ty, "constant evaluation overflow", result)
