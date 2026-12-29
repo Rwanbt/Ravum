@@ -100,11 +100,12 @@ impl OwnChecker<'_> {
         moved: Option<Span>,
         used: Span,
     ) -> Option<CloneRequest> {
-        // An element is moved by a computed index the place cannot spell.
+        // An element is moved by a computed index the place cannot spell. A move
+        // through a reference is refused earlier, so no path holds a `Deref`.
         let unnamed = place
             .steps
             .iter()
-            .any(|step| matches!(step, Step::Index(_) | Step::Deref));
+            .any(|step| matches!(step, Step::Index(_)));
         if unnamed || !self.emit {
             return None;
         }
