@@ -1,0 +1,145 @@
+name: Performance regression guard
+
+# Two jobs, see benchmarks/perf-guard/README.md.
+#
+# * `figures` fails on any difference between deterministic figures (generated
+#   Rust bytes, runtime blocks, rustc invocations, reuse counters, diagnostics)
+#   and benchmarks/perf-guard/reference.json.
+# * `times` compares base and head on one runner. It is informational: no time
+#   threshold is ratified, so its verdict never fails the job.
+
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tools/perf_guard.py'
+      - 'tools/timings_gate.py'
+      - 'benchmarks/perf-guard/**'
+      - '.github/workflows/perf-regression.yml'
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tools/perf_guard.py'
+      - 'tools/timings_gate.py'
+      - 'benchmarks/perf-guard/**'
+      - '.github/workflows/perf-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-regression-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  figures:
+    name: deterministic figures vs committed reference
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Build the CLI
+        run: cargo build --locked -p ravum-lang-cli --bin ravum-lang
+
+      - name: Compare with the reference
+        run: python3 tools/perf_guard.py check --bin target/debug/ravum-lang
+
+      - name: The guard must refuse a reference that is off by one byte
+        run: |
+          python3 - <<'PY'
+          import json
+          reference = json.load(open("benchmarks/perf-guard/reference.json"))
+          reference["witnesses"]["minimal"]["generated_rust_bytes"] -= 1
+          json.dump(reference, open("target/tampered-reference.json", "w"))
+          PY
+          status=0
+          python3 tools/perf_guard.py check --bin target/debug/ravum-lang --reference target/tampered-reference.json > target/tampered.log || status=$?
+          sed 's/^::error::/expected: /' target/tampered.log
+          test "$status" -eq 1
+
+  times:
+    name: base vs head times (informational)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Build base and head (release)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/base" && cargo build --locked --release -p ravum-lang-cli --bin ravum-lang)
+          cargo build --locked --release -p ravum-lang-cli --bin ravum-lang
+
+      - name: Measure alternately
+        run: |
+          set -o pipefail
+          python3 tools/perf_guard.py time --base "$RUNNER_TEMP/base/target/release/ravum-lang" \
+            --head target/release/ravum-lang --out target/perf-times | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Devloop comparison (existing 10 % rule, not blocking)
+        continue-on-error: true
+        run: |
+          python3 tools/timings_gate.py \
+            --devloop target/perf-times/base1.csv target/perf-times/head1.csv \
+            --devloop target/perf-times/base2.csv target/perf-times/head2.csv
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: perf-times
+          path: target/perf-times
+          if-no-files-found: warn
+          retention-days: 30

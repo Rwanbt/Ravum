@@ -1,0 +1,196 @@
+{
+  "diagnostics": {
+    "cascade": [
+      {
+        "code": "E-RES-UNKNOWN",
+        "line": 2,
+        "notes": 0,
+        "severity": "error"
+      },
+      {
+        "code": "W-OWN-UNUSED-VARIABLE",
+        "line": 5,
+        "notes": 0,
+        "severity": "warning"
+      }
+    ],
+    "moved": [
+      {
+        "code": "E-OWN-USE-AFTER-MOVE",
+        "line": 10,
+        "notes": 1,
+        "severity": "error"
+      }
+    ],
+    "unknown_name": [
+      {
+        "code": "E-RES-UNKNOWN",
+        "line": 3,
+        "notes": 1,
+        "severity": "error"
+      },
+      {
+        "code": "W-OWN-UNUSED-VARIABLE",
+        "line": 3,
+        "notes": 0,
+        "severity": "warning"
+      },
+      {
+        "code": "W-OWN-UNUSED-VARIABLE",
+        "line": 4,
+        "notes": 0,
+        "severity": "warning"
+      }
+    ]
+  },
+  "watch_jit": {
+    "body": {
+      "accepted": true,
+      "bodies_checked": 2,
+      "bodies_reused": 1,
+      "jit_recompiled": [
+        "offset"
+      ],
+      "jit_reused": 2
+    },
+    "comment": {
+      "accepted": true,
+      "bodies_checked": 0,
+      "bodies_reused": 3,
+      "jit_recompiled": [],
+      "jit_reused": 3
+    },
+    "first": {
+      "accepted": true,
+      "bodies_checked": 3,
+      "bodies_reused": 0,
+      "jit_recompiled": 3,
+      "jit_reused": 0
+    },
+    "refused": {
+      "accepted": false,
+      "bodies_checked": 3,
+      "bodies_reused": 0
+    },
+    "repaired": {
+      "accepted": true,
+      "bodies_checked": 0,
+      "bodies_reused": 3,
+      "jit_recompiled": [],
+      "jit_reused": 3
+    },
+    "rustc": {
+      "compile": 0,
+      "query": 0
+    },
+    "signature": {
+      "accepted": true,
+      "bodies_checked": 2,
+      "bodies_reused": 1,
+      "jit_recompiled": [],
+      "jit_reused": 3
+    }
+  },
+  "witnesses": {
+    "collections": {
+      "generated_rust_bytes": 69764,
+      "runtime_blocks": {
+        "http": false,
+        "network": false,
+        "ui_queue": false
+      },
+      "rustc_check": {
+        "compile": 0,
+        "query": 0
+      },
+      "rustc_first_build": {
+        "compile": 1,
+        "query": 1
+      },
+      "rustc_unchanged_build": {
+        "compile": 1,
+        "query": 1
+      }
+    },
+    "compute": {
+      "generated_rust_bytes": 69679,
+      "runtime_blocks": {
+        "http": false,
+        "network": false,
+        "ui_queue": false
+      },
+      "rustc_check": {
+        "compile": 0,
+        "query": 0
+      },
+      "rustc_first_build": {
+        "compile": 1,
+        "query": 1
+      },
+      "rustc_unchanged_build": {
+        "compile": 1,
+        "query": 1
+      }
+    },
+    "minimal": {
+      "generated_rust_bytes": 68922,
+      "runtime_blocks": {
+        "http": false,
+        "network": false,
+        "ui_queue": false
+      },
+      "rustc_check": {
+        "compile": 0,
+        "query": 0
+      },
+      "rustc_first_build": {
+        "compile": 1,
+        "query": 1
+      },
+      "rustc_unchanged_build": {
+        "compile": 1,
+        "query": 1
+      }
+    },
+    "network": {
+      "generated_rust_bytes": 108987,
+      "runtime_blocks": {
+        "http": true,
+        "network": true,
+        "ui_queue": false
+      },
+      "rustc_check": {
+        "compile": 0,
+        "query": 0
+      },
+      "rustc_first_build": {
+        "compile": 1,
+        "query": 1
+      },
+      "rustc_unchanged_build": {
+        "compile": 1,
+        "query": 1
+      }
+    },
+    "ui": {
+      "generated_rust_bytes": 99565,
+      "runtime_blocks": {
+        "http": false,
+        "network": false,
+        "ui_queue": true
+      },
+      "rustc_check": {
+        "compile": 0,
+        "query": 0
+      },
+      "rustc_first_build": {
+        "compile": 1,
+        "query": 1
+      },
+      "rustc_unchanged_build": {
+        "compile": 1,
+        "query": 1
+      }
+    }
+  }
+}
