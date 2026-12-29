@@ -90,6 +90,10 @@ const CLIP_MARKER_ROOM: usize = 64;
 const LINE_BUDGET: usize = 200;
 
 const BUDGET_CODE: &str = "E-PARSE-TOO-LARGE";
+/// DIAG-1.11: this warning only takes a free place of the budget. It is dropped,
+/// uncounted, rather than costing another diagnostic its place, so it never adds
+/// the `E-PARSE-TOO-LARGE` error.
+pub const CERTAIN_PANIC_CODE: &str = "W-TYP-CERTAIN-PANIC";
 const BUDGET_PREFIX: &str = "more than 100 diagnostics in this file; ";
 
 /// Cuts the middle of a long text: what was expected usually comes first and
@@ -175,6 +179,20 @@ impl DiagnosticBag {
         let error = d.severity == Severity::Error;
         let (stored, others) = self.per_file.entry(file).or_default();
         if *stored >= DIAGNOSTIC_BUDGET {
+            if d.code == CERTAIN_PANIC_CODE {
+                return;
+            }
+            let yielding = self
+                .diags
+                .iter()
+                .rposition(|d| d.span.file == file && d.code == CERTAIN_PANIC_CODE);
+            if let Some(index) = yielding {
+                *others -= usize::from(error);
+                self.diags.remove(index);
+                bound(&mut d);
+                self.diags.push(d);
+                return;
+            }
             let evicted = if error && *others > 0 {
                 self.diags
                     .iter()

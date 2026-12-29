@@ -192,6 +192,8 @@ pub struct DriverFacts {
 /// (their results come from the driver's cache). The result's diagnostics
 /// cover the other functions and every non-function item; its facts are
 /// incomplete when `reuse` is not empty (diagnostics only, never codegen).
+/// The whole-program warnings ([`crate::certain_faults::warn`]) are not added:
+/// a driver adds them once its facts are complete.
 pub fn check_reusing(
     program: &Program,
     sources: &SourceMap,
@@ -199,7 +201,8 @@ pub fn check_reusing(
     reuse: std::collections::BTreeMap<ravum_lang_syntax::ast::NodeId, crate::facts::ReusedBody>,
 ) -> (CheckResult, DriverFacts) {
     let mut out = DriverFacts::default();
-    let (r, _) = check_core(program, sources, options, None, reuse, &mut out);
+    let (mut r, _, _) = check_core_raw(program.clone(), sources, options, None, reuse, &mut out);
+    r.diags.rewrite_text(name_invariants);
     (r, out)
 }
 
@@ -226,7 +229,14 @@ fn check_core(
     reuse: std::collections::BTreeMap<ravum_lang_syntax::ast::NodeId, crate::facts::ReusedBody>,
     driver: &mut DriverFacts,
 ) -> (CheckResult, PhaseTimings) {
-    let (mut r, t, _) = check_core_raw(program.clone(), sources, options, rt_entry, reuse, driver);
+    let (mut r, mut t, _) =
+        check_core_raw(program.clone(), sources, options, rt_entry, reuse, driver);
+    // Only a program without errors has the facts the pass needs.
+    if let Some(checked) = &r.checked {
+        let started = Instant::now();
+        crate::certain_faults::warn(checked, &mut r.diags);
+        t.typeck += started.elapsed();
+    }
     // RFC-INVARIANTS-1: a diagnostic of a synthetic invariant method names
     // the clause, never the generated method.
     r.diags.rewrite_text(name_invariants);

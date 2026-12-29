@@ -797,8 +797,12 @@ fn checked_from_source(label: &str, source: &str, options: &GenOptions) -> Strin
             edition: ravum_lang_syntax::LANGUAGE_EDITION.to_string(),
         },
     );
+    // Programs written to panic on a constant are warned about (DIAG-1.11).
     assert!(
-        checked.diags.is_empty(),
+        checked
+            .diags
+            .iter()
+            .all(|d| d.code == ravum_lang_syntax::diag::CERTAIN_PANIC_CODE),
         "checker diagnostics for `{label}`:\n{}",
         checked.diags.render(&loaded.sources)
     );

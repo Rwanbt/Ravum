@@ -683,8 +683,9 @@ fn single_file_with_file_id_zero_equals_a_full_check() {
     assert!(reused >= 4, "reused {reused}");
 }
 
-/// `--facts` reads callee clauses and constants from other items: a warm check
-/// gives the same facts as a full one, including for reused callers.
+/// `W-TYP-CERTAIN-PANIC` reads callee clauses and constants from other items: a
+/// warm check gives the same warnings as a full one, including for reused
+/// callers.
 #[test]
 fn certain_faults_of_a_warm_check_equal_a_full_one() {
     use ravum_lang_sema::certain_faults::certain_faults;
@@ -697,6 +698,12 @@ fn certain_faults_of_a_warm_check_equal_a_full_one() {
         let parsed = parse_file(id, src);
         let (warm, state, stats) = check_package(prev, &parsed.program, &sources, &options());
         let cold = check(&parsed.program, &sources, &options());
+        let shown = |d: &ravum_lang_sema::syntax::diag::DiagnosticBag| {
+            d.iter()
+                .map(|d| (d.code.clone(), d.span, d.message.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&warm.diags), shown(&cold.diags), "{src}");
         let warm = certain_faults(&warm.checked.expect("warm check"));
         assert_eq!(warm, certain_faults(&cold.checked.expect("cold check")));
         (warm.len(), state, stats)

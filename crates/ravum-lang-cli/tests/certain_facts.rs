@@ -1,4 +1,5 @@
-//! `check --facts`: information only, and every reported program really fails.
+//! `W-TYP-CERTAIN-PANIC` and `check --facts`: a warning that changes no exit
+//! code, and every reported program really fails.
 
 use serde_json::Value;
 use std::fs;
@@ -47,9 +48,36 @@ fn facts_are_additive_and_change_nothing_else() {
     assert_eq!(facts[0]["kind"], "division_by_zero");
     assert_eq!(facts[0]["function"], "main");
     assert_eq!(facts[0]["primary"]["start_line"], 2);
-    let text = source.run(&["check", "--facts"]);
+    assert_eq!(plain["diagnostics"][0]["code"], "W-TYP-CERTAIN-PANIC");
+    assert_eq!(facts[0]["primary"], plain["diagnostics"][0]["primary"]);
+    assert_eq!(facts[0]["message"], plain["diagnostics"][0]["message"]);
+    let text = source.run(&["check"]);
+    let with_facts = source.run(&["check", "--facts"]);
     assert_eq!(text.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&text.stdout).contains("[division_by_zero]"));
+    assert_eq!(text, with_facts);
+    let shown = String::from_utf8_lossy(&text.stderr);
+    assert_eq!(shown.matches("W-TYP-CERTAIN-PANIC").count(), 1, "{shown}");
+}
+
+#[test]
+fn only_lint_deny_turns_the_warning_into_a_failure() {
+    let source = Source::new("facts-deny", "fn main() {\n    let _a = 1 / 0;\n}\n");
+    // `build`, `run` and `test` print no warning in text mode, whatever its code.
+    let (code, built) = source.json(&["build", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(built["diagnostics"][0]["code"], "W-TYP-CERTAIN-PANIC");
+    for command in ["check", "lint"] {
+        let output = source.run(&[command]);
+        assert_eq!(output.status.code(), Some(0), "{command}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("warning[W-TYP-CERTAIN-PANIC]"),
+            "{command}"
+        );
+    }
+    for code in ["W-TYP-CERTAIN-PANIC", "all"] {
+        let output = source.run(&["lint", "--deny", code]);
+        assert_eq!(output.status.code(), Some(1), "{code}");
+    }
 }
 
 #[test]

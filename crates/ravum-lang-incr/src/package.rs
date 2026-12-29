@@ -752,6 +752,10 @@ pub fn check_package_with_facts(
             );
         }
     }
+    // Added last, over the complete facts, and never cached per function.
+    if let Some(c) = &checked {
+        ravum_lang_sema::certain_faults::warn(c, &mut bag);
+    }
     (
         CheckResult {
             checked,

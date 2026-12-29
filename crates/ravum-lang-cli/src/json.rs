@@ -111,7 +111,8 @@ fn utf16_offset(text: &str, byte: u32) -> u32 {
     text[..offset].encode_utf16().count() as u32
 }
 
-/// One `--facts` entry. `kind` is not a diagnostic code.
+/// One `--facts` entry: the structured form of a `W-TYP-CERTAIN-PANIC`, with
+/// the same span and message. `kind` is not a diagnostic code.
 #[derive(Debug, Serialize)]
 pub struct JsonFact {
     pub kind: &'static str,
@@ -303,6 +304,7 @@ pub fn phase_for_code(code: &str) -> &'static str {
         "E-CON-UNSUPPORTED" => "parse",
         // DIAG-1.10: reported where a builtin path is resolved.
         "W-DEPRECATED" => "resolve",
+        "W-TYP-CERTAIN-PANIC" => "types",
         // Resource limits are enforced by the loader before any analysis: the
         // registry files them under `parse` (§3, §4).
         "E-LIMIT-FILE-SIZE" | "E-LIMIT-FILES" => "parse",

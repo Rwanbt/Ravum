@@ -1,14 +1,15 @@
-//! `--facts`: what is reported must fail at run time; anything that might not
-//! be reached or might not fail is left out.
+//! `W-TYP-CERTAIN-PANIC` and `--facts`: what is reported must fail at run time;
+//! anything that might not be reached or might not fail is left out.
 
 use ravum_lang_sema::certain_faults::{certain_faults, CertainFault, FaultKind};
 use ravum_lang_sema::loader::{load_package_with_parse_cache, LoadOptions, ParseCache};
-use ravum_lang_sema::{check, CheckOptions};
+use ravum_lang_sema::syntax::diag::{Severity, CERTAIN_PANIC_CODE};
+use ravum_lang_sema::{check, CheckOptions, CheckResult};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn faults(source: &str) -> Vec<CertainFault> {
+fn checked(source: &str) -> CheckResult {
     let path = std::env::temp_dir().join(format!(
         "rv-facts-{}-{}.rv",
         std::process::id(),
@@ -26,15 +27,32 @@ fn faults(source: &str) -> Vec<CertainFault> {
     );
     let _ = std::fs::remove_file(&path);
     assert!(!package.diags.has_errors(), "{:?}", package.diags);
-    let result = check(
+    check(
         package.program.as_ref().expect("parsed program"),
         &package.sources,
         &CheckOptions::default(),
-    );
+    )
+}
+
+/// The faults of an accepted program, which `check` must report as warnings.
+fn faults(source: &str) -> Vec<CertainFault> {
+    let result = checked(source);
+    let warned: Vec<_> = result
+        .diags
+        .iter()
+        .filter(|d| d.code == CERTAIN_PANIC_CODE)
+        .map(|d| (d.severity, d.span, d.message.clone()))
+        .collect();
     let checked = result
         .checked
         .unwrap_or_else(|| panic!("{source}\n{:?}", result.diags));
-    certain_faults(&checked)
+    let faults = certain_faults(&checked);
+    let expected: Vec<_> = faults
+        .iter()
+        .map(|f| (Severity::Warning, f.span, f.message.clone()))
+        .collect();
+    assert_eq!(warned, expected, "{source}");
+    faults
 }
 
 fn kinds(source: &str) -> Vec<FaultKind> {
@@ -213,4 +231,25 @@ fn main() {
 }
 ";
     assert_eq!(kinds(source), []);
+}
+
+#[test]
+fn a_program_with_an_error_is_not_warned() {
+    let result = checked("fn main() {\n    let _a = 1 / 0;\n    let _b: bool = 1;\n}\n");
+    assert!(result.diags.has_errors());
+    assert!(result.diags.iter().all(|d| d.code != CERTAIN_PANIC_CODE));
+}
+
+#[test]
+fn the_warning_only_takes_free_places_of_the_budget() {
+    let body = "let _a = 1 / 0;\n".repeat(150) + "let unused = 1;\n";
+    let result = checked(&in_main(&body));
+    assert!(!result.diags.has_errors(), "{:?}", result.diags);
+    let codes: Vec<&str> = result.diags.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes.len(), 100);
+    assert_eq!(
+        codes.iter().filter(|c| **c == CERTAIN_PANIC_CODE).count(),
+        99
+    );
+    assert!(codes.contains(&"W-OWN-UNUSED-VARIABLE"));
 }

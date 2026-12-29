@@ -145,3 +145,14 @@ fn secondary_locations_are_related_information() {
     assert_eq!(related[0]["location"]["range"]["start"]["line"], 6);
     assert!(!related[0]["message"].as_str().unwrap().is_empty());
 }
+
+#[test]
+fn certain_panic_is_published_as_a_warning() {
+    let main = "mod util;\n\nfn main() -> () effects() {\n    let _x = 1 / 0;\n}\n";
+    let mut session = Session::new("certain", main, FIXED_UTIL);
+    let uri = session.uri("main.rv");
+    let out = session.open_main(main);
+    let diagnostics = &published(&out, &uri).expect("main diagnosed")["diagnostics"];
+    assert_eq!(diagnostics[0]["code"], "W-TYP-CERTAIN-PANIC");
+    assert_eq!(diagnostics[0]["severity"], 2);
+}

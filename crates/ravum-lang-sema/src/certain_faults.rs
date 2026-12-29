@@ -1,6 +1,7 @@
-//! Information-only facts: operations of a checked program that fail on
-//! constant operands. Nothing here changes what is accepted, and no runtime
-//! check is removed (`docs/rfc/RFC-CONSTANT-CHECKS.md`).
+//! Operations of a checked program that fail on constant operands, reported by
+//! `check` as `W-TYP-CERTAIN-PANIC` (DIAG-1.11, DEC-1229-2) and, on request, in
+//! structured form (`check --facts`). Nothing here changes what is accepted, and
+//! no runtime check is removed (`docs/rfc/RFC-CONSTANT-CHECKS.md`).
 //!
 //! What a fact proves: **evaluating this expression always panics**, and no
 //! branch of the enclosing function skips it: every run of that function which
@@ -14,8 +15,9 @@
 //! `loop`, a `break`/`continue`, an expression of type `!`). `async fn` bodies
 //! are not read: they only run when awaited.
 //!
-//! The pass is a pure function of the [`CheckedProgram`] and is not part of
-//! [`crate::check`]: it costs nothing unless asked for.
+//! The pass is a pure function of a complete [`CheckedProgram`]. An incremental
+//! check runs it after merging the reused facts and never caches its warnings:
+//! they depend on the clauses and constants of other items.
 
 use crate::facts::{BindingId, CallTarget, CheckedProgram, Resolution};
 use crate::types::Type;
@@ -23,6 +25,7 @@ use ravum_lang_syntax::ast::{
     BinOp, Block, CompoundOp, Expr, ExprKind, FnItem, Item, ItemKind, NodeId, PatKind, PathRoot,
     StmtKind, UnOp,
 };
+use ravum_lang_syntax::diag::{DiagnosticBag, CERTAIN_PANIC_CODE};
 use ravum_lang_syntax::span::Span;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -59,12 +62,27 @@ pub struct CertainFault {
     pub message: String,
 }
 
+/// Add one `W-TYP-CERTAIN-PANIC` per fault of `checked`, then restore the order.
+/// The bag keeps these warnings only while their file has room in its budget, so
+/// they never change what is accepted.
+pub fn warn(checked: &CheckedProgram, diags: &mut DiagnosticBag) {
+    let faults = certain_faults(checked);
+    if faults.is_empty() {
+        return;
+    }
+    for fault in faults {
+        diags.warning(CERTAIN_PANIC_CODE, fault.span, fault.message);
+    }
+    diags.sort();
+}
+
 /// The facts of every function body, ordered by `(file, start, kind)`.
 pub fn certain_faults(checked: &CheckedProgram) -> Vec<CertainFault> {
     let mut functions = BTreeMap::new();
     let mut constants = BTreeMap::new();
     collect(&checked.program.root.items, &mut functions, &mut constants);
     let mut out = Vec::new();
+    let memo = RefCell::default();
     for (id, item) in &functions {
         if item.is_async {
             continue;
@@ -75,7 +93,7 @@ pub fn certain_faults(checked: &CheckedProgram) -> Vec<CertainFault> {
             constants: &constants,
             function: &item.name.name,
             locals: BTreeMap::new(),
-            memo: RefCell::default(),
+            memo: &memo,
             open: true,
             out: &mut out,
         }
@@ -107,8 +125,43 @@ fn collect<'a>(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Value {
-    Int(i128),
+    Int(i128, Width),
     Bool(bool),
+}
+
+/// Shape of an integer type. `isize`/`usize` count as 64 bits: what overflows
+/// 64 bits also overflows a narrower target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Width {
+    bits: u32,
+    signed: bool,
+}
+
+impl Width {
+    fn of(ty: &Type) -> Width {
+        let bits = match ty {
+            Type::I8 | Type::U8 => 8,
+            Type::I16 | Type::U16 => 16,
+            Type::I32 | Type::U32 => 32,
+            Type::I128 | Type::U128 => 128,
+            _ => 64,
+        };
+        Width {
+            bits,
+            signed: ty.is_signed_int(),
+        }
+    }
+
+    /// Whether `value` belongs to the type. A `u128` above `i128::MAX` is never
+    /// held.
+    fn fits(self, value: i128) -> bool {
+        if self.signed {
+            self.bits == 128
+                || (-(1i128 << (self.bits - 1))..1i128 << (self.bits - 1)).contains(&value)
+        } else {
+            value >= 0 && (self.bits >= 127 || value < 1i128 << self.bits)
+        }
+    }
 }
 
 /// Value of an arithmetic operation on two constants.
@@ -128,9 +181,9 @@ struct Walk<'a, 'o> {
     function: &'a str,
     /// Immutable `let` bindings with a constant initializer.
     locals: BTreeMap<BindingId, Value>,
-    /// Values already computed outside clauses, so that a long operator
-    /// chain is evaluated once, not once per level.
-    memo: RefCell<BTreeMap<NodeId, Option<Value>>>,
+    /// Values of `const` initializers and `&&`/`||` chains, shared by all
+    /// bodies.
+    memo: &'o RefCell<BTreeMap<NodeId, Option<Value>>>,
     /// False once a construct may have jumped over the code that follows.
     open: bool,
     out: &'o mut Vec<CertainFault>,
@@ -144,7 +197,7 @@ impl<'a> Walk<'a, '_> {
                     let Some(init) = &let_stmt.init else {
                         continue;
                     };
-                    self.expr(init);
+                    let value = self.expr(init);
                     if let PatKind::Binding {
                         mutable: false,
                         name,
@@ -156,12 +209,14 @@ impl<'a> Walk<'a, '_> {
                             .own
                             .bindings
                             .get(&(let_stmt.pat.span, name.name.clone()));
-                        if let (Some(&binding), Some(value)) = (binding, self.value(init, None)) {
+                        if let (Some(&binding), Some(value)) = (binding, value) {
                             self.locals.insert(binding, value);
                         }
                     }
                 }
-                StmtKind::Expr { expr, .. } => self.expr(expr),
+                StmtKind::Expr { expr, .. } => {
+                    self.expr(expr);
+                }
             }
         }
         if let Some(tail) = &block.tail {
@@ -177,11 +232,13 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// Record the faults of `expr`, visiting its parts in evaluation order.
-    fn expr(&mut self, expr: &'a Expr) {
+    /// Record the faults of `expr`, visiting its parts in evaluation order, and
+    /// give its constant value.
+    fn expr(&mut self, expr: &'a Expr) -> Option<Value> {
         if !self.open {
-            return;
+            return None;
         }
+        let mut value = None;
         match &expr.kind {
             ExprKind::If {
                 cond,
@@ -208,6 +265,40 @@ impl<'a> Walk<'a, '_> {
                 self.expr(lhs);
                 let jumps = jumps(self.checked, rhs);
                 self.conditional(jumps);
+                if self.open {
+                    value = self.value(expr, None);
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                let left = self.expr(lhs);
+                let right = self.expr(rhs);
+                if self.open {
+                    self.operation(expr.span, *op, lhs, left, right);
+                    value = left.and_then(|l| combine(*op, l, right));
+                }
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let operand = self.expr(inner);
+                if self.open {
+                    value = match (op, &inner.kind) {
+                        (UnOp::Neg, ExprKind::Int { .. }) => self.value(expr, None),
+                        (UnOp::Neg, _) => operand.and_then(|v| {
+                            let negated = negate(v);
+                            if let (Value::Int(..), None) = (v, negated) {
+                                self.overflow(expr.span, inner);
+                            }
+                            negated
+                        }),
+                        (UnOp::Not, _) => match operand {
+                            Some(Value::Bool(v)) => Some(Value::Bool(!v)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                }
+            }
+            ExprKind::Int { .. } | ExprKind::Bool(_) | ExprKind::Path(_) => {
+                value = self.value(expr, None);
             }
             ExprKind::While { cond, body } => {
                 self.expr(cond);
@@ -235,12 +326,12 @@ impl<'a> Walk<'a, '_> {
             ExprKind::Assign { target, value } | ExprKind::AssignOp { target, value, .. } => {
                 if jumps(self.checked, target) || jumps(self.checked, value) {
                     self.open = false;
-                    return;
+                    return None;
                 }
-                self.expr(value);
+                let right = self.expr(value);
                 self.expr(target);
                 if let ExprKind::AssignOp { op, .. } = &expr.kind {
-                    self.compound(expr.span, *op, target, value);
+                    self.compound(expr.span, *op, target, right);
                 }
             }
             _ => {
@@ -248,63 +339,75 @@ impl<'a> Walk<'a, '_> {
                     self.expr(child);
                 }
                 if self.open {
-                    self.operation(expr);
+                    match &expr.kind {
+                        ExprKind::Index { base, index } => self.index(expr.span, base, index),
+                        ExprKind::Call { args, .. } => self.requires(expr, args),
+                        _ => {}
+                    }
                 }
             }
         }
-        if matches!(
-            self.checked.facts.expr_types.get(&expr.id),
-            Some(Type::Never)
-        ) {
+        // A constant is never of type `!`: the lookup is only needed otherwise.
+        if value.is_none()
+            && matches!(
+                self.checked.facts.expr_types.get(&expr.id),
+                Some(Type::Never)
+            )
+        {
             self.open = false;
         }
+        value
     }
 
-    /// The fault of one operation whose parts were already visited.
-    fn operation(&mut self, expr: &'a Expr) {
-        match &expr.kind {
-            ExprKind::Binary { op, lhs, rhs } => {
-                let ty = self.int_type(lhs);
-                if let Some(ty) = ty {
-                    let (l, r) = (self.value(lhs, None), self.value(rhs, None));
-                    if let Outcome::Fails(kind) = binary(*op, &ty, l, r) {
-                        self.report(kind, expr.span, operation_message(kind, &ty));
-                    }
-                }
+    fn operation(
+        &mut self,
+        span: Span,
+        op: BinOp,
+        lhs: &Expr,
+        left: Option<Value>,
+        right: Option<Value>,
+    ) {
+        // Every fault needs the right operand.
+        let Some(Value::Int(right, _)) = right else {
+            return;
+        };
+        let width = match left {
+            Some(Value::Int(_, width)) => width,
+            _ => match self.int_type(lhs) {
+                Some(ty) => Width::of(&ty),
+                None => return,
+            },
+        };
+        if let Outcome::Fails(kind) = binary(op, width, int(left), Some(right)) {
+            if let Some(ty) = self.int_type(lhs) {
+                self.report(kind, span, operation_message(kind, &ty));
             }
-            ExprKind::Unary {
-                op: UnOp::Neg,
-                expr: inner,
-            } if !matches!(inner.kind, ExprKind::Int { .. }) => {
-                if let (Some(ty), Some(Value::Int(v))) =
-                    (self.int_type(inner), self.value(inner, None))
-                {
-                    if v.checked_neg().is_none_or(|n| !fits(n, &ty)) {
-                        let kind = FaultKind::ArithmeticOverflow;
-                        self.report(kind, expr.span, operation_message(kind, &ty));
-                    }
-                }
-            }
-            ExprKind::Index { base, index } => {
-                let Some(len) = self.array_len(base) else {
-                    return;
-                };
-                if let Some(Value::Int(i)) = self.value(index, None) {
-                    if i >= 0 && i as u128 >= len as u128 {
-                        self.report(
-                            FaultKind::IndexOutOfBounds,
-                            expr.span,
-                            format!("index {i} is out of bounds for an array of length {len}"),
-                        );
-                    }
-                }
-            }
-            ExprKind::Call { args, .. } => self.requires(expr, args),
-            _ => {}
         }
     }
 
-    fn compound(&mut self, span: Span, op: CompoundOp, target: &Expr, value: &Expr) {
+    fn overflow(&mut self, span: Span, operand: &Expr) {
+        if let Some(ty) = self.int_type(operand) {
+            let kind = FaultKind::ArithmeticOverflow;
+            self.report(kind, span, operation_message(kind, &ty));
+        }
+    }
+
+    fn index(&mut self, span: Span, base: &Expr, index: &Expr) {
+        let Some(len) = self.array_len(base) else {
+            return;
+        };
+        if let Some(Value::Int(i, _)) = self.value(index, None) {
+            if i >= 0 && i as u128 >= len as u128 {
+                self.report(
+                    FaultKind::IndexOutOfBounds,
+                    span,
+                    format!("index {i} is out of bounds for an array of length {len}"),
+                );
+            }
+        }
+    }
+
+    fn compound(&mut self, span: Span, op: CompoundOp, target: &Expr, right: Option<Value>) {
         if !self.open {
             return;
         }
@@ -316,13 +419,7 @@ impl<'a> Walk<'a, '_> {
             // The target is mutable, so its value is not a constant.
             _ => return,
         };
-        let Some(ty) = self.int_type(target) else {
-            return;
-        };
-        let right = self.value(value, None);
-        if let Outcome::Fails(kind) = binary(op, &ty, None, right) {
-            self.report(kind, span, operation_message(kind, &ty));
-        }
+        self.operation(span, op, target, None, right);
     }
 
     /// A call whose `requires` is false for its constant arguments.
@@ -339,16 +436,22 @@ impl<'a> Walk<'a, '_> {
         if callee.is_async || sig.receiver.is_some() || sig.params.len() != args.len() {
             return;
         }
+        let mut clauses = callee
+            .contracts
+            .iter()
+            .filter(|c| c.kind == ravum_lang_syntax::ast::ContractKind::Requires)
+            .peekable();
+        if clauses.peek().is_none() {
+            return;
+        }
         let env: BTreeMap<&str, Option<Value>> = sig
             .params
             .iter()
             .zip(args)
             .map(|(p, a)| (p.name.as_str(), self.value(a, None)))
             .collect();
-        for clause in &callee.contracts {
-            if clause.kind == ravum_lang_syntax::ast::ContractKind::Requires
-                && self.value(&clause.expr, Some(&env)) == Some(Value::Bool(false))
-            {
+        for clause in clauses {
+            if self.value(&clause.expr, Some(&env)) == Some(Value::Bool(false)) {
                 self.report(
                     FaultKind::RequiresFalse,
                     call.span,
@@ -394,27 +497,11 @@ impl<'a> Walk<'a, '_> {
     /// evaluation fails. `clause` gives the parameters of the contract clause
     /// being evaluated, which hide every other name.
     fn value(&self, expr: &Expr, clause: Option<&BTreeMap<&str, Option<Value>>>) -> Option<Value> {
-        if clause.is_some() {
-            return self.evaluate(expr, clause);
-        }
-        if let Some(value) = self.memo.borrow().get(&expr.id) {
-            return *value;
-        }
-        let value = self.evaluate(expr, None);
-        self.memo.borrow_mut().insert(expr.id, value);
-        value
-    }
-
-    fn evaluate(
-        &self,
-        expr: &Expr,
-        clause: Option<&BTreeMap<&str, Option<Value>>>,
-    ) -> Option<Value> {
         match &expr.kind {
             ExprKind::Int { value, .. } => {
-                let ty = self.int_type(expr)?;
+                let width = Width::of(&self.int_type(expr)?);
                 let value = i128::try_from(*value).ok()?;
-                fits(value, &ty).then_some(Value::Int(value))
+                width.fits(value).then_some(Value::Int(value, width))
             }
             ExprKind::Bool(value) => Some(Value::Bool(*value)),
             ExprKind::Path(path) => {
@@ -427,7 +514,7 @@ impl<'a> Walk<'a, '_> {
                 }
                 match self.checked.facts.resolutions.get(&path.id)? {
                     // A `const` cannot name another one (G-5.13): no cycle.
-                    Resolution::Item { item } => self.value(self.constants.get(item)?, None),
+                    Resolution::Item { item } => self.memoized(self.constants.get(item)?),
                     Resolution::Local { .. } if clause.is_none() => {
                         let binding = self.checked.facts.own.binding_identity.get(&expr.id)?;
                         self.locals.get(binding).copied()
@@ -438,51 +525,56 @@ impl<'a> Walk<'a, '_> {
             ExprKind::Unary { op, expr: inner } => match (op, &inner.kind) {
                 // `-128i8`: the magnitude alone does not fit the type.
                 (UnOp::Neg, ExprKind::Int { value, .. }) => {
-                    let ty = self.int_type(expr)?;
+                    let width = Width::of(&self.int_type(expr)?);
                     let value = 0i128.checked_sub_unsigned(*value)?;
-                    fits(value, &ty).then_some(Value::Int(value))
+                    width.fits(value).then_some(Value::Int(value, width))
                 }
-                (UnOp::Neg, _) => {
-                    let ty = self.int_type(expr)?;
-                    match self.value(inner, clause)? {
-                        Value::Int(v) => v.checked_neg().filter(|n| fits(*n, &ty)).map(Value::Int),
-                        Value::Bool(_) => None,
-                    }
-                }
+                (UnOp::Neg, _) => negate(self.value(inner, clause)?),
                 (UnOp::Not, _) => match self.value(inner, clause)? {
                     Value::Bool(v) => Some(Value::Bool(!v)),
-                    Value::Int(_) => None,
+                    Value::Int(..) => None,
                 },
                 _ => None,
             },
-            ExprKind::Binary { op, lhs, rhs } => {
-                let left = self.value(lhs, clause)?;
-                match (op, left) {
-                    (BinOp::And, Value::Bool(false)) => return Some(left),
-                    (BinOp::Or, Value::Bool(true)) => return Some(left),
-                    _ => {}
-                }
-                let right = self.value(rhs, clause)?;
-                match (left, right) {
-                    (Value::Bool(a), Value::Bool(b)) => match op {
-                        BinOp::And => Some(Value::Bool(a && b)),
-                        BinOp::Or => Some(Value::Bool(a || b)),
-                        BinOp::Eq => Some(Value::Bool(a == b)),
-                        BinOp::Ne => Some(Value::Bool(a != b)),
-                        _ => None,
-                    },
-                    (Value::Int(_), Value::Int(_)) => {
-                        let ty = self.int_type(lhs)?;
-                        match binary(*op, &ty, Some(left), Some(right)) {
-                            Outcome::Known(v) => Some(v),
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                }
-            }
+            // The walk asks for every `&&`/`||` of a chain: compute each once.
+            ExprKind::Binary {
+                op: BinOp::And | BinOp::Or,
+                ..
+            } if clause.is_none() => self.memoized(expr),
+            ExprKind::Binary { .. } => self.operands(expr, clause),
             _ => None,
         }
+    }
+
+    fn operands(
+        &self,
+        expr: &Expr,
+        clause: Option<&BTreeMap<&str, Option<Value>>>,
+    ) -> Option<Value> {
+        let ExprKind::Binary { op, lhs, rhs } = &expr.kind else {
+            return self.value(expr, clause);
+        };
+        let left = self.value(lhs, clause)?;
+        let decided = matches!(
+            (op, left),
+            (BinOp::And, Value::Bool(false)) | (BinOp::Or, Value::Bool(true))
+        );
+        let right = if decided {
+            None
+        } else {
+            self.value(rhs, clause)
+        };
+        combine(*op, left, right)
+    }
+
+    /// The value of a `const` initializer or of an `&&`/`||`, computed once.
+    fn memoized(&self, expr: &Expr) -> Option<Value> {
+        if let Some(value) = self.memo.borrow().get(&expr.id) {
+            return *value;
+        }
+        let value = self.operands(expr, None);
+        self.memo.borrow_mut().insert(expr.id, value);
+        value
     }
 }
 
@@ -495,45 +587,19 @@ fn operation_message(kind: FaultKind, ty: &Type) -> String {
     }
 }
 
-/// Width of an integer type. `isize`/`usize` count as 64 bits: what overflows
-/// 64 bits also overflows a narrower target.
-fn bits(ty: &Type) -> u32 {
-    match ty {
-        Type::I8 | Type::U8 => 8,
-        Type::I16 | Type::U16 => 16,
-        Type::I32 | Type::U32 => 32,
-        Type::I128 | Type::U128 => 128,
-        _ => 64,
-    }
-}
-
-/// Whether `value` belongs to `ty`. A `u128` above `i128::MAX` is never held.
-fn fits(value: i128, ty: &Type) -> bool {
-    let bits = bits(ty);
-    if ty.is_signed_int() {
-        bits == 128 || (-(1i128 << (bits - 1))..1i128 << (bits - 1)).contains(&value)
-    } else {
-        value >= 0 && (bits >= 127 || value < 1i128 << bits)
-    }
-}
-
-fn binary(op: BinOp, ty: &Type, left: Option<Value>, right: Option<Value>) -> Outcome {
-    let int = |v| match v {
-        Some(Value::Int(v)) => Some(v),
-        _ => None,
-    };
-    let (left, right) = (int(left), int(right));
+fn binary(op: BinOp, width: Width, left: Option<i128>, right: Option<i128>) -> Outcome {
+    let u128_like = width.bits == 128 && !width.signed;
     let checked = |result: Option<i128>| match result {
-        Some(v) if fits(v, ty) => Outcome::Known(Value::Int(v)),
-        Some(v) if v < 0 || *ty != Type::U128 => Outcome::Fails(FaultKind::ArithmeticOverflow),
+        Some(v) if width.fits(v) => Outcome::Known(Value::Int(v, width)),
+        Some(v) if v < 0 || !u128_like => Outcome::Fails(FaultKind::ArithmeticOverflow),
         // Outside `i128`: an overflow for `i128`, unknown for `u128`.
-        None if *ty != Type::U128 => Outcome::Fails(FaultKind::ArithmeticOverflow),
+        None if !u128_like => Outcome::Fails(FaultKind::ArithmeticOverflow),
         _ => Outcome::Unknown,
     };
     match (op, left, right) {
         (BinOp::Div, _, Some(0)) => Outcome::Fails(FaultKind::DivisionByZero),
         (BinOp::Rem, _, Some(0)) => Outcome::Fails(FaultKind::RemainderByZero),
-        (BinOp::Shl | BinOp::Shr, _, Some(n)) if n >= i128::from(bits(ty)) => {
+        (BinOp::Shl | BinOp::Shr, _, Some(n)) if n >= i128::from(width.bits) => {
             Outcome::Fails(FaultKind::ShiftOverflow)
         }
         (BinOp::Add, Some(a), Some(b)) => checked(a.checked_add(b)),
@@ -541,7 +607,7 @@ fn binary(op: BinOp, ty: &Type, left: Option<Value>, right: Option<Value>) -> Ou
         (BinOp::Mul, Some(a), Some(b)) => checked(a.checked_mul(b)),
         (BinOp::Div | BinOp::Rem, Some(a), Some(b)) => {
             // `MIN / -1` and `MIN % -1` both overflow.
-            if ty.is_signed_int() && b == -1 && a.checked_neg().is_none_or(|n| !fits(n, ty)) {
+            if width.signed && b == -1 && a.checked_neg().is_none_or(|n| !width.fits(n)) {
                 Outcome::Fails(FaultKind::ArithmeticOverflow)
             } else {
                 checked(if op == BinOp::Div {
@@ -558,6 +624,42 @@ fn binary(op: BinOp, ty: &Type, left: Option<Value>, right: Option<Value>) -> Ou
         (BinOp::Gt, Some(a), Some(b)) => Outcome::Known(Value::Bool(a > b)),
         (BinOp::Ge, Some(a), Some(b)) => Outcome::Known(Value::Bool(a >= b)),
         _ => Outcome::Unknown,
+    }
+}
+
+fn int(value: Option<Value>) -> Option<i128> {
+    match value {
+        Some(Value::Int(v, _)) => Some(v),
+        _ => None,
+    }
+}
+
+/// The value of a binary operation whose right side is only given when the left
+/// one does not decide the result.
+fn combine(op: BinOp, left: Value, right: Option<Value>) -> Option<Value> {
+    match (op, left, right) {
+        (BinOp::And, Value::Bool(false), _) | (BinOp::Or, Value::Bool(true), _) => Some(left),
+        (BinOp::And, Value::Bool(a), Some(Value::Bool(b))) => Some(Value::Bool(a && b)),
+        (BinOp::Or, Value::Bool(a), Some(Value::Bool(b))) => Some(Value::Bool(a || b)),
+        (BinOp::Eq, Value::Bool(a), Some(Value::Bool(b))) => Some(Value::Bool(a == b)),
+        (BinOp::Ne, Value::Bool(a), Some(Value::Bool(b))) => Some(Value::Bool(a != b)),
+        (_, Value::Int(a, width), Some(Value::Int(b, _))) => {
+            match binary(op, width, Some(a), Some(b)) {
+                Outcome::Known(v) => Some(v),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn negate(value: Value) -> Option<Value> {
+    match value {
+        Value::Int(v, width) => v
+            .checked_neg()
+            .filter(|n| width.fits(*n))
+            .map(|n| Value::Int(n, width)),
+        Value::Bool(_) => None,
     }
 }
 
