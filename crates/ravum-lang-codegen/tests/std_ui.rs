@@ -178,7 +178,10 @@ fn main() effects(ui, alloc) {
 "#;
     let run = rustc_run(&compile_source(source, &GenOptions::default()), "stale");
     assert_eq!(run.code, 1);
-    assert_eq!(run.stderr, "panic: ui: stale node handle\n");
+    assert_eq!(
+        run.stderr,
+        "panic: ui: stale node handle\n  --> main.rv:9\n"
+    );
 }
 
 #[test]

@@ -159,6 +159,7 @@ fn module() -> Module {
             state_param: None,
             state_result: false,
             migrate_param: false,
+            lines: Default::default(),
         }],
         state: None,
         migrate_from: None,
@@ -329,6 +330,7 @@ fn a_real_time_entry_still_refuses_host_operations_by_name() {
         state_param: None,
         state_result: false,
         migrate_param: false,
+        lines: Default::default(),
     });
     m.validate().unwrap();
     let err = match HotEngine::start(&m, "gain") {

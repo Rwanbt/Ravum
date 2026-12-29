@@ -207,7 +207,7 @@ fn campaign(first: u64, count: u64) {
             }
         };
         for (name, outcome, output) in in_process(&ir, seed % 7) {
-            if let Some(d) = differs(name, &outcome, &output.stdout, &publication) {
+            if let Some(d) = differs(name, &outcome, &output, &publication) {
                 divergences.push(format!("seed {seed} {d}\n{src}"));
             }
         }
@@ -268,7 +268,7 @@ fn main() -> () effects(io, alloc, async, nondet) {
     let publication = package.publication(src, &["--profile", "det"]);
     assert_eq!(publication.1, "expired\nbusy done\n", "{}", publication.2);
     for (name, outcome, output) in in_process(&compile_source(src).unwrap(), 0) {
-        assert_eq!(differs(name, &outcome, &output.stdout, &publication), None);
+        assert_eq!(differs(name, &outcome, &output, &publication), None);
     }
 }
 

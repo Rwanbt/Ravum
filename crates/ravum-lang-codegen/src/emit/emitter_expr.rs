@@ -63,7 +63,34 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// The text of `expr`, after a marker when it is not on the line of the
+    /// text before it.
     pub(super) fn expr(&self, expr: &Expr, indent: usize) -> Result<String, CodegenError> {
+        if Self::never_panics(&expr.kind) {
+            return self.expr_text(expr, indent);
+        }
+        let mut text = self.line_change(expr.panic_point(), indent);
+        text.push_str(&self.expr_text(expr, indent)?);
+        Ok(text)
+    }
+
+    fn never_panics(kind: &ExprKind) -> bool {
+        matches!(
+            kind,
+            ExprKind::Unit
+                | ExprKind::Int { .. }
+                | ExprKind::Float { .. }
+                | ExprKind::Bool(_)
+                | ExprKind::Char(_)
+                | ExprKind::Str(_)
+                | ExprKind::SelfValue
+                | ExprKind::Path(_)
+                | ExprKind::Break
+                | ExprKind::Continue
+        )
+    }
+
+    fn expr_text(&self, expr: &Expr, indent: usize) -> Result<String, CodegenError> {
         match &expr.kind {
             ExprKind::Unit => Ok("()".to_string()),
             ExprKind::Int { value, suffix } => {
@@ -214,7 +241,10 @@ impl<'a> Emitter<'a> {
                 if let Some(Resolution::Item { item }) = self.facts().resolutions.get(&path.id) {
                     let checks = self.invariant_checks(*item, "rv_inv_v");
                     if !checks.is_empty() {
-                        return Ok(format!("{{ let rv_inv_v = {lit}; {checks}rv_inv_v }}"));
+                        let line = self.line_change(expr.span, indent);
+                        return Ok(format!(
+                            "{{ let rv_inv_v = {lit}; {line}{checks}rv_inv_v }}"
+                        ));
                     }
                 }
                 Ok(lit)

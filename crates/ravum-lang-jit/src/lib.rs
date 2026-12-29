@@ -23,6 +23,7 @@
 mod cost;
 pub mod hot;
 pub mod replay;
+mod stops;
 
 use std::collections::BTreeMap;
 
@@ -37,6 +38,7 @@ use ravum_lang_ir::interp::{range, RunOutcome, Val};
 use ravum_lang_ir::ir::{BinOp, Const, Inst, Module, PrintArg, Stream, Term, Ty, UiOp, UnOp};
 use ravum_lang_ir::scheduler::{Refusal, Relay};
 use std::sync::mpsc::{Receiver, Sender};
+use stops::Stops;
 
 /// Runtime context shared by all compiled functions of one run.
 #[repr(C)]
@@ -78,10 +80,14 @@ pub struct Ctx {
     /// such a function then stops like the depth limit.
     pub roots_top: usize,
     pub roots_end: usize,
+    /// Stop code naming the operation (see `stops`) of a panic whose own code
+    /// does not: set with that code, meaningless otherwise (offset 88).
+    pub site: u32,
 }
 
 const ROOTS_TOP: i32 = 72;
 const ROOTS_END: i32 = 80;
+const SITE: i32 = 88;
 /// Size of a fiber's root area, in 16-byte units (2 MiB, touched pages only).
 const ROOT_UNITS: usize = 1 << 17;
 
@@ -156,6 +162,7 @@ pub struct Compiled {
     host_table: Box<[usize]>,
     ir: Module,
     messages: Vec<String>,
+    lines: stops::StopLines,
 }
 
 /// Why compilation failed.
@@ -320,17 +327,8 @@ pub fn compile(ir: &Module) -> Result<Compiled, JitError> {
     let mut module = new_jit_module(false)?;
     let all: Vec<usize> = (0..ir.functions.len()).collect();
     let slots: Vec<u32> = (0..ir.functions.len() as u32).collect();
-    let mut messages = Vec::new();
-    let mut msg_ids = BTreeMap::new();
-    let (ids, wide_host, _) = compile_funcs(
-        &mut module,
-        ir,
-        &all,
-        &slots,
-        &mut messages,
-        &mut msg_ids,
-        true,
-    )?;
+    let mut stops = Stops::default();
+    let (ids, wide_host, _) = compile_funcs(&mut module, ir, &all, &slots, &mut stops, true)?;
     let table: Box<[usize]> = ids
         .iter()
         .map(|(_, id)| module.get_finalized_function(*id) as usize)
@@ -344,7 +342,8 @@ pub fn compile(ir: &Module) -> Result<Compiled, JitError> {
         table,
         host_table,
         ir: ir.clone(),
-        messages,
+        lines: stops.lines(ir, &slots),
+        messages: stops.texts,
     })
 }
 
@@ -368,7 +367,7 @@ type Compiled3 = (FuncIds, FuncIds, Vec<(usize, u32)>);
 
 /// Compile the functions `which` (IR indices) of `ir` into `module` and
 /// finalize it. A call to IR function `k` goes through table slot
-/// `slot_of[k]`. Trap messages are interned in `messages` (shared across
+/// `slot_of[k]`. Trap messages are interned in `stops` (shared across
 /// modules so codes stay stable across hot swaps). The second list contains
 /// C-friendly adapters for nullary wide returns.
 pub(crate) fn compile_funcs(
@@ -376,8 +375,7 @@ pub(crate) fn compile_funcs(
     ir: &Module,
     which: &[usize],
     slot_of: &[u32],
-    messages: &mut Vec<String>,
-    msg_ids: &mut BTreeMap<String, u32>,
+    stops: &mut Stops,
     // `false` for real-time code, which may not use the heap.
     collects: bool,
 ) -> Result<Compiled3, JitError> {
@@ -665,8 +663,10 @@ pub(crate) fn compile_funcs(
                 vars,
                 ctxp,
                 ret: f.ret,
-                messages: &mut *messages,
-                msg_ids: &mut *msg_ids,
+                stops: &mut *stops,
+                slot: slot_of[i],
+                lines: &f.lines,
+                site: None,
                 stop: None,
                 stack_slots,
                 rooted: None,
@@ -712,7 +712,8 @@ pub(crate) fn compile_funcs(
 
             for (bi, blk) in f.blocks.iter().enumerate() {
                 g.b.switch_to_block(blocks[bi]);
-                for inst in &blk.insts {
+                for (n, inst) in blk.insts.iter().enumerate() {
+                    g.enter(bi, n as u32);
                     g.inst(
                         inst,
                         &callee_refs,
@@ -731,6 +732,7 @@ pub(crate) fn compile_funcs(
                         &ir.functions,
                     );
                 }
+                g.enter(bi, ravum_lang_ir::lines::TERM);
                 match &blk.term {
                     Term::Jump(t) => {
                         if let Some(units) = fuel.at_end_of(bi) {
@@ -790,6 +792,7 @@ pub(crate) fn compile_funcs(
                         let (l, i) = (g.get(*len), g.get(*index));
                         g.b.ins().store(MemFlags::trusted(), l, g.ctxp, 32);
                         g.b.ins().store(MemFlags::trusted(), i, g.ctxp, 40);
+                        g.store_site();
                         g.set_code_and_return(CODE_VEC_OOB);
                     }
                     Term::Cancel => {
@@ -977,8 +980,12 @@ struct Gen<'a, 'f> {
     vars: Vec<Variable>,
     ctxp: Value,
     ret: Ty,
-    messages: &'a mut Vec<String>,
-    msg_ids: &'a mut BTreeMap<String, u32>,
+    stops: &'a mut Stops,
+    /// Call table slot and source lines of the function being compiled.
+    slot: u32,
+    lines: &'a ravum_lang_ir::lines::Lines,
+    /// The current instruction, when a panic of it has a source line.
+    site: Option<stops::Site>,
     /// Shared exit block of the function, taking the stop code as parameter:
     /// one block per function instead of one per checked operation.
     stop: Option<cranelift_codegen::ir::Block>,
@@ -1180,7 +1187,7 @@ impl Gen<'_, '_> {
         c: Option<Value>,
     ) -> Value {
         self.spill();
-        let trap = self.msg("index out of bounds");
+        let trap = self.site_code();
         let opv = self.b.ins().iconst(types::I32, op);
         let c = c.unwrap_or_else(|| self.b.ins().iconst(types::I64, 0));
         let t = self.b.ins().iconst(types::I32, trap as i64);
@@ -1198,13 +1205,33 @@ impl Gen<'_, '_> {
         r
     }
     fn msg(&mut self, m: &str) -> u32 {
-        if let Some(id) = self.msg_ids.get(m) {
-            return *id;
-        }
-        let id = CODE_TRAP0 + self.messages.len() as u32;
-        self.messages.push(m.to_string());
-        self.msg_ids.insert(m.to_string(), id);
-        id
+        self.stops.intern(m, self.site)
+    }
+
+    /// Index of a program text in the message table.
+    fn text(&mut self, text: &str) -> i64 {
+        i64::from(self.stops.intern(text, None) - CODE_TRAP0)
+    }
+
+    /// Start compiling an instruction (or the terminator) of a block.
+    fn enter(&mut self, block: usize, inst: u32) {
+        let block = block as u32;
+        let known = self.lines.at(block, inst).is_some();
+        self.site = known.then_some((self.slot, block, inst));
+    }
+
+    /// The stop code that names the current operation, or 0.
+    fn site_code(&mut self) -> u32 {
+        self.site.map_or(0, |s| self.stops.intern("", Some(s)))
+    }
+
+    /// `ctx.site` = the current operation; only on a path that stops.
+    fn store_site(&mut self) {
+        let code = self.site_code();
+        let site = self.b.ins().iconst(types::I32, i64::from(code));
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), site, self.ctxp, SITE);
     }
 
     fn get(&mut self, l: u32) -> Value {
@@ -1355,7 +1382,17 @@ impl Gen<'_, '_> {
                 self.b
                     .ins()
                     .call(self.task_spawn, &[self.ctxp, entry, words, n]);
-                self.stop_if_code();
+                let code = self
+                    .b
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), self.ctxp, 0);
+                let (stop, cont) = (self.b.create_block(), self.b.create_block());
+                self.b.ins().brif(code, stop, &[], cont, &[]);
+                self.b.switch_to_block(stop);
+                self.store_site();
+                let exit = self.stop_block();
+                self.b.ins().jump(exit, &[code]);
+                self.b.switch_to_block(cont);
             }
             Inst::Join { dst, handle } => {
                 self.spill();
@@ -1440,7 +1477,7 @@ impl Gen<'_, '_> {
                 }
             }
             Inst::HeapText { dst, text } => {
-                let id = (self.msg(text) - CODE_TRAP0) as i64;
+                let id = self.text(text);
                 let a = self.b.ins().iconst(types::I64, id);
                 let z = self.b.ins().iconst(types::I64, 0);
                 let r = self.host_heap(heap, exec::OP_TEXT as i64, a, z, None);
@@ -1636,8 +1673,8 @@ impl Gen<'_, '_> {
                 }
                 let (kind, bits) = match arg {
                     PrintArg::Text(t) => {
-                        let id = self.msg(t) - CODE_TRAP0;
-                        (0, self.b.ins().iconst(types::I64, id as i64))
+                        let id = self.text(t);
+                        (0, self.b.ins().iconst(types::I64, id))
                     }
                     PrintArg::Value { ty, src } => {
                         let x = self.get(*src);
@@ -2340,6 +2377,8 @@ pub(crate) mod exec {
         /// IR v1.23: the message of a host fault (`Host::take_fault`),
         /// reported instead of the generic `CODE_HOST_FAULT` text.
         pub(crate) host_fault: Option<String>,
+        /// Stop code naming the operation whose panic ended the run, or 0.
+        pub(crate) panic_code: u32,
         /// That fault is only a wait another fiber may end.
         waiting: bool,
         /// IR v1.25: the scheduler, when the module has threads.
@@ -2406,6 +2445,7 @@ pub(crate) mod exec {
                 n: texts.len(),
                 host: None,
                 host_fault: None,
+                panic_code: 0,
                 waiting: false,
                 fibers: None,
                 roots: BTreeMap::new(),
@@ -3315,6 +3355,7 @@ pub(crate) mod exec {
                 fiber: launch.id,
                 roots_top: 0,
                 roots_end: 0,
+                site: 0,
             };
             {
                 // SAFETY: see `switch`.
@@ -3340,6 +3381,7 @@ pub(crate) mod exec {
                         let unit = ravum_lang_ir::interp::Val::Unit;
                         let r = super::decode_outcome(&ctx, unit, messages);
                         f.stop = Some(super::with_fault(r, fault));
+                        sink.panic_code = super::stops::panic_code(&ctx);
                     } else if executor.is_none() {
                         f.results.insert(launch.id, (lo, ctx.scratch));
                     }
@@ -3489,13 +3531,14 @@ pub(crate) mod exec {
         match r {
             Ok(v) => v,
             Err(HeapStop::IndexOutOfBounds { len, index }) => {
-                let _ = trap;
+                ctx.site = trap;
                 ctx.code = super::CODE_VEC_OOB;
                 ctx.scratch = len;
                 ctx.scratch2 = index;
                 0
             }
             Err(HeapStop::Panic(m)) => {
+                ctx.site = trap;
                 ctx.code = super::CODE_HEAP_PANIC;
                 // An unlisted text cannot happen (the heap only panics with
                 // these); it would be reported as the first one, never lost.
@@ -3511,6 +3554,7 @@ pub(crate) mod exec {
                 0
             }
             Err(HeapStop::Ui(e)) => {
+                ctx.site = trap;
                 ctx.code = super::CODE_UI_PANIC;
                 ctx.scratch = u64::from(e.code());
                 0
@@ -3663,10 +3707,12 @@ impl Compiled {
             fiber: 0,
             roots_top: 0,
             roots_end: 0,
+            site: 0,
         };
         let threads = first_thread_use(&self.ir).is_some().then_some(seed);
         let r = run_entry(code, &mut ctx, &mut sink, threads, f.ret, &self.messages);
         let r = finish_ui(r, &sink.out);
+        sink.out.panic_at = stops::line_of(&self.lines, sink.panic_code);
         (with_note(r, &sink.out), sink.out)
     }
 }
@@ -3713,7 +3759,11 @@ pub(crate) fn run_entry(
     ctx.out = 0;
     let r = with_fault(r, sink.host_fault.take());
     // A thread ended the program while the entry was waiting.
-    sink.fibers.take().and_then(|f| f.stop).unwrap_or(r)
+    if let Some(stop) = sink.fibers.take().and_then(|f| f.stop) {
+        return stop;
+    }
+    sink.panic_code = stops::panic_code(ctx);
+    r
 }
 
 /// Ends the run when dropped, so that no fiber waits for a turn forever.

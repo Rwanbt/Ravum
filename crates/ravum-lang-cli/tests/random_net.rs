@@ -553,7 +553,7 @@ fn campaign(first: u64, count: u64) {
             }
         };
         for (name, outcome, output) in in_process(&ir, seed % 7) {
-            if let Some(d) = differs(name, &outcome, &output.stdout, &publication) {
+            if let Some(d) = differs(name, &outcome, &output, &publication) {
                 divergences.push(format!("seed {seed} {d}\n{src}"));
             }
         }

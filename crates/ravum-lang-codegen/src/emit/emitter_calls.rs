@@ -67,8 +67,26 @@ impl<'a> Emitter<'a> {
                 expr.id
             ))
         })?;
-        let (file, line, col) = self.location(expr.span);
+        // The arguments are written once, from `rendered` or one by one:
+        // either way from the current line.
+        let before = self.line.get();
         let rendered = self.call_args(args, indent)?;
+        let after = self.line.replace(before);
+        let text = self.builtin_free_text(spec, expr, path, args, rendered, indent)?;
+        self.line.set(after);
+        Ok(text)
+    }
+
+    fn builtin_free_text(
+        &self,
+        spec: FreeBuiltin,
+        expr: &Expr,
+        path: &str,
+        args: &[Expr],
+        rendered: String,
+        indent: usize,
+    ) -> Result<String, CodegenError> {
+        let (file, line, col) = self.location(expr.span);
         let first = args.first();
         match spec {
             FreeBuiltin::Println => Ok(format!(
@@ -311,7 +329,8 @@ impl<'a> Emitter<'a> {
                 expr.id
             ))
         })?;
-        let receiver_text = self.operand(receiver, indent)?;
+        let mut receiver_text = self.operand(receiver, indent)?;
+        receiver_text.push_str(&self.line_change(expr.panic_point(), indent));
         match target {
             MethodTarget::User { item } => {
                 let name = self
@@ -380,6 +399,9 @@ impl<'a> Emitter<'a> {
                 "({{ let {operands} = ({receiver}, {rendered}); if ({operands}.0) == 0.0 && ({operands}.1) == 0.0 {{ {tie} }} else {{ ({operands}.0).{method}({operands}.1) }} }})"
             ));
         }
+        if method == "abs" && !matches!(owner.as_str(), "f32" | "f64") {
+            return Ok(self.int_abs(expr, receiver, indent));
+        }
         // Direct pass-through only for the methods the Core 1.0 stdlib actually
         // provides on this owner. No hidden clone, no hidden conversion.
         if builtin_method_is_direct(&owner, method) {
@@ -390,6 +412,14 @@ impl<'a> Emitter<'a> {
              the Ravum Core 1.0 stdlib has no such method",
             expr.id
         )))
+    }
+
+    /// `abs` of a signed integer, written out: the overflow panic of the
+    /// `core` method is placed in `core`, not at its caller.
+    fn int_abs(&self, expr: &Expr, value: &str, indent: usize) -> String {
+        let name = format!("__rv_abs_{}", expr.id);
+        let line = self.line_change(expr.panic_point(), indent);
+        format!("({{ let {name} = {value}; {line}if {name} < 0 {{ -{name} }} else {{ {name} }} }})")
     }
 
     // -- constants ---------------------------------------------------------

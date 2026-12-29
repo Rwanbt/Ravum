@@ -268,6 +268,7 @@ fn a_real_time_entry_refuses_handle_operations_by_name() {
         state_param: None,
         state_result: false,
         migrate_param: false,
+        lines: Default::default(),
     });
     m.validate().unwrap();
     let err = match HotEngine::start(&m, "gain") {

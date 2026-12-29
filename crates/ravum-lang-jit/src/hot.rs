@@ -55,6 +55,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::stops::{line_of, panic_code, StopLines, Stops};
 use cranelift_jit::JITModule;
 use ravum_lang_ir::heap::Heap;
 use ravum_lang_ir::ir::{Function, Inst, Module, StateInfo, Ty};
@@ -242,6 +243,8 @@ pub struct Version {
     migration: Option<Migration>,
     /// The module starts threads or tasks (`Nullary` entries only).
     threads: bool,
+    /// Source lines of this version's panics; unchanged code may have moved.
+    lines: StopLines,
 }
 
 /// Largest state (in 8-byte words) a live migration accepts.
@@ -470,8 +473,7 @@ pub struct HotEngine {
     /// Version generation → module generations its table points into.
     live: BTreeMap<u64, BTreeSet<u64>>,
     generation: u64,
-    messages: Vec<String>,
-    msg_ids: BTreeMap<String, u32>,
+    stops: Stops,
     mailbox: Arc<Mailbox>,
     entry: String,
     kind: EntryKind,
@@ -603,8 +605,7 @@ impl HotEngine {
             owner: Vec::new(),
             live: BTreeMap::new(),
             generation: 0,
-            messages: Vec::new(),
-            msg_ids: BTreeMap::new(),
+            stops: Stops::default(),
             mailbox: Arc::default(),
             migrating: None,
             frames: Vec::new(),
@@ -659,6 +660,7 @@ impl HotEngine {
                 fiber: 0,
                 roots_top: 0,
                 roots_end: 0,
+                site: 0,
             },
             kind,
             // A real-time entry gets a bounded budget per call; editor-side
@@ -700,7 +702,7 @@ impl HotEngine {
             ));
         }
         let slot = self.slots["init"] as usize;
-        let mut sink = crate::exec::OutputSink::new(&self.messages);
+        let mut sink = crate::exec::OutputSink::new(&self.stops.texts);
         let mut ctx = Ctx {
             code: 0,
             depth: 0,
@@ -714,6 +716,7 @@ impl HotEngine {
             fiber: 0,
             roots_top: 0,
             roots_end: 0,
+            site: 0,
         };
         if heap.is_some() {
             sink.heap.defer_collection();
@@ -755,14 +758,15 @@ impl HotEngine {
     }
 
     pub fn messages(&self) -> &[String] {
-        &self.messages
+        &self.stops.texts
     }
 
     /// Message of a trap code reported by the runner.
     pub fn trap_message(&self, code: u64) -> Option<&str> {
         let c = code as u32;
         if c >= CODE_TRAP0 {
-            self.messages
+            self.stops
+                .texts
                 .get((c - CODE_TRAP0) as usize)
                 .map(|s| s.as_str())
         } else {
@@ -974,7 +978,7 @@ impl HotEngine {
         table.resize(slots.len(), 0);
         host_table.resize(slots.len(), 0);
         owner.resize(slots.len(), 0);
-        let message_count = self.messages.len();
+        let message_count = self.stops.texts.len();
         let compiled = if !which.is_empty() {
             let mut module = new_jit_module(self.kind.is_real_time())?;
             let (ids, wide_host, sizes) = compile_funcs(
@@ -982,8 +986,7 @@ impl HotEngine {
                 ir,
                 &which,
                 &slot_of,
-                &mut self.messages,
-                &mut self.msg_ids,
+                &mut self.stops,
                 !self.kind.is_real_time(),
             )?;
             for (i, size) in sizes {
@@ -1005,18 +1008,14 @@ impl HotEngine {
             if let Some(module) = compiled {
                 raw::free_module(module);
             }
-            for message in self.messages.drain(message_count..) {
-                self.msg_ids.remove(&message);
-            }
+            self.stops.truncate(message_count);
             return Err(Refusal::Invalid("source changed during compilation".into()));
         }
         if let Err(why) = self.check_entry_stack(ir, &slot_of, &frames) {
             if let Some(module) = compiled {
                 raw::free_module(module);
             }
-            for message in self.messages.drain(message_count..) {
-                self.msg_ids.remove(&message);
-            }
+            self.stops.truncate(message_count);
             return Err(Refusal::Invalid(why));
         }
         if let Some(module) = compiled {
@@ -1069,6 +1068,7 @@ impl HotEngine {
             bufs: None,
             migration: None,
             threads: threads.is_some(),
+            lines: self.stops.lines(ir, &slot_of),
         });
         self.info.insert(
             generation,
@@ -1141,7 +1141,7 @@ impl HotEngine {
                 heap: None,
             }),
             messages: if self.kind == EntryKind::HostCall {
-                self.messages.clone().into_boxed_slice()
+                self.stops.texts.clone().into_boxed_slice()
             } else {
                 Box::default()
             },
@@ -1548,6 +1548,7 @@ impl RtRunner {
         let mut sink = crate::exec::OutputSink::new(messages);
         let r = self.run_nullary_inner(&mut sink, messages);
         let r = crate::finish_ui(r, &sink.out);
+        sink.out.panic_at = line_of(&self.current.lines, sink.panic_code);
         (crate::with_note(r, &sink.out), sink.out)
     }
 
@@ -1580,6 +1581,7 @@ impl RtRunner {
         sink.host = Some((crate::exec::erase_host(host), table.ops.clone()));
         let r = self.run_nullary_inner(&mut sink, messages);
         let r = crate::finish_ui(r, &sink.out);
+        sink.out.panic_at = line_of(&self.current.lines, sink.panic_code);
         (crate::with_note(r, &sink.out), sink.out)
     }
 
@@ -1641,6 +1643,7 @@ impl RtRunner {
             crate::finish_ui(r, &sink.out)
         }));
         ctx.out = 0;
+        sink.out.panic_at = line_of(&current.lines, panic_code(ctx));
         let outcome = match attempted {
             Ok(r) => r,
             Err(payload) => {

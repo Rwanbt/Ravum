@@ -150,11 +150,55 @@ fn rv_spawn_deep<T: Send + 'static>(
     }
 }
 
+/// Source lines of a run of generated items: where this constant is (the
+/// line after them), their Ravum file, and pairs of numbers. The first pair is
+/// the distance of the first marker to the constant and its source line; each
+/// other one is the generated and the source lines since the previous marker.
+pub type RvLines = (
+    &'static std::panic::Location<'static>,
+    &'static str,
+    &'static str,
+);
+
+/// `file:line` of the Ravum operation generated at `at`. `None` in this
+/// runtime, whose own panics name no line of the program.
+fn rv_source_line(tables: &[RvLines], at: &std::panic::Location<'_>) -> Option<String> {
+    let (end, file, lines) = tables
+        .iter()
+        .filter(|table| table.0.file() == at.file() && table.0.line() > at.line())
+        .min_by_key(|table| table.0.line())?;
+    let back = i64::from(end.line() - at.line());
+    let mut numbers = lines.split(' ').map_while(|n| n.parse::<i64>().ok());
+    let mut marker = numbers.next()?;
+    let mut line = numbers.next()?;
+    if back >= marker {
+        return None;
+    }
+    while let (Some(gap), Some(step)) = (numbers.next(), numbers.next()) {
+        marker -= gap;
+        if back >= marker {
+            break;
+        }
+        line += step;
+    }
+    Some(format!("{}:{}", file, line))
+}
+
+/// The message of a panic, then its source line on a second line.
+fn rv_panic_report(lines: &[RvLines], info: &std::panic::PanicHookInfo<'_>) -> String {
+    let text = rv_panic_text(info.payload());
+    match info.location().and_then(|at| rv_source_line(lines, at)) {
+        Some(line) => format!("{}{}{}", text, RV_PANIC_ARROW, line),
+        None => text,
+    }
+}
+
+const RV_PANIC_ARROW: &str = "\n  --> ";
+
 /// Run-mode panic hook: `panic: <message>` on stderr, then exit code 1.
-pub fn rv_install_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        let text = rv_panic_text(info.payload());
-        eprintln!("panic: {}", text);
+pub fn rv_install_panic_hook(lines: &'static [RvLines]) {
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!("panic: {}", rv_panic_report(lines, info));
         std::process::exit(1);
     }));
 }
@@ -165,17 +209,46 @@ thread_local! {
 
 /// Test-mode panic hook: capture the message and let unwinding continue so the
 /// generated runner can report the failure. Never exits the process.
-pub fn rv_install_test_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        let text = rv_panic_text(info.payload());
+pub fn rv_install_test_panic_hook(lines: &'static [RvLines]) {
+    std::panic::set_hook(Box::new(move |info| {
+        let text = rv_panic_report(lines, info);
+        if let Ok(mut reports) = RV_PANIC_REPORTS.lock() {
+            reports.push(text.clone());
+        }
         RV_TEST_PANIC.with(|slot| {
             *slot.borrow_mut() = Some(text);
         });
     }));
 }
 
-fn rv_take_test_panic() -> Option<String> {
-    RV_TEST_PANIC.with(|slot| slot.borrow_mut().take())
+/// WHY global: `join` carries the panic of another thread here, but only its
+/// message; the hook ran on that thread and is the only one to know the line.
+static RV_PANIC_REPORTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The report of the panic just caught, whose payload is `payload`.
+fn rv_take_panic_report(payload: &(dyn std::any::Any + Send)) -> String {
+    let reports = match RV_PANIC_REPORTS.lock() {
+        Ok(mut reports) => std::mem::take(&mut *reports),
+        Err(_) => Vec::new(),
+    };
+    if let Some(text) = RV_TEST_PANIC.with(|slot| slot.borrow_mut().take()) {
+        return text;
+    }
+    let text = rv_panic_text(payload);
+    reports
+        .into_iter()
+        .rev()
+        .find(|report| {
+            report
+                .strip_prefix(text.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(RV_PANIC_ARROW))
+        })
+        .unwrap_or(text)
+}
+
+fn rv_print_test_panic(payload: &(dyn std::any::Any + Send)) {
+    let report = rv_take_panic_report(payload);
+    println!("    panicked: {}", report.replace(RV_PANIC_ARROW, "\n      --> "));
 }
 
 /// Run one generated test function; print `test <name> ... ok|FAILED`.
@@ -192,9 +265,8 @@ pub fn rv_test(name: &str, test: fn()) -> bool {
             true
         }
         Err(payload) => {
-            let text = rv_take_test_panic().unwrap_or_else(|| rv_panic_text(&*payload));
             println!("test {} ... FAILED", name);
-            println!("    panicked: {}", text);
+            rv_print_test_panic(&*payload);
             false
         }
     }
@@ -220,9 +292,8 @@ pub fn rv_test_result(name: &str, test: fn() -> Result<(), Error>) -> bool {
             false
         }
         Err(payload) => {
-            let text = rv_take_test_panic().unwrap_or_else(|| rv_panic_text(&*payload));
             println!("test {} ... FAILED", name);
-            println!("    panicked: {}", text);
+            rv_print_test_panic(&*payload);
             false
         }
     }
@@ -1458,6 +1529,7 @@ pub const RV_ARENA_GEN_MAX: u32 = (1 << 24) - 1;
 
 static RV_ARENA_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
+#[track_caller]
 fn rv_arena_new_id() -> u32 {
     let id = RV_ARENA_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if id > RV_ARENA_ID_MAX {
@@ -1518,6 +1590,7 @@ pub struct Arena<T> {
 }
 
 impl<T> Arena<T> {
+    #[track_caller]
     pub fn new() -> Arena<T> {
         Arena { id: rv_arena_new_id(), slots: Vec::new(), free: std::collections::BTreeSet::new(), len: 0 }
     }
@@ -1530,6 +1603,7 @@ impl<T> Arena<T> {
     fn handle(&self, slot: u32) -> Handle<T> {
         Handle { arena: self.id, slot, generation: self.slots[slot as usize].0, _elem: std::marker::PhantomData }
     }
+    #[track_caller]
     pub fn insert(&mut self, x: T) -> Handle<T> {
         let slot = match self.free.pop_first() {
             Some(s) => {
@@ -1626,6 +1700,7 @@ impl<'a, T> IntoIterator for &'a mut Arena<T> {
 
 // --- Text primitives (RFC-UI-LANG-1 P4, STD-9.13..STD-9.19, STD-7.7) ---
 
+#[track_caller]
 pub fn rv_text_split(s: &str, sep: &str) -> Vec<String> {
     if sep.is_empty() {
         panic!("empty separator");
@@ -1641,6 +1716,7 @@ pub fn rv_text_strip_suffix(s: &str, suffix: &str) -> Option<String> {
     s.strip_suffix(suffix).map(String::from)
 }
 
+#[track_caller]
 pub fn rv_text_substring(s: &str, start: usize, end: usize) -> String {
     if start > end || end > s.len() {
         panic!("substring out of range");
@@ -1735,6 +1811,7 @@ pub fn rv_task_block_on<T>(main: Future<T>) -> T {
 }
 
 /// Queue a task on the innermost running `task::block_on`.
+#[track_caller]
 pub fn rv_task_spawn(task: Future<()>) {
     let queued = RV_TASKS.with(|tasks| match tasks.borrow_mut().last_mut() {
         Some(queue) => {
@@ -2450,6 +2527,7 @@ pub fn rv_exit(code: i32) -> ! {
     std::process::exit(code)
 }
 
+#[track_caller]
 pub fn rv_panic(message: &str) -> ! {
     panic!("{}", message)
 }
@@ -2883,14 +2961,14 @@ fn rv_exit_with_parent() {
 fn rv_exit_with_parent() {}
 
 fn rv_one_line(text: &str) -> String {
-    text.replace('\n', " ").replace('\r', " ")
+    text.replace(RV_PANIC_ARROW, " --> ").replace('\n', " ").replace('\r', " ")
 }
 
 /// Run `body` and report a panic as `Err(message)` (the test hook captures it).
 fn rv_guard<R>(body: impl FnOnce() -> R) -> Result<R, String> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(value) => Ok(value),
-        Err(payload) => Err(rv_take_test_panic().unwrap_or_else(|| rv_panic_text(&*payload))),
+        Err(payload) => Err(rv_take_panic_report(&*payload)),
     }
 }
 
@@ -2905,7 +2983,7 @@ pub fn rv_reload_main<S: RvCanon + Clone, O: RvCanon>(
     step: fn(S, String) -> S,
     migrate: Option<fn(O) -> S>,
 ) -> std::process::ExitCode {
-    crate::rv_install_test_panic_hook();
+    crate::rv_install_test_panic_hook(crate::__RV_LINES);
     rv_exit_with_parent();
     let stdin = std::io::stdin();
     let mut state: Option<S> = None;

@@ -572,6 +572,18 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// Where a panic of this very operation is reported: a method call at the
+    /// method's name (the line that matters in a chain written on several
+    /// lines), anything else at its start. Every engine uses this rule.
+    pub fn panic_point(&self) -> Span {
+        match &self.kind {
+            ExprKind::MethodCall { method, .. } => method.span,
+            _ => self.span,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Unit,

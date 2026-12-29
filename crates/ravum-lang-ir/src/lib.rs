@@ -21,11 +21,13 @@ pub mod handles;
 pub mod heap;
 pub mod interp;
 pub mod ir;
+pub mod lines;
 pub mod lower;
 pub mod mono;
 pub mod scheduler;
 
 pub use ir::{Module, IR_VERSION};
+pub use lines::SourceLine;
 pub use ravum_lang_sema::ui_runtime::{UiError, UiEvent, UiQueue};
 
 use ravum_lang_sema::syntax::{parser, SourceMap, LANGUAGE_EDITION};

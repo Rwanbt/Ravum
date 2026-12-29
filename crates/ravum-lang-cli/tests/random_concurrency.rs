@@ -312,7 +312,15 @@ fn one(dir: &Path, seed: u64, t: &mut Tally) {
         let (engine_code, message) = match &outcome {
             RunOutcome::Value(_) => (0, None),
             RunOutcome::Exit(c) => (*c & 0xff, None),
-            RunOutcome::Panic(_) => (1, Some(outcome.render())),
+            RunOutcome::Panic(_) => (
+                1,
+                Some(format!(
+                    "{}\n",
+                    output
+                        .render_stop(&outcome)
+                        .replace("src/lib.rv", "src/main.rv")
+                )),
+            ),
             _ => (-1, Some(outcome.render())),
         };
         let same = engine_code == code
@@ -321,7 +329,7 @@ fn one(dir: &Path, seed: u64, t: &mut Tally) {
         if !same {
             t.divergences.push(format!(
                 "seed {seed} {name}: {} code {engine_code} stdout {:?}\nrustc code {code} stdout {stdout:?}\nstderr {stderr}\n{src}",
-                outcome.render(),
+                output.render_stop(&outcome),
                 output.stdout,
             ));
         }

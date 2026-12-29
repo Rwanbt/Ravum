@@ -31,6 +31,7 @@ use ravum_lang_sema::{
 };
 
 use crate::ir::*;
+use crate::lines::Lines;
 use crate::mono::{substitute, Subst};
 use ravum_lang_sema::contracts::{self, Shown};
 
@@ -322,6 +323,8 @@ pub struct Layouts<'a> {
     /// The program calls `std::task::timeout`: one scan of every call, so
     /// it is done once per lowering and not once per function.
     timeouts: bool,
+    /// Display paths of the source files, by file id.
+    files: std::sync::Arc<[std::sync::Arc<str>]>,
 }
 
 impl<'a> Layouts<'a> {
@@ -330,7 +333,13 @@ impl<'a> Layouts<'a> {
             checked.facts.calls.values().any(
                 |c| matches!(c, CallTarget::BuiltinFn { path } if path == "std::task::timeout"),
             );
-        Layouts { checked, timeouts }
+        let files = checked.files.iter();
+        let files = files.map(|f| f.path.replace(char::is_control, "?").into());
+        Layouts {
+            checked,
+            timeouts,
+            files: files.collect(),
+        }
     }
 
     fn is_agg(t: &Type) -> bool {
@@ -888,6 +897,7 @@ fn stub(name: &str, why: &LowerError) -> Function {
         state_param: None,
         state_result: false,
         migrate_param: false,
+        lines: Default::default(),
     }
 }
 
@@ -1130,6 +1140,11 @@ struct FnLower<'a> {
     state_param: Option<u32>,
     state_result: bool,
     migrate_param: bool,
+    /// The operation being lowered, and the lines of those that can panic.
+    point: Span,
+    /// The function's own item.
+    item: Span,
+    points: Vec<crate::lines::Point>,
     /// IR v1.23: the owners of host handles (drop flag, slot, type), in
     /// declaration order: the parameters and active match bindings and top-level
     /// `let`s. Each one still flagged is dropped at every return, as Rust
@@ -1480,6 +1495,7 @@ impl<'a> FnLower<'a> {
             state_param: None,
             state_result: false,
             migrate_param: false,
+            lines: Default::default(),
         });
         Ok((id, leaves))
     }
@@ -1883,6 +1899,8 @@ impl<'a> FnLower<'a> {
                 })
                 .collect(),
             shown_result: contracts::shown(&sig0.ret, true),
+            point: item.span,
+            item: item.span,
             ..Self::empty(checked, layouts, ids)
         };
         me.mark_host_state(f, sig);
@@ -1966,6 +1984,9 @@ impl<'a> FnLower<'a> {
             state_param: None,
             state_result: false,
             migrate_param: false,
+            point: Span::dummy(),
+            item: Span::dummy(),
+            points: Vec::new(),
             owners: Vec::new(),
             depth: 0,
             consuming: false,
@@ -1994,6 +2015,7 @@ impl<'a> FnLower<'a> {
             state_param: None,
             state_result: false,
             migrate_param: false,
+            lines: Default::default(),
         })
     }
 
@@ -2060,12 +2082,17 @@ impl<'a> FnLower<'a> {
             state_param: self.state_param,
             state_result: self.state_result,
             migrate_param: self.migrate_param,
+            lines: Lines::new(self.layouts.files.clone(), self.points),
         })
     }
 
     /// Evaluate one clause; continue when true, trap with its message
     /// otherwise (CON-5/CON-6).
     fn contract_check(&mut self, c: &ast::Contract) -> R<()> {
+        self.at(c.expr.span, |me| me.contract_check_here(c))
+    }
+
+    fn contract_check_here(&mut self, c: &ast::Contract) -> R<()> {
         let ok = self.expr(&c.expr)?;
         let (good, bad) = (self.new_block(), self.new_block());
         self.set_term(Term::Branch {
@@ -2301,7 +2328,7 @@ impl<'a> FnLower<'a> {
         self.check_ensures(v)?;
         if let Some((def, recv)) = self.inv_receiver {
             if !self.dead {
-                self.check_invariants(def, recv)?;
+                self.at(self.item, |me| me.check_invariants(def, recv))?;
             }
         }
         if let Some(out) = self.sret {
@@ -2333,14 +2360,38 @@ impl<'a> FnLower<'a> {
         (self.blocks.len() - 1) as BlockId
     }
 
+    /// Record that the instruction or terminator `inst` of the current block
+    /// panics at the operation being lowered.
+    fn mark(&mut self, inst: u32) {
+        let file = self.point.file;
+        if let Some(f) = self.checked.files.get(file as usize) {
+            let line = f.line_of(self.point.start);
+            self.points.push((self.cur, inst, file, line));
+        }
+    }
+
+    /// Lower with `span` as the operation a panic is reported at.
+    fn at<T>(&mut self, span: Span, lower: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let outer = std::mem::replace(&mut self.point, span);
+        let r = lower(self);
+        self.point = outer;
+        r
+    }
+
     fn emit(&mut self, i: Inst) {
         if !self.dead {
+            if i.may_panic() {
+                self.mark(self.blocks[self.cur as usize].insts.len() as u32);
+            }
             self.blocks[self.cur as usize].insts.push(i);
         }
     }
 
     fn set_term(&mut self, t: Term) {
         if !self.dead {
+            if matches!(t, Term::Trap(_) | Term::TrapBounds { .. }) {
+                self.mark(crate::lines::TERM);
+            }
             self.blocks[self.cur as usize].term = t;
         }
     }
@@ -2761,6 +2812,10 @@ impl<'a> FnLower<'a> {
     }
 
     fn place(&mut self, e: &Expr) -> R<Place> {
+        self.at(e.panic_point(), |me| me.place_here(e))
+    }
+
+    fn place_here(&mut self, e: &Expr) -> R<Place> {
         match &e.kind {
             ExprKind::Path(p) if self.unit_variant(p).is_none() && self.const_of(p).is_none() => {
                 let (l, t) = self.var_of_path(p)?;
@@ -3287,6 +3342,10 @@ impl<'a> FnLower<'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> R<Local> {
+        self.at(e.panic_point(), |me| me.expr_here(e))
+    }
+
+    fn expr_here(&mut self, e: &Expr) -> R<Local> {
         // IR v1.23: a handle-holding value made anywhere but where an owner
         // takes it (a binding, an argument, the result, a statement) would be
         // dropped by Rust at a point the IR does not model: refused.
@@ -8340,6 +8399,7 @@ fn main_wrapper(layouts: &Layouts, ret: &Type, body: FuncId) -> R<Function> {
         state_param: None,
         state_result: false,
         migrate_param: false,
+        lines: Default::default(),
     })
 }
 

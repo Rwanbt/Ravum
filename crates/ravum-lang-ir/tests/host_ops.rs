@@ -89,6 +89,7 @@ fn module(locals: Vec<Ty>, blocks: Vec<Block>) -> Module {
             state_param: None,
             state_result: false,
             migrate_param: false,
+            lines: Default::default(),
         }],
         state: None,
         migrate_from: None,

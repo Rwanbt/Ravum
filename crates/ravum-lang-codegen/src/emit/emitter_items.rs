@@ -151,7 +151,7 @@ impl<'a> Emitter<'a> {
         *self.array_moves.borrow_mut() = self.plan_array_moves(&fun.body);
         let mut body = self.block_text(buf.indent, &fun.body)?;
         if !fun.contracts.is_empty() {
-            body = self.contract_body(buf.indent, item.id, fun, &ret, body)?;
+            body = self.contract_body(buf.indent, item, fun, &ret, body)?;
         }
         if fun.is_async {
             buf.line(&format!("{signature}{{ Box::pin(async move {body}) }}"));
@@ -168,7 +168,7 @@ impl<'a> Emitter<'a> {
     fn contract_body(
         &self,
         indent: usize,
-        id: ravum_lang_syntax::NodeId,
+        item: &Item,
         fun: &FnItem,
         ret: &str,
         body: String,
@@ -178,7 +178,7 @@ impl<'a> Emitter<'a> {
         let mut ensures = Vec::new();
         // Amendment 1: the values shown after the clause, by declared type
         // (the IR lowering applies the same rule: identical messages).
-        let sig = self.checked.facts.fn_sigs.get(&id);
+        let sig = self.checked.facts.fn_sigs.get(&item.id);
         let note = |ensures: bool| -> (String, Vec<String>) {
             let mut parts = Vec::new();
             let mut args = Vec::new();
@@ -211,8 +211,25 @@ impl<'a> Emitter<'a> {
                 (format!(" ({})", parts.join(", ")), args)
             }
         };
-        for c in &fun.contracts {
-            let cond = self.expr(&c.expr, indent + 1)?;
+        // The clauses are written around a body whose markers are done: the
+        // `requires` before it, from the line of the item to that same line.
+        let after_body = self.line.get();
+        self.set_line(item.span);
+        let (before, after): (Vec<_>, Vec<_>) = fun
+            .contracts
+            .iter()
+            .partition(|c| c.kind == ravum_lang_syntax::ast::ContractKind::Requires);
+        for (n, c) in before.iter().chain(&after).enumerate() {
+            if n == before.len() {
+                out.push_str(&self.line_change(item.span, indent));
+                self.line.set(after_body);
+            }
+            let cond = format!(
+                "{}{}",
+                self.line_change(c.expr.span, indent),
+                self.expr(&c.expr, indent + 1)?
+            );
+            let line = self.line_change(c.expr.span, indent);
             let kind = match c.kind {
                 ravum_lang_syntax::ast::ContractKind::Requires => "requires",
                 ravum_lang_syntax::ast::ContractKind::Ensures => "ensures",
@@ -220,13 +237,14 @@ impl<'a> Emitter<'a> {
             let msg = format!("contract violated: {kind} {}", c.text);
             let (fmt, args) = note(c.kind == ravum_lang_syntax::ast::ContractKind::Ensures);
             let args: String = args.iter().map(|a| format!(", {a}")).collect();
-            let check = format!("if !({cond}) {{ panic!(\"{{}}{fmt}\", {msg:?}{args}); }} ");
+            let check = format!("if !({cond}) {{ {line}panic!(\"{{}}{fmt}\", {msg:?}{args}); }} ");
             match c.kind {
                 ravum_lang_syntax::ast::ContractKind::Requires => out.push_str(&check),
                 ravum_lang_syntax::ast::ContractKind::Ensures => ensures.push(check),
             }
         }
         if ensures.is_empty() {
+            out.push_str(&self.line_change(item.span, indent));
             out.push_str(&body);
         } else {
             let result = self.local_ident("result");
@@ -421,6 +439,7 @@ impl<'a> Emitter<'a> {
         let vis = if item.vis.is_public() { "pub " } else { "" };
         let generics = self.generics(&fun.generics);
         let checks = self.invariant_checks(def, "self");
+        self.marker(buf, item.span);
         buf.line(&format!(
             "{vis}fn {}{generics}({}) -> {ret} {{ let rv_inv_r = Self::{inner}({}); {checks}rv_inv_r }}",
             entry.rust_name,
@@ -547,7 +566,7 @@ impl<'a> Emitter<'a> {
         }
         if let Some(tail) = &block.tail {
             let text = self.expr(tail, buf.indent)?;
-            buf.line(text.trim_end_matches('\n'));
+            buf.line(text.trim_start().trim_end_matches('\n'));
         }
         buf.indent -= 1;
         buf.line("}");

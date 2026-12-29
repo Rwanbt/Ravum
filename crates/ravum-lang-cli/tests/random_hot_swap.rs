@@ -290,7 +290,7 @@ fn check_run(
     if let Some(package) = package {
         stats.publications += 1;
         let publication = package.publication(src, &[]);
-        if let Some(d) = differs("swapped", &outcome, &output.stdout, &publication) {
+        if let Some(d) = differs("swapped", &outcome, &output, &publication) {
             panic!("seed {seed} {d}\n{src}");
         }
     }

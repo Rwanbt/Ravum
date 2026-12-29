@@ -603,7 +603,7 @@ fn banner_modules_and_entry_point() {
     assert!(code.contains("pub fn rv_user_main() -> Result<(), crate::Error>"));
     assert!(code.contains("fn main() -> std::process::ExitCode"));
     assert!(code.contains("crate::rv_run_main(__rv_entry)"));
-    assert!(code.contains("crate::rv_install_panic_hook();"));
+    assert!(code.contains("crate::rv_install_panic_hook(crate::__RV_LINES);"));
     assert!(code.contains("eprintln!(\"error: {}\", rv_error.message);"));
     assert!(code.contains("crate::rvm_root::add(2i32, 3i32)"));
 }
@@ -697,7 +697,7 @@ fn test_mode_generates_a_runner() {
         ..Default::default()
     };
     let code = generate_ok(&build_program_b(), &options);
-    assert!(code.contains("crate::rv_install_test_panic_hook();"));
+    assert!(code.contains("crate::rv_install_test_panic_hook(crate::__RV_LINES);"));
     assert!(code.contains("crate::rv_test(\"passes\""));
     assert!(code.contains("crate::rv_test(\"fails\""));
     // `--filter` forwarding contract (`args.rs`) and the rustc-compatible
@@ -887,7 +887,7 @@ fn prelude_compiles_alone_with_rustc() {
         return;
     }
     let mut program = String::from(PRELUDE);
-    program.push_str("\nfn main() {\n    crate::rv_install_panic_hook();\n}\n");
+    program.push_str("\nfn main() {\n    crate::rv_install_panic_hook(&[]);\n}\n");
     let binary = compile(&program, "prelude");
     let (stdout, stderr, code) = run(&binary);
     assert!(stdout.is_empty(), "prelude prints nothing: {stdout}");
@@ -982,7 +982,7 @@ fn panicking_main_reports_panic_and_exit_one() {
     let code = generate_ok(&program, &GenOptions::default());
     let binary = compile(&code, "program-panic");
     let (_stdout, stderr, code) = run(&binary);
-    assert_eq!(stderr, "panic: kaboom\n");
+    assert_eq!(stderr, "panic: kaboom\n  --> main.rv:1\n");
     assert_eq!(code, 1);
 }
 
@@ -1239,6 +1239,8 @@ fn fact_item_paths_are_rewritten_into_emitted_modules() {
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
         loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     assert_eq!(
         emitter.rewrite_fact_path("crate::area"),
@@ -1614,6 +1616,8 @@ fn syntactic_types_render_slices_constant_lengths_and_a_bare_str() {
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
         loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     assert_eq!(
         emitter
@@ -1647,6 +1651,8 @@ fn a_planned_path_that_is_not_an_element_path_is_an_invariant_failure() {
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
         loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     let _ = emitter.planned_path(&literal);
 }
@@ -1675,6 +1681,8 @@ fn a_syntactic_place_needs_a_local_root() {
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
         loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     assert!(emitter.syntactic_place(&self_value).is_none());
     assert!(emitter.syntactic_place(&item).is_none());
