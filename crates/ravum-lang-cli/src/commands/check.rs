@@ -18,6 +18,7 @@ pub fn run(
     rt_entry: Option<&str>,
     reload: bool,
     dsp_block: bool,
+    request_facts: bool,
 ) -> i32 {
     let (mut frontend, timings) = if dsp_block {
         (
@@ -81,9 +82,18 @@ pub fn run(
             .checked
             .as_ref()
             .and_then(|c| json::contracts(c, &frontend.pkg.sources));
+        if request_facts {
+            envelope.facts = frontend
+                .checked
+                .as_ref()
+                .map(|c| json::facts(c, &frontend.pkg.sources));
+        }
         json::print(&envelope);
     } else {
         print_human(&frontend, profile);
+        if request_facts {
+            print_facts(&frontend);
+        }
         if request_timings {
             print_timings(&timings);
         }
@@ -131,6 +141,23 @@ fn print_human(frontend: &Frontend, profile: Profile) {
         );
     }
     println!("lockfile: {}", frontend.pkg.lockfile_state.name());
+}
+
+fn print_facts(frontend: &Frontend) {
+    let Some(checked) = &frontend.checked else {
+        return;
+    };
+    for fact in json::facts(checked, &frontend.pkg.sources) {
+        println!(
+            "fact: {}:{}:{}: in `{}`: {} [{}]",
+            fact.primary.file.as_deref().unwrap_or("?"),
+            fact.primary.start_line,
+            fact.primary.start_col,
+            fact.function,
+            fact.message,
+            fact.kind
+        );
+    }
 }
 
 fn print_timings(timings: &AnalysisTimings) {

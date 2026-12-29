@@ -67,6 +67,7 @@ pub fn dispatch(command: Command) -> i32 {
             reload,
             dsp_block,
             sarif,
+            facts,
         } => check::run(
             &path,
             json,
@@ -77,6 +78,7 @@ pub fn dispatch(command: Command) -> i32 {
             rt_entry.as_deref(),
             reload,
             dsp_block,
+            facts,
         ),
         Command::Build {
             path,

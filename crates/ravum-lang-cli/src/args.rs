@@ -40,6 +40,8 @@ pub enum Command {
         dsp_block: bool,
         /// `--sarif`: SARIF 2.1.0 on stdout instead of the human report (T19).
         sarif: bool,
+        /// `--facts`: also report operations that always fail when reached.
+        facts: bool,
     },
     Build {
         path: PathBuf,
@@ -237,12 +239,14 @@ fn parse_check(rest: &[String]) -> Result<Command, String> {
     let mut reload = false;
     let mut dsp_block = false;
     let mut sarif = false;
+    let mut facts = false;
     let mut i = 0;
     while i < rest.len() {
         let arg = rest[i].as_str();
         match arg {
             "--json" => json = true,
             "--sarif" => sarif = true,
+            "--facts" => facts = true,
             "--reload" => reload = true,
             "--dsp-block" => dsp_block = true,
             "--locked" => locked = true,
@@ -274,6 +278,9 @@ fn parse_check(rest: &[String]) -> Result<Command, String> {
     if sarif && json {
         return Err("`--sarif` and `--json` are exclusive".to_string());
     }
+    if sarif && facts {
+        return Err("`--sarif` and `--facts` are exclusive".to_string());
+    }
     Ok(Command::Check {
         path: path.unwrap_or_else(default_path),
         json,
@@ -284,6 +291,7 @@ fn parse_check(rest: &[String]) -> Result<Command, String> {
         reload,
         dsp_block,
         sarif,
+        facts,
     })
 }
 
@@ -722,7 +730,7 @@ USAGE:
 
 COMMANDS:
     init <dir> [--lib] [--force]        Create a package (`ravum.toml` + `src/`)
-    check [PATH] [--json|--sarif] [--profile core|pure|rt|det] [--rt-entry FN] [--locked] [--timings]
+    check [PATH] [--json|--sarif] [--profile core|pure|rt|det] [--rt-entry FN] [--locked] [--timings] [--facts]
                                         Load, resolve and check a package or a `.rv` file
     build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE] [--emit-ir] [--rt-entry FN] [--timings] [--json]
                                         Check, generate Rust and compile it with `rustc`
