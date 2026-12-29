@@ -179,3 +179,38 @@ fn main() {}
     use FaultKind::*;
     assert_eq!(kinds(source), [DivisionByZero, RemainderByZero]);
 }
+
+/// The checker folds constants as `i128`: none of these values may be taken
+/// from it.
+#[test]
+fn constants_without_a_certain_value_are_not_followed() {
+    let source = "const BIG: u128 = 340282366920938463463374607431768211455;
+const M: u32 = !0;
+const CAST: u128 = -1i32 as u128;
+const N: u8 = !0u8;
+const Z: u32 = !0 / 2;
+const BOOL: bool = !0u32 > 5;
+fn f(n: u8) -> u8 effects()
+    requires n > 100
+{
+    return n;
+}
+fn g(n: u32) -> u32 effects()
+    requires n > M
+    requires BOOL
+{
+    return n;
+}
+fn main() {
+    let _a = BIG - 1;
+    let _b = M - 1;
+    let _c = CAST - 1;
+    let _d = f(N);
+    let _e = 10 / Z;
+    let derived = M - 1;
+    let _h = 10 / (derived - derived);
+    let _i = g(1);
+}
+";
+    assert_eq!(kinds(source), []);
+}

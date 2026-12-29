@@ -19,7 +19,9 @@ l'exécution avant (panic, sortie, appel qui ne revient pas), et rien ne dit que
 la fonction est appelée. Détails et formes ignorées :
 `crates/ravum-lang-sema/src/certain_faults.rs`.
 
-Constantes suivies : littéraux, `const`, `let` immuables. Non suivis : `mut`,
+Constantes suivies : littéraux, `const`, `let` immuables. L'initialiseur d'un
+`const` est réévalué par la passe : `!`, cast, valeur hors du type ou au-delà de
+`i128::MAX`, et tout ce qui en dérive, restent inconnus. Non suivis : `mut`,
 casts, flottants, valeurs de retour, branches conditionnelles, corps de boucle,
 `async fn`, `requires` de méthodes.
 

@@ -17,7 +17,7 @@
 //! The pass is a pure function of the [`CheckedProgram`] and is not part of
 //! [`crate::check`]: it costs nothing unless asked for.
 
-use crate::facts::{BindingId, CallTarget, CheckedProgram, ConstValue, Resolution};
+use crate::facts::{BindingId, CallTarget, CheckedProgram, Resolution};
 use crate::types::Type;
 use ravum_lang_syntax::ast::{
     BinOp, Block, CompoundOp, Expr, ExprKind, FnItem, Item, ItemKind, NodeId, PatKind, PathRoot,
@@ -62,7 +62,8 @@ pub struct CertainFault {
 /// The facts of every function body, ordered by `(file, start, kind)`.
 pub fn certain_faults(checked: &CheckedProgram) -> Vec<CertainFault> {
     let mut functions = BTreeMap::new();
-    collect(&checked.program.root.items, &mut functions);
+    let mut constants = BTreeMap::new();
+    collect(&checked.program.root.items, &mut functions, &mut constants);
     let mut out = Vec::new();
     for (id, item) in &functions {
         if item.is_async {
@@ -71,6 +72,7 @@ pub fn certain_faults(checked: &CheckedProgram) -> Vec<CertainFault> {
         Walk {
             checked,
             functions: &functions,
+            constants: &constants,
             function: &item.name.name,
             locals: BTreeMap::new(),
             memo: RefCell::default(),
@@ -83,14 +85,21 @@ pub fn certain_faults(checked: &CheckedProgram) -> Vec<CertainFault> {
     out
 }
 
-fn collect<'a>(items: &'a [Item], out: &mut BTreeMap<NodeId, &'a FnItem>) {
+fn collect<'a>(
+    items: &'a [Item],
+    functions: &mut BTreeMap<NodeId, &'a FnItem>,
+    constants: &mut BTreeMap<NodeId, &'a Expr>,
+) {
     for item in items {
         match &item.kind {
             ItemKind::Fn(f) => {
-                out.insert(item.id, f);
+                functions.insert(item.id, f);
             }
-            ItemKind::Impl(imp) => collect(&imp.items, out),
-            ItemKind::Mod(m) => collect(&m.items, out),
+            ItemKind::Const(c) => {
+                constants.insert(item.id, &c.value);
+            }
+            ItemKind::Impl(imp) => collect(&imp.items, functions, constants),
+            ItemKind::Mod(m) => collect(&m.items, functions, constants),
             _ => {}
         }
     }
@@ -112,6 +121,10 @@ enum Outcome {
 struct Walk<'a, 'o> {
     checked: &'a CheckedProgram,
     functions: &'a BTreeMap<NodeId, &'a FnItem>,
+    /// Initializer of every `const`. It is evaluated here, by the rules of
+    /// this pass: the value the checker folded is not trusted, so `!`, casts
+    /// and values above `i128::MAX` stay unknown.
+    constants: &'a BTreeMap<NodeId, &'a Expr>,
     function: &'a str,
     /// Immutable `let` bindings with a constant initializer.
     locals: BTreeMap<BindingId, Value>,
@@ -413,11 +426,8 @@ impl<'a> Walk<'a, '_> {
                     }
                 }
                 match self.checked.facts.resolutions.get(&path.id)? {
-                    Resolution::Item { item } => match self.checked.facts.consts.get(item)?.value {
-                        ConstValue::Int(v) => Some(Value::Int(v)),
-                        ConstValue::Bool(v) => Some(Value::Bool(v)),
-                        _ => None,
-                    },
+                    // A `const` cannot name another one (G-5.13): no cycle.
+                    Resolution::Item { item } => self.value(self.constants.get(item)?, None),
                     Resolution::Local { .. } if clause.is_none() => {
                         let binding = self.checked.facts.own.binding_identity.get(&expr.id)?;
                         self.locals.get(binding).copied()
