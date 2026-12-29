@@ -1,0 +1,216 @@
+//! `--facts`: what is reported must fail at run time; anything that might not
+//! be reached or might not fail is left out.
+
+use ravum_lang_sema::certain_faults::{certain_faults, CertainFault, FaultKind};
+use ravum_lang_sema::loader::{load_package_with_parse_cache, LoadOptions, ParseCache};
+use ravum_lang_sema::{check, CheckOptions};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn faults(source: &str) -> Vec<CertainFault> {
+    let path = std::env::temp_dir().join(format!(
+        "rv-facts-{}-{}.rv",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&path, source).expect("write source");
+    let package = load_package_with_parse_cache(
+        &path,
+        &LoadOptions {
+            locked: false,
+            overrides: Default::default(),
+            file_ids: None,
+        },
+        &mut ParseCache::default(),
+    );
+    let _ = std::fs::remove_file(&path);
+    assert!(!package.diags.has_errors(), "{:?}", package.diags);
+    let result = check(
+        package.program.as_ref().expect("parsed program"),
+        &package.sources,
+        &CheckOptions::default(),
+    );
+    let checked = result
+        .checked
+        .unwrap_or_else(|| panic!("{source}\n{:?}", result.diags));
+    certain_faults(&checked)
+}
+
+fn kinds(source: &str) -> Vec<FaultKind> {
+    faults(source).iter().map(|f| f.kind).collect()
+}
+
+fn in_main(body: &str) -> String {
+    format!("fn main() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn reports_each_kind() {
+    use FaultKind::*;
+    let cases = [
+        ("let _a = 1 / 0;", DivisionByZero),
+        ("let z = 2 - 2; let _a = 7 % z;", RemainderByZero),
+        ("let mut x = 4; x /= 0;", DivisionByZero),
+        ("let _a = 127i8 + 1i8;", ArithmeticOverflow),
+        ("let a: u32 = 1; let _b = a - 2;", ArithmeticOverflow),
+        ("let _a: usize = 0 - 1;", ArithmeticOverflow),
+        ("let m: i8 = -128; let _a = -m;", ArithmeticOverflow),
+        ("let m: i8 = -128; let _a = m / -1;", ArithmeticOverflow),
+        ("let m: i8 = -128; let _a = m % -1;", ArithmeticOverflow),
+        ("let _a = 1i32 << 32u32;", ShiftOverflow),
+        ("let a: [i64; 2] = [1, 2]; let _b = a[5];", IndexOutOfBounds),
+        (
+            "let mut a: [i64; 2] = [1, 2]; let i: usize = 2; a[i] = 3;",
+            IndexOutOfBounds,
+        ),
+        ("{ let _a = 1 / 0; }", DivisionByZero),
+    ];
+    for (body, kind) in cases {
+        assert_eq!(kinds(&in_main(body)), [kind], "{body}");
+    }
+}
+
+#[test]
+fn reports_constants_and_false_requires() {
+    let source = "const ZERO: i64 = 0;
+fn half(n: i64) -> i64 effects()
+    requires n % 2 == 0
+    requires n > ZERO
+{
+    return n / 2;
+}
+fn main() {
+    let _a = 1 / ZERO;
+    let _b = half(3);
+    let _c = half(-4);
+    let _d = half(4);
+}
+";
+    let found = faults(source);
+    let kinds: Vec<_> = found.iter().map(|f| f.kind).collect();
+    use FaultKind::*;
+    assert_eq!(kinds, [DivisionByZero, RequiresFalse, RequiresFalse]);
+    assert!(
+        found[1].message.contains("n % 2 == 0"),
+        "{}",
+        found[1].message
+    );
+    assert_eq!(found[1].function, "main");
+}
+
+#[test]
+fn stays_silent_when_failure_is_not_certain() {
+    let cases = [
+        // Conditional parts.
+        "let f = false; if f { let _a = 1 / 0; }",
+        "let n = 3; match n { 3 => {} _ => { let _a = 1 / 0; } }",
+        "let f = false; let _a = f && 1 / 0 == 0;",
+        "for _i in 0..0 { let _a = 1 / 0; }",
+        "let mut i = 0; while i > 0 { let _a = 1 / 0; i -= 1; }",
+        // After something that jumps over the rest.
+        "let f = true; if f { return; } let _a = 1 / 0;",
+        "let f = true; let _x = match f { true => 1, false => { return; } }; let _a = 1 / 0;",
+        "loop {} let _a = 1 / 0;",
+        "return; let _a = 1 / 0;",
+        "panic(\"stop\"); let _a = 1 / 0;",
+        "for _i in 0..3 { return; } let _a = 1 / 0;",
+        // Not a constant.
+        "let mut d = 0; d += 1; let _a = 1 / d;",
+        "let a: [i64; 2] = [1, 2]; let mut i: usize = 5; i = 1; let _b = a[i];",
+        "let d = 0; { let d = 1; let _a = 1 / d; } let _u = d;",
+        // Does not fail.
+        "let _a = 127i8 - 1i8 + 1i8;",
+        "let _a: i8 = -128;",
+        "let _a = 1i8 << 7u32;",
+        "let _a = 1.0 / 0.0;",
+        "let a: [i64; 2] = [1, 2]; let _b = a[1];",
+        "let _a = 1u128 << 127u32;",
+        "let a: u128 = 170141183460469231731687303715884105727; let _b = a + a;",
+        "let _a = 7i32.wrapping_add(2147483647);",
+    ];
+    for body in cases {
+        assert_eq!(kinds(&in_main(body)), [], "{body}");
+    }
+}
+
+#[test]
+fn a_try_closes_the_walk() {
+    let source = "fn get() -> Result<i64, Error> { return Result::Ok(1); }
+fn f() -> Result<i64, Error> {
+    let v = get()?;
+    return Result::Ok(v + 1 / 0);
+}
+fn main() { let _r = f(); }
+";
+    assert_eq!(kinds(source), []);
+}
+
+#[test]
+fn requires_needs_the_constants_it_reads() {
+    let source = "const n: i64 = 1;
+fn f(n: i64, m: i64) -> i64 effects()
+    requires n > 5 || m > 0
+{
+    return n + m;
+}
+fn main() {
+    let mut x: i64 = 9;
+    x += 0;
+    let _a = f(x, 0);
+    let _b = f(9, x);
+    let _c = f(x, 1);
+}
+";
+    assert_eq!(kinds(source), []);
+}
+
+#[test]
+fn methods_and_modules_are_read_and_ordered() {
+    let source = "struct S { v: i64 }
+impl S {
+    fn bad(&self) -> i64 effects() { return self.v + 1 / 0; }
+}
+mod m {
+    pub fn bad() -> i64 effects() { return 1 % 0; }
+}
+fn main() {}
+";
+    use FaultKind::*;
+    assert_eq!(kinds(source), [DivisionByZero, RemainderByZero]);
+}
+
+/// The checker folds constants as `i128`: none of these values may be taken
+/// from it.
+#[test]
+fn constants_without_a_certain_value_are_not_followed() {
+    let source = "const BIG: u128 = 340282366920938463463374607431768211455;
+const M: u32 = !0;
+const CAST: u128 = -1i32 as u128;
+const N: u8 = !0u8;
+const Z: u32 = !0 / 2;
+const BOOL: bool = !0u32 > 5;
+fn f(n: u8) -> u8 effects()
+    requires n > 100
+{
+    return n;
+}
+fn g(n: u32) -> u32 effects()
+    requires n > M
+    requires BOOL
+{
+    return n;
+}
+fn main() {
+    let _a = BIG - 1;
+    let _b = M - 1;
+    let _c = CAST - 1;
+    let _d = f(N);
+    let _e = 10 / Z;
+    let derived = M - 1;
+    let _h = 10 / (derived - derived);
+    let _i = g(1);
+}
+";
+    assert_eq!(kinds(source), []);
+}

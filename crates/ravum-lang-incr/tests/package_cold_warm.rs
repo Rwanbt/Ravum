@@ -683,6 +683,40 @@ fn single_file_with_file_id_zero_equals_a_full_check() {
     assert!(reused >= 4, "reused {reused}");
 }
 
+/// `--facts` reads callee clauses and constants from other items: a warm check
+/// gives the same facts as a full one, including for reused callers.
+#[test]
+fn certain_faults_of_a_warm_check_equal_a_full_one() {
+    use ravum_lang_sema::certain_faults::certain_faults;
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+
+    let base = "fn a() -> i64 effects() {\n    return 1 / D;\n}\n\nfn b() -> i64 effects() {\n    return half(3);\n}\n\nfn c(v: [i64; 4]) -> i64 effects() {\n    return v[3];\n}\n\nconst D: i64 = 1;\n\nfn half(n: i64) -> i64 effects()\n    requires n > 0\n{\n    return n / 2;\n}\n";
+    let run = |src: &str, prev| {
+        let mut sources = SourceMap::new();
+        let id = sources.add("src/lib.rv", src);
+        let parsed = parse_file(id, src);
+        let (warm, state, stats) = check_package(prev, &parsed.program, &sources, &options());
+        let cold = check(&parsed.program, &sources, &options());
+        let warm = certain_faults(&warm.checked.expect("warm check"));
+        assert_eq!(warm, certain_faults(&cold.checked.expect("cold check")));
+        (warm.len(), state, stats)
+    };
+    let (found, state, _) = run(base, None);
+    assert_eq!(found, 0);
+    let mut reused = 0;
+    for (from, to, expected) in [
+        ("const D: i64 = 1;", "const D: i64 = 0;", 1),
+        ("requires n > 0", "requires n > 5", 1),
+        ("[i64; 4]", "[i64; 3]", 1),
+        ("return v[3];", "return v[1] / 0;", 1),
+    ] {
+        let (found, _, stats) = run(&base.replace(from, to), Some(&state));
+        assert_eq!(found, expected, "{to}");
+        reused += stats.reused_bodies;
+    }
+    assert!(reused > 0, "no body was reused");
+}
+
 #[test]
 fn same_size_facts_from_another_check_are_not_reused() {
     use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};

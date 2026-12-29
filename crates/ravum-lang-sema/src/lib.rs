@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod builtins;
+pub mod certain_faults;
 pub mod check;
 pub mod contracts;
 pub mod deprecation;

@@ -39,6 +39,11 @@ pub struct JsonEnvelope {
     /// flag is not passed; `schema_version` does not change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timings: Option<Value>,
+    /// Additive (`--facts`): operations that always fail when reached.
+    /// Information only: no effect on `status`, `exit_code` or `summary`.
+    /// Absent without `--facts` or when the check failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Vec<JsonFact>>,
     /// Additive (T19, RFC-CONTRACTS-1): the package's contract clauses with
     /// stable ids, locations and the tests reaching them. Absent when the
     /// program has none or did not check; `schema_version` does not change.
@@ -104,6 +109,28 @@ fn utf16_offset(text: &str, byte: u32) -> u32 {
         offset -= 1;
     }
     text[..offset].encode_utf16().count() as u32
+}
+
+/// One `--facts` entry. `kind` is not a diagnostic code.
+#[derive(Debug, Serialize)]
+pub struct JsonFact {
+    pub kind: &'static str,
+    pub function: String,
+    pub message: String,
+    pub primary: JsonSpan,
+}
+
+/// The operations of a checked program that always fail when reached.
+pub fn facts(checked: &ravum_lang_sema::CheckedProgram, sources: &SourceMap) -> Vec<JsonFact> {
+    ravum_lang_sema::certain_faults::certain_faults(checked)
+        .into_iter()
+        .map(|f| JsonFact {
+            kind: f.kind.name(),
+            primary: span_object(sources, f.span),
+            function: f.function,
+            message: f.message,
+        })
+        .collect()
 }
 
 /// One contract clause (T19). `verification` is always `runtime-checked`:
@@ -394,6 +421,7 @@ pub fn envelope(
         dependencies_digest: meta.dependencies_digest,
         lockfile_stale: meta.lockfile_stale,
         timings: None,
+        facts: None,
         contracts: None,
         summary,
         diagnostics,
