@@ -130,11 +130,23 @@ pub(super) fn read_text_limited(
 /// sibling is created exclusively, so nothing already on disk (a symbolic link
 /// in particular) is ever opened or followed.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_file(path, bytes, true)
+}
+
+/// [`atomic_write`] without the flush to disk, for files every run writes
+/// again before reading them: after a power loss their content is unspecified.
+pub fn atomic_write_derived(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_file(path, bytes, false)
+}
+
+fn replace_file(path: &Path, bytes: &[u8], durable: bool) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let (tmp, mut file) = create_temp_sibling(parent, path)?;
     let written = file.write_all(bytes).and_then(|()| {
-        let _ = file.sync_all();
+        if durable {
+            let _ = file.sync_all();
+        }
         drop(file);
         fs::rename(&tmp, path)
     });

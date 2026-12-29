@@ -59,6 +59,12 @@ pub fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("cannot write `{}`: {e}", path.display()))
 }
 
+/// Atomic write of a build intermediate, rewritten by every build: not flushed.
+pub fn write_derived(path: &Path, contents: &[u8]) -> Result<(), String> {
+    ravum_lang_sema::loader::atomic_write_derived(path, contents)
+        .map_err(|e| format!("cannot write `{}`: {e}", path.display()))
+}
+
 /// Publish `source` at `target` with a single atomic rename.
 ///
 /// Both paths must live on the same volume (the isolated build directory is
