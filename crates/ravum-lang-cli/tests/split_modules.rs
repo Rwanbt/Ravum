@@ -181,9 +181,43 @@ fn rebuilding_one_snapshot_gives_the_same_bytes() {
     package.build(&[]);
     let second = fs::read(package.binary()).expect("artifact");
     // The MSVC linker stamps its output with the time.
-    if !cfg!(windows) {
-        assert!(first == second, "two builds of one snapshot differ");
+    if cfg!(windows) {
+        return;
     }
+    let (first, second) = if cfg!(target_os = "macos") {
+        (macho_sections(&first), macho_sections(&second))
+    } else {
+        (&first[..], &second[..])
+    };
+    assert!(first == second, "two builds of one snapshot differ");
+}
+
+/// Code and data of a thin 64-bit Mach-O file: what lies between its load
+/// commands and `__LINKEDIT`.
+///
+/// The rest differs between two builds, with or without one file per module:
+/// the debug map in `__LINKEDIT` names the object files of `out/<pid>-<n>/`,
+/// and the UUID and the ad hoc signature are computed from the whole file.
+fn macho_sections(bytes: &[u8]) -> &[u8] {
+    const HEADER: usize = 32;
+    const LC_SEGMENT_64: usize = 0x19;
+    let word = |at: usize| {
+        let field = bytes[at..at + 4].try_into().expect("four bytes");
+        usize::try_from(u32::from_le_bytes(field)).expect("offset")
+    };
+    assert_eq!(word(0), 0xfeed_facf, "not a thin 64-bit Mach-O file");
+    let end = HEADER + word(20);
+    let mut command = HEADER;
+    while command < end {
+        let name = &bytes[command + 8..command + 24];
+        if word(command) == LC_SEGMENT_64 && name.starts_with(b"__LINKEDIT\0") {
+            let sections = &bytes[end..word(command + 40)];
+            assert!(!sections.is_empty(), "no code before `__LINKEDIT`");
+            return sections;
+        }
+        command += word(command + 4);
+    }
+    panic!("no `__LINKEDIT` segment");
 }
 
 #[test]
@@ -239,7 +273,6 @@ fn links_planted_for_the_module_files_are_not_followed() {
 
     let package = Package::new("links");
     let isolated = package.build(&[]);
-    let published = fs::read(package.binary()).expect("artifact");
     let directory = isolated.join("gen/rvm_root");
     let victim = package.path("victim");
     fs::write(&victim, "untouched").expect("victim");
@@ -248,6 +281,7 @@ fn links_planted_for_the_module_files_are_not_followed() {
     package.build(&[]);
     assert_eq!(fs::read_to_string(&victim).expect("victim"), "untouched");
 
+    let published = fs::read(package.binary()).expect("artifact");
     let outside = package.path("outside");
     fs::create_dir(&outside).expect("outside");
     fs::remove_dir_all(&directory).expect("remove modules");

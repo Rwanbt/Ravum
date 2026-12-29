@@ -55,8 +55,18 @@ Gain possible, relevé par le diagnostic préalable et non remesuré ici : 1,7 �
 2,2 s de `rustc` après édition à 100k, 6,1 s à froid. À traiter aussi : verrou sur
 les chemins stables, taille du cache, reproductibilité des binaires.
 
+## Reproductibilité selon la plateforme
+
+- Linux : deux builds du même instantané donnent le même exécutable.
+- macOS : seuls le code et les données sont comparés. La table de débogage nomme
+  les objets de `out/<pid>-<n>/`, donc l'UUID et la signature changent aussi.
+  Le fichier unique a le même défaut : constaté sous Linux en compilant Ledger
+  pour `aarch64-apple-darwin` (lien par `ld64.lld`), objets identiques mais
+  exécutables différents, avec et sans découpage.
+- Windows : non comparé (horodatage de l'éditeur de liens).
+
 ## Non vérifié
 
-- Windows et macOS : `NOT_RUN`.
+- Mesures de temps sous Windows et macOS : `NOT_RUN`.
 - `wasm32-wasip1` : `NOT_RUN` (cible absente). Les sources découpées du projet 10k
   compilent pour `wasm32-unknown-unknown`, sans exécution.
