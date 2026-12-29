@@ -40,7 +40,8 @@ pub enum Command {
         dsp_block: bool,
         /// `--sarif`: SARIF 2.1.0 on stdout instead of the human report (T19).
         sarif: bool,
-        /// `--facts`: also report operations that always fail when reached.
+        /// `--facts`: add the structured form of the `W-TYP-CERTAIN-PANIC`
+        /// warnings to the `--json` report.
         facts: bool,
     },
     Build {

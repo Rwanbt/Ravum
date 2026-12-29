@@ -12,12 +12,13 @@ use crate::util;
 
 /// What `--deny` accepts: the warning codes of `spec/language/diagnostics.md`,
 /// or every warning.
-const DENIABLE: [&str; 5] = [
+const DENIABLE: [&str; 6] = [
     "all",
     "warnings",
     "W-DEPRECATED",
     "W-OWN-UNUSED-VARIABLE",
     "W-RES-UNUSED-IMPORT",
+    "W-TYP-CERTAIN-PANIC",
 ];
 
 pub fn run(path: &Path, deny: &[String], json_output: bool) -> i32 {

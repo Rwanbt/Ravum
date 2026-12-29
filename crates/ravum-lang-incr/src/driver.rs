@@ -102,7 +102,9 @@ fn shift(d: &Diagnostic, from: Span, to_start: u32, file: u32) -> Diagnostic {
     d
 }
 
-/// A full check (no reuse): the reference the incremental one must equal.
+/// A full check (no reuse): the reference the incremental one must equal. Like
+/// [`check_incremental`], it reports no whole-program warning
+/// (`W-TYP-CERTAIN-PANIC`): the product paths use [`crate::package`].
 pub fn check_cold(src: &str) -> Vec<Diagnostic> {
     check_incremental(None, src).0
 }

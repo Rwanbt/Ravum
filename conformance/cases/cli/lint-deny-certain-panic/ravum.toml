@@ -1,0 +1,4 @@
+[package]
+name = "cli-lint-deny-certain-panic"
+version = "0.1.0"
+edition = "core-1.0"

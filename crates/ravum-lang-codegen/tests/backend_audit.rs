@@ -716,11 +716,17 @@ fn skip(label: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 fn generate_source(label: &str, source: &str) -> String {
-    checked_from_source(label, source, &GenOptions::default())
+    checked_from_source(label, source, &GenOptions::default(), false)
+}
+
+/// For a program written to panic on a constant: the checker warns about it
+/// (DIAG-1.11), and about nothing else.
+fn generate_panicking_source(label: &str, source: &str) -> String {
+    checked_from_source(label, source, &GenOptions::default(), true)
 }
 
 fn generate_source_with(label: &str, source: &str, options: &GenOptions) -> String {
-    checked_from_source(label, source, options)
+    checked_from_source(label, source, options, false)
 }
 
 /// The checker's diagnostic codes for a one-file package, for audits whose
@@ -765,7 +771,7 @@ fn checker_codes(label: &str, source: &str) -> Vec<String> {
     checked.diags.iter().map(|d| d.code.to_string()).collect()
 }
 
-fn checked_from_source(label: &str, source: &str, options: &GenOptions) -> String {
+fn checked_from_source(label: &str, source: &str, options: &GenOptions, panics: bool) -> String {
     let dir = TempDir::new(label);
     let manifest =
         format!("[package]\nname = \"{label}\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n");
@@ -798,7 +804,10 @@ fn checked_from_source(label: &str, source: &str, options: &GenOptions) -> Strin
         },
     );
     assert!(
-        checked.diags.is_empty(),
+        checked
+            .diags
+            .iter()
+            .all(|d| panics && d.code == ravum_lang_syntax::diag::CERTAIN_PANIC_CODE),
         "checker diagnostics for `{label}`:\n{}",
         checked.diags.render(&loaded.sources)
     );
@@ -5229,7 +5238,7 @@ fn audit_moving_an_element_at_a_literal_index_out_of_range_panics_at_run_time() 
             5,
         ),
     ] {
-        let code = generate_source(label, source);
+        let code = generate_panicking_source(label, source);
         let built = must_compile(&code, label);
         let (stdout, stderr, status) = run(&built.binary, &[]);
         assert_ne!(status, 0, "{label}: the program must panic");
@@ -5251,7 +5260,7 @@ fn audit_reinitialising_an_element_at_a_literal_index_out_of_range_panics_at_run
     if skip("audit_reinitialising_an_element_at_a_literal_index_out_of_range_panics_at_run_time") {
         return;
     }
-    let code = generate_source(
+    let code = generate_panicking_source(
         "reinit-out-of-range",
         r#"use std::io;
 fn value() -> String { io::println("value"); String::from("b") }

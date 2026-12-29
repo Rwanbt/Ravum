@@ -17,6 +17,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - `ravum-daemon` refuses a request line longer than 16 MiB (DEC-1226-2).
 
 ### Added
+- `W-TYP-CERTAIN-PANIC` (DIAG-1.11, DEC-1229-2): a warning, on by default, for
+  an operation on constants that always panics (division by zero, overflow,
+  array index out of bounds, false `requires`). Nothing is refused and no exit
+  code changes; `lint --deny` can fail on it. `check --facts --json` gives the
+  same findings in structured form.
 - An unknown variable, function, type, variant, field or method gets a note
   naming the one similar name usable there, when there is exactly one.
   Ownership diagnostics are now in English.
