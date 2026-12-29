@@ -1,0 +1,11 @@
+use std::io;
+
+fn take(s: String) effects(io) {
+    io::println(&s);
+}
+
+fn main() effects(io, alloc) {
+    let s = String::from("a");
+    take(s);
+    take(s);
+}
