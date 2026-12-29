@@ -1,7 +1,9 @@
 name: Performance regression guard
 
-# Two jobs, see benchmarks/perf-guard/README.md.
+# See benchmarks/perf-guard/README.md.
 #
+# * `changes` decides whether this change can alter a figure (tools/perf_scope.py).
+# * `perf-guard` is the only check meant to be required: it always reports.
 # * `figures` fails on any difference between deterministic figures (generated
 #   Rust bytes, runtime blocks, rustc invocations, reuse counters, diagnostics)
 #   and benchmarks/perf-guard/reference.json.
@@ -11,39 +13,43 @@ name: Performance regression guard
 on:
   push:
     branches: [main, dev]
-    paths:
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tools/perf_guard.py'
-      - 'tools/timings_gate.py'
-      - 'benchmarks/perf-guard/**'
-      - '.github/workflows/perf-regression.yml'
   pull_request:
-    branches: [main, dev]
-    paths:
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tools/perf_guard.py'
-      - 'tools/timings_gate.py'
-      - 'benchmarks/perf-guard/**'
-      - '.github/workflows/perf-regression.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 
 concurrency:
-  group: perf-regression-${{ github.ref }}
+  # One group per push: a pending run of a code push must never be replaced by a later one.
+  group: perf-regression-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  changes:
+    name: detect whether figures can change
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.scope.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compare with the base
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 tools/perf_scope.py decide --event "$EVENT" --base "$BASE_SHA" --head HEAD
   figures:
     name: deterministic figures vs committed reference
+    needs: changes
+    # Also runs when `changes` failed and left no answer.
+    if: ${{ !cancelled() && needs.changes.outputs.needed != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -89,7 +95,8 @@ jobs:
 
   times:
     name: base vs head times (informational)
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.needed != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -143,3 +150,21 @@ jobs:
           path: target/perf-times
           if-no-files-found: warn
           retention-days: 30
+
+  perf-guard:
+    name: perf-guard
+    needs: [changes, figures]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verdict
+        env:
+          DETECTION: ${{ needs.changes.result }}
+          NEEDED: ${{ needs.changes.outputs.needed }}
+          FIGURES: ${{ needs.figures.result }}
+        run: python3 tools/perf_scope.py gate --detection "$DETECTION" --needed "$NEEDED" --figures "$FIGURES"
