@@ -3758,12 +3758,8 @@ impl<'a> FnLower<'a> {
 
     fn const_value(&mut self, ty: Ty, v: &ConstValue) -> R<Local> {
         match v {
-            ConstValue::Int(n) => {
-                if ty == Ty::U128 && *n < 0 {
-                    return unsupported("u128 const above i128::MAX (semantic fact is lossy)");
-                }
-                self.int_const(ty, *n)
-            }
+            // A `u128` above `i128::MAX` is held as its bits.
+            ConstValue::Int(n) => self.int_const(ty, *n),
             ConstValue::Bool(b) => {
                 let l = self.new_local(Ty::Bool);
                 self.emit(Inst::Const {
