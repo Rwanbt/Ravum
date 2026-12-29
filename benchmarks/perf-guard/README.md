@@ -2,6 +2,17 @@
 
 Run by `.github/workflows/perf-regression.yml`. Linux only.
 
+## When it runs, and the required check
+
+The workflow starts on every pull request and on every push to `main` and `dev`.
+`tools/perf_scope.py` skips the figures only when every changed path is under
+`docs/` or is a `.md` file at the repository root; an error, a missing base or
+any other path runs them. Extend that list only for paths that can never alter a
+figure.
+
+`perf-guard` is the single check to require in branch protection: it is green
+when the figures passed, or when detection succeeded with nothing to verify.
+The times job is not part of it.
 ## Deterministic figures (fails the job)
 
 ```bash
