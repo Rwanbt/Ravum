@@ -270,6 +270,8 @@ digest, `MAX_LOCKFILE_SIZE = 1 MiB`. Non-UTF-8 sources are `E-IO-INVALID-UTF8`.
 
 * Generated Rust: `<package>/.ravum/gen/main.rs` (tests: `gen/tests.rs`);
   `--emit-rust FILE` writes the generated file at the explicit path instead.
+  `rustc` compiles the same program cut into one file per module,
+  `.ravum/build/<identity>/gen/rvm_root/m<n>.rs`; its messages name those files.
 * Binaries: `<package>/.ravum/bin/<name>[.exe]`; library packages build with
   `--crate-type lib` into `<package>/.ravum/lib/<name>.rlib`. Test runners are
   `<package>/.ravum/bin/<name>-tests[.exe]`.
