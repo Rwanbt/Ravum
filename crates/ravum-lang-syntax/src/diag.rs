@@ -149,12 +149,30 @@ fn excerpt(text: &str, at: usize) -> (String, usize) {
 #[derive(Debug, Default, Clone)]
 pub struct DiagnosticBag {
     diags: Vec<Diagnostic>,
-    /// Diagnostics stored per file, to enforce [`DIAGNOSTIC_BUDGET`]: all of
-    /// them, and those that are not errors.
-    per_file: std::collections::BTreeMap<FileId, (usize, usize)>,
+    /// Diagnostics stored per file, to enforce [`DIAGNOSTIC_BUDGET`].
+    per_file: std::collections::BTreeMap<FileId, Stored>,
     /// Diagnostics not stored because their file's budget was exhausted, with
     /// the position of the first one, the errors and the others.
-    omitted: std::collections::BTreeMap<FileId, (Span, usize, usize)>,
+    omitted: std::collections::BTreeMap<FileId, Omitted>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Stored {
+    all: usize,
+    /// Those that are not errors.
+    others: usize,
+    /// Those of [`CERTAIN_PANIC_CODE`], which give up their place.
+    yielding: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Omitted {
+    at: Span,
+    errors: usize,
+    others: usize,
+    /// Where the marker of this file was last seen, so that counting one more
+    /// diagnostic does not search the list.
+    marker: usize,
 }
 
 impl DiagnosticBag {
@@ -177,23 +195,29 @@ impl DiagnosticBag {
         }
         let file = d.span.file;
         let error = d.severity == Severity::Error;
-        let (stored, others) = self.per_file.entry(file).or_default();
-        if *stored >= DIAGNOSTIC_BUDGET {
-            if d.code == CERTAIN_PANIC_CODE {
+        let certain = d.code == CERTAIN_PANIC_CODE;
+        let stored = self.per_file.entry(file).or_default();
+        if stored.all >= DIAGNOSTIC_BUDGET {
+            if certain {
                 return;
             }
-            let yielding = self
-                .diags
-                .iter()
-                .rposition(|d| d.span.file == file && d.code == CERTAIN_PANIC_CODE);
-            if let Some(index) = yielding {
-                *others -= usize::from(error);
-                self.diags.remove(index);
-                bound(&mut d);
-                self.diags.push(d);
-                return;
+            if stored.yielding > 0 {
+                let found = self
+                    .diags
+                    .iter()
+                    .rposition(|d| d.span.file == file && d.code == CERTAIN_PANIC_CODE);
+                if let Some(index) = found {
+                    stored.yielding -= 1;
+                    stored.others -= usize::from(error);
+                    self.diags.remove(index);
+                    bound(&mut d);
+                    self.diags.push(d);
+                    return;
+                }
+                // `sort` merged identical ones.
+                stored.yielding = 0;
             }
-            let evicted = if error && *others > 0 {
+            let evicted = if error && stored.others > 0 {
                 self.diags
                     .iter()
                     .rposition(|d| d.span.file == file && d.severity != Severity::Error)
@@ -204,12 +228,13 @@ impl DiagnosticBag {
                 self.add_omitted(d.span, usize::from(error), usize::from(!error));
                 return;
             };
-            *others -= 1;
+            stored.others -= 1;
             let warning = self.diags.remove(index);
             self.add_omitted(warning.span, 0, 1);
         } else {
-            *stored += 1;
-            *others += usize::from(!error);
+            stored.all += 1;
+            stored.others += usize::from(!error);
+            stored.yielding += usize::from(certain);
         }
         bound(&mut d);
         self.diags.push(d);
@@ -219,7 +244,7 @@ impl DiagnosticBag {
     pub fn accepts_error(&self, file: FileId) -> bool {
         self.per_file
             .get(&file)
-            .is_none_or(|(stored, others)| *stored < DIAGNOSTIC_BUDGET || *others > 0)
+            .is_none_or(|stored| stored.all < DIAGNOSTIC_BUDGET || stored.others > 0)
     }
 
     /// Records diagnostics of the file of `span` that are not stored.
@@ -227,22 +252,34 @@ impl DiagnosticBag {
         if errors + others == 0 {
             return;
         }
-        let entry = self.omitted.entry(span.file).or_insert((span, 0, 0));
-        entry.1 += errors;
-        entry.2 += others;
-        let (at, errors, others) = *entry;
+        let entry = self.omitted.entry(span.file).or_insert(Omitted {
+            at: span,
+            errors: 0,
+            others: 0,
+            marker: usize::MAX,
+        });
+        entry.errors += errors;
+        entry.others += others;
         let message = format!(
-            "{BUDGET_PREFIX}{} more not reported ({errors} errors, {others} warnings)",
-            errors + others
+            "{BUDGET_PREFIX}{} more not reported ({} errors, {} warnings)",
+            entry.errors + entry.others,
+            entry.errors,
+            entry.others
         );
-        match self
-            .diags
-            .iter_mut()
-            .rev()
-            .find(|d| d.span.file == at.file && Self::is_budget_marker(d))
-        {
+        let file = entry.at.file;
+        let is_marker = |d: &Diagnostic| d.span.file == file && Self::is_budget_marker(d);
+        if !self.diags.get(entry.marker).is_some_and(is_marker) {
+            entry.marker = self
+                .diags
+                .iter()
+                .rposition(is_marker)
+                .unwrap_or(self.diags.len());
+        }
+        match self.diags.get_mut(entry.marker) {
             Some(marker) => marker.message = message,
-            None => self.diags.push(Diagnostic::error(BUDGET_CODE, at, message)),
+            None => self
+                .diags
+                .push(Diagnostic::error(BUDGET_CODE, entry.at, message)),
         }
     }
 
@@ -263,7 +300,12 @@ impl DiagnosticBag {
 
     /// Number of diagnostics received, stored or not.
     pub fn reported(&self) -> usize {
-        self.diags.len() + self.omitted.values().map(|(_, e, o)| e + o).sum::<usize>()
+        self.diags.len()
+            + self
+                .omitted
+                .values()
+                .map(|o| o.errors + o.others)
+                .sum::<usize>()
     }
 
     pub fn error(&mut self, code: impl Into<String>, span: Span, message: impl Into<String>) {

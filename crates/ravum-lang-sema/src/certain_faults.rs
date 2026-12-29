@@ -15,6 +15,12 @@
 //! `loop`, a `break`/`continue`, an expression of type `!`). `async fn` bodies
 //! are not read: they only run when awaited.
 //!
+//! The work is bounded. The walk visits each expression a fixed number of times;
+//! only `requires` clauses are re-evaluated per call, and each call has a budget
+//! of [`REQUIRES_BUDGET`] units for them: once it is spent, nothing is reported
+//! for that call. Messages are built only for the faults that are kept, at most
+//! [`DIAGNOSTIC_BUDGET`] per file.
+//!
 //! The pass is a pure function of a complete [`CheckedProgram`]. An incremental
 //! check runs it after merging the reused facts and never caches its warnings:
 //! they depend on the clauses and constants of other items.
@@ -22,13 +28,19 @@
 use crate::facts::{BindingId, CallTarget, CheckedProgram, Resolution};
 use crate::types::Type;
 use ravum_lang_syntax::ast::{
-    BinOp, Block, CompoundOp, Expr, ExprKind, FnItem, Item, ItemKind, NodeId, PatKind, PathRoot,
-    StmtKind, UnOp,
+    BinOp, Block, CompoundOp, ContractKind, Expr, ExprKind, FnItem, Item, ItemKind, NodeId,
+    PatKind, PathRoot, StmtKind, UnOp,
 };
-use ravum_lang_syntax::diag::{DiagnosticBag, CERTAIN_PANIC_CODE};
+use ravum_lang_syntax::diag::{DiagnosticBag, CERTAIN_PANIC_CODE, DIAGNOSTIC_BUDGET};
 use ravum_lang_syntax::span::Span;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+
+/// Work spent on the `requires` of one call: one unit per contract looked at and
+/// per node of a clause evaluated, plus one per 64 bytes of each name compared.
+pub const REQUIRES_BUDGET: usize = 256;
+/// Longest clause text or function name quoted in a message, in characters.
+const QUOTE_BUDGET: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FaultKind {
@@ -76,7 +88,51 @@ pub fn warn(checked: &CheckedProgram, diags: &mut DiagnosticBag) {
     diags.sort();
 }
 
-/// The facts of every function body, ordered by `(file, start, kind)`.
+/// A fault before its message is built.
+struct Found<'a> {
+    kind: FaultKind,
+    span: Span,
+    function: &'a str,
+    detail: Detail<'a>,
+}
+
+enum Detail<'a> {
+    Operation(Type),
+    Index { index: i128, len: usize },
+    Requires { callee: &'a str, clause: &'a str },
+}
+
+impl Found<'_> {
+    fn build(self) -> CertainFault {
+        let message = match self.detail {
+            Detail::Operation(ty) => operation_message(self.kind, &ty),
+            Detail::Index { index, len } => {
+                format!("index {index} is out of bounds for an array of length {len}")
+            }
+            Detail::Requires { callee, clause } => format!(
+                "`{}` requires {}, false for these arguments",
+                quote(callee),
+                quote(clause)
+            ),
+        };
+        CertainFault {
+            kind: self.kind,
+            span: self.span,
+            function: self.function.to_string(),
+            message,
+        }
+    }
+}
+
+fn quote(text: &str) -> std::borrow::Cow<'_, str> {
+    match text.char_indices().nth(QUOTE_BUDGET) {
+        Some((end, _)) => format!("{}...", &text[..end]).into(),
+        None => text.into(),
+    }
+}
+
+/// The facts of every function body, ordered by `(file, start, kind)`: the
+/// first [`DIAGNOSTIC_BUDGET`] of each file.
 pub fn certain_faults(checked: &CheckedProgram) -> Vec<CertainFault> {
     let mut functions = BTreeMap::new();
     let mut constants = BTreeMap::new();
@@ -94,13 +150,22 @@ pub fn certain_faults(checked: &CheckedProgram) -> Vec<CertainFault> {
             function: &item.name.name,
             locals: BTreeMap::new(),
             memo: &memo,
+            budget: Cell::new(0),
             open: true,
             out: &mut out,
         }
         .block(&functions[id].body);
     }
     out.sort_by_key(|f| (f.span.file, f.span.start, f.kind));
-    out
+    let (mut file, mut kept) = (None, 0);
+    out.retain(|f| {
+        if file != Some(f.span.file) {
+            (file, kept) = (Some(f.span.file), 0);
+        }
+        kept += 1;
+        kept <= DIAGNOSTIC_BUDGET
+    });
+    out.into_iter().map(Found::build).collect()
 }
 
 fn collect<'a>(
@@ -184,9 +249,11 @@ struct Walk<'a, 'o> {
     /// Values of `const` initializers and `&&`/`||` chains, shared by all
     /// bodies.
     memo: &'o RefCell<BTreeMap<NodeId, Option<Value>>>,
+    /// What is left of the budget of the call whose clauses are evaluated.
+    budget: Cell<usize>,
     /// False once a construct may have jumped over the code that follows.
     open: bool,
-    out: &'o mut Vec<CertainFault>,
+    out: &'o mut Vec<Found<'a>>,
 }
 
 impl<'a> Walk<'a, '_> {
@@ -359,6 +426,20 @@ impl<'a> Walk<'a, '_> {
         value
     }
 
+    /// Take `units` of the budget; false when it does not hold them.
+    fn spend(&self, units: usize) -> bool {
+        match self.budget.get().checked_sub(units) {
+            Some(left) => {
+                self.budget.set(left);
+                true
+            }
+            None => {
+                self.budget.set(0);
+                false
+            }
+        }
+    }
+
     fn operation(
         &mut self,
         span: Span,
@@ -380,7 +461,7 @@ impl<'a> Walk<'a, '_> {
         };
         if let Outcome::Fails(kind) = binary(op, width, int(left), Some(right)) {
             if let Some(ty) = self.int_type(lhs) {
-                self.report(kind, span, operation_message(kind, &ty));
+                self.report(kind, span, Detail::Operation(ty));
             }
         }
     }
@@ -388,7 +469,7 @@ impl<'a> Walk<'a, '_> {
     fn overflow(&mut self, span: Span, operand: &Expr) {
         if let Some(ty) = self.int_type(operand) {
             let kind = FaultKind::ArithmeticOverflow;
-            self.report(kind, span, operation_message(kind, &ty));
+            self.report(kind, span, Detail::Operation(ty));
         }
     }
 
@@ -396,13 +477,10 @@ impl<'a> Walk<'a, '_> {
         let Some(len) = self.array_len(base) else {
             return;
         };
-        if let Some(Value::Int(i, _)) = self.value(index, None) {
-            if i >= 0 && i as u128 >= len as u128 {
-                self.report(
-                    FaultKind::IndexOutOfBounds,
-                    span,
-                    format!("index {i} is out of bounds for an array of length {len}"),
-                );
+        if let Some(Value::Int(index, _)) = self.value(index, None) {
+            if index >= 0 && index as u128 >= len as u128 {
+                let detail = Detail::Index { index, len };
+                self.report(FaultKind::IndexOutOfBounds, span, detail);
             }
         }
     }
@@ -427,21 +505,22 @@ impl<'a> Walk<'a, '_> {
         let Some(CallTarget::UserFn { item }) = self.checked.facts.calls.get(&call.id) else {
             return;
         };
-        let (Some(callee), Some(sig)) = (
+        let (Some(&callee), Some(sig)) = (
             self.functions.get(item),
             self.checked.facts.fn_sigs.get(item),
         ) else {
             return;
         };
-        if callee.is_async || sig.receiver.is_some() || sig.params.len() != args.len() {
+        if callee.is_async
+            || callee.contracts.is_empty()
+            || sig.receiver.is_some()
+            || sig.params.len() != args.len()
+        {
             return;
         }
-        let mut clauses = callee
-            .contracts
-            .iter()
-            .filter(|c| c.kind == ravum_lang_syntax::ast::ContractKind::Requires)
-            .peekable();
-        if clauses.peek().is_none() {
+        self.budget.set(REQUIRES_BUDGET);
+        // Binding the parameters compares their names.
+        if !sig.params.iter().all(|p| self.spend(name_cost(&p.name))) {
             return;
         }
         let env: BTreeMap<&str, Option<Value>> = sig
@@ -450,27 +529,29 @@ impl<'a> Walk<'a, '_> {
             .zip(args)
             .map(|(p, a)| (p.name.as_str(), self.value(a, None)))
             .collect();
-        for clause in clauses {
-            if self.value(&clause.expr, Some(&env)) == Some(Value::Bool(false)) {
-                self.report(
-                    FaultKind::RequiresFalse,
-                    call.span,
-                    format!(
-                        "`{}` requires {}, false for these arguments",
-                        sig.name, clause.text
-                    ),
-                );
+        for clause in &callee.contracts {
+            if !self.spend(1) {
+                return;
+            }
+            if clause.kind == ContractKind::Requires
+                && self.value(&clause.expr, Some(&env)) == Some(Value::Bool(false))
+            {
+                let detail = Detail::Requires {
+                    callee: &callee.name.name,
+                    clause: &clause.text,
+                };
+                self.report(FaultKind::RequiresFalse, call.span, detail);
                 return;
             }
         }
     }
 
-    fn report(&mut self, kind: FaultKind, span: Span, message: String) {
-        self.out.push(CertainFault {
+    fn report(&mut self, kind: FaultKind, span: Span, detail: Detail<'a>) {
+        self.out.push(Found {
             kind,
             span,
-            function: self.function.to_string(),
-            message,
+            function: self.function,
+            detail,
         });
     }
 
@@ -497,6 +578,9 @@ impl<'a> Walk<'a, '_> {
     /// evaluation fails. `clause` gives the parameters of the contract clause
     /// being evaluated, which hide every other name.
     fn value(&self, expr: &Expr, clause: Option<&BTreeMap<&str, Option<Value>>>) -> Option<Value> {
+        if clause.is_some() && !self.spend(1) {
+            return None;
+        }
         match &expr.kind {
             ExprKind::Int { value, .. } => {
                 let width = Width::of(&self.int_type(expr)?);
@@ -507,6 +591,9 @@ impl<'a> Walk<'a, '_> {
             ExprKind::Path(path) => {
                 if let Some(env) = clause {
                     if let (PathRoot::Plain, [segment]) = (&path.root, &path.segments[..]) {
+                        if !self.spend(name_cost(&segment.name.name)) {
+                            return None;
+                        }
                         if let Some(value) = env.get(segment.name.name.as_str()) {
                             return *value;
                         }
@@ -576,6 +663,11 @@ impl<'a> Walk<'a, '_> {
         self.memo.borrow_mut().insert(expr.id, value);
         value
     }
+}
+
+/// Units charged for comparing `name`.
+fn name_cost(name: &str) -> usize {
+    1 + name.len() / 64
 }
 
 fn operation_message(kind: FaultKind, ty: &Type) -> String {

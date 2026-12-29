@@ -64,6 +64,12 @@ exécuté : le panic à l'exécution est conforme à EXPR-3.1/3.2/7.6. Critère
 
 ## Coût
 
+Le travail est borné (DIAG-1.11). Le parcours visite chaque expression un nombre
+fixe de fois. Seules les clauses `requires` sont réévaluées à chaque appel : 256
+unités par appel, puis silence, à l'identique en vérification complète ou
+incrémentale. Les messages ne sont construits que pour les 100 premières fautes
+de chaque fichier, donc `facts` s'arrête là aussi.
+
 La passe parcourt chaque corps d'un programme sans erreur, y compris les corps
 réutilisés par la vérification incrémentale : ses avertissements ne sont pas mis
 en cache. Mesures : message du commit.

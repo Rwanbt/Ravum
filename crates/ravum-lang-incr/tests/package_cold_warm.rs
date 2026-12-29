@@ -722,6 +722,11 @@ fn certain_faults_of_a_warm_check_equal_a_full_one() {
         reused += stats.reused_bodies;
     }
     assert!(reused > 0, "no body was reused");
+
+    // Past the budget of its call, a false clause stays silent, warm or cold.
+    let long = "    requires n > 0\n".repeat(100) + "    requires n > 5\n";
+    let (found, _, _) = run(&base.replace("    requires n > 0\n", &long), Some(&state));
+    assert_eq!(found, 0);
 }
 
 #[test]
