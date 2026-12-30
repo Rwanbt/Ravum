@@ -2646,6 +2646,10 @@ pub const UI_RUNTIME: &str = ravum_lang_sema::ui_runtime::RUST_SOURCE;
 pub const UI_PRELUDE: &str = concat!(include_str!("ui_node.rs"), include_str!("ui_prelude.rs"));
 pub(crate) const UI_NODE: &str = include_str!("ui_node.rs");
 
+/// STD-10.10/10.11, appended only for a program that calls `Vec::insert` or
+/// `Vec::remove`.
+pub(crate) const VEC_PRELUDE: &str = include_str!("vec_prelude.rs");
+
 /// STD-3.8..3.20, appended only for a program that calls one of these
 /// operations, so that the others carry none of it.
 pub(crate) const DURABLE_PRELUDE: &str = concat!(

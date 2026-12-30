@@ -1,0 +1,8 @@
+{
+  "id": "types/vec-sort-text",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-CMP"
+  ],
+  "notes": "STD-10.9: `sort` takes the element types of `<`; text has no exposed order."
+}

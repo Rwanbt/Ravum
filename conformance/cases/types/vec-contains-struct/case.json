@@ -1,0 +1,8 @@
+{
+  "id": "types/vec-contains-struct",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-EQ"
+  ],
+  "notes": "STD-10.12: `contains` is not defined on aggregates."
+}

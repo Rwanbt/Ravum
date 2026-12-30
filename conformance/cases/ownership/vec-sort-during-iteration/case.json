@@ -1,0 +1,8 @@
+{
+  "id": "ownership/vec-sort-during-iteration",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-OWN-BORROW-CONFLICT"
+  ],
+  "notes": "OWN-6.13: the vector stays borrowed for the whole loop."
+}

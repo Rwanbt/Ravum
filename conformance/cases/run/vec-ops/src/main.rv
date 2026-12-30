@@ -1,0 +1,100 @@
+use std::io;
+
+struct Item { id: i64, name: String }
+struct Bag { items: Vec<String> }
+
+fn show(v: &Vec<i64>) {
+    let mut i: usize = 0;
+    while i < v.len() {
+        io::println(v[i].to_string().as_str());
+        i += 1;
+    }
+}
+
+fn shows(v: &Vec<String>) {
+    let mut i: usize = 0;
+    while i < v.len() {
+        io::println(v[i].as_str());
+        i += 1;
+    }
+}
+
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    v.push(3);
+    v.push(-1);
+    v.push(2);
+    let end = v.len();
+    v.insert(end, 9);
+    v.insert(0, 5);
+    v.sort();
+    show(&v);
+    let last = v.len() - 1;
+    let r = v.remove(last);
+    io::println(r.to_string().as_str());
+    let two: i64 = 2;
+    let no: i64 = 42;
+    io::println(v.contains(&two).to_string().as_str());
+    io::println(v.contains(&no).to_string().as_str());
+
+    let z: f64 = 0.0;
+    let mut f: Vec<f64> = Vec::new();
+    f.push(z / z);
+    f.push(1.0);
+    f.push(-z);
+    f.push(z);
+    f.push(-1.0);
+    f.sort();
+    let mut i: usize = 0;
+    while i < f.len() {
+        io::println(f[i].to_string().as_str());
+        i += 1;
+    }
+    let n = z / z;
+    io::println(f.contains(&n).to_string().as_str());
+    io::println(f.contains(&z).to_string().as_str());
+
+    let mut w: Vec<i128> = Vec::new();
+    w.push(5);
+    w.push(-7);
+    w.insert(1, 100);
+    w.sort();
+    let m: i128 = -7;
+    io::println(w.contains(&m).to_string().as_str());
+    let x = w.remove(0);
+    io::println(x.to_string().as_str());
+
+    let mut s: Vec<u8> = Vec::new();
+    s.push(200);
+    s.push(3);
+    s.sort();
+    io::println(s[0].to_string().as_str());
+    let mut c: Vec<char> = Vec::new();
+    c.push('b');
+    c.push('a');
+    c.sort();
+    io::println(c[0].to_string().as_str());
+
+    let mut bag = Bag { items: Vec::new() };
+    bag.items.push(String::from("b"));
+    bag.items.insert(0, String::from("a"));
+    let key = String::from("b");
+    io::println(bag.items.contains(&key).to_string().as_str());
+    let taken = bag.items.remove(0);
+    io::println(taken.as_str());
+    shows(&bag.items);
+
+    let mut items: Vec<Item> = Vec::new();
+    items.push(Item { id: 1, name: String::from("one") });
+    items.insert(0, Item { id: 2, name: String::from("two") });
+    let got = items.remove(1);
+    io::println(got.name.as_str());
+    io::println(items[0].name.as_str());
+
+    let mut grid: Vec<Vec<i64>> = Vec::new();
+    grid.push(Vec::new());
+    grid[0].insert(0, 4);
+    grid[0].insert(0, 8);
+    grid[0].sort();
+    show(&grid[0]);
+}

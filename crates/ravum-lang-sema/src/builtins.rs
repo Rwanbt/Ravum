@@ -1219,7 +1219,12 @@ pub enum MethodSelfKind {
 pub fn builtin_method_takes_exclusive_receiver(kind: MethodSelfKind, name: &str) -> bool {
     match kind {
         MethodSelfKind::String => matches!(name, "push_str" | "push"),
-        MethodSelfKind::Vec => matches!(name, "push" | "pop" | "clear"),
+        MethodSelfKind::Vec => {
+            matches!(
+                name,
+                "push" | "pop" | "clear" | "sort" | "insert" | "remove"
+            )
+        }
         MethodSelfKind::Map => matches!(name, "insert" | "remove" | "get_mut"),
         MethodSelfKind::Arena => matches!(name, "insert" | "remove" | "get_mut"),
         _ => false,
@@ -1646,6 +1651,18 @@ pub static BUILTIN_METHODS: &[BuiltinMethodSig] = &[
     method!(VEC_KINDS, "push", "Vec::push", ["T"], "()", ALLOC),
     method!(VEC_KINDS, "pop", "Vec::pop", [], "Option<T>", PURE),
     method!(VEC_KINDS, "clear", "Vec::clear", [], "()", PURE),
+    // STD-10.9..10.12. `sort` and `contains` restrict `T` in the checker.
+    method!(VEC_KINDS, "sort", "Vec::sort", [], "()", ALLOC),
+    method!(
+        VEC_KINDS,
+        "insert",
+        "Vec::insert",
+        ["usize", "T"],
+        "()",
+        ALLOC
+    ),
+    method!(VEC_KINDS, "remove", "Vec::remove", ["usize"], "T", PURE),
+    method!(VEC_KINDS, "contains", "Vec::contains", ["&T"], "bool", PURE),
     method!(VEC_KINDS, "clone", "Vec::clone", [], "Vec<T>", ALLOC),
     // OWN-6.14: structural clones, resolved by the checker (no receiver kind:
     // never found by name lookup). `Clone::copy` is the clone of a type

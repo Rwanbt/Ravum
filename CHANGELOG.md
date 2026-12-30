@@ -8,6 +8,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- `Vec`: `sort` (stable, NaN last), `insert`, `remove` and `contains`
+  (STD-10.9..10.13, DEC-1229-3). STD-10.8 no longer lists them as absent.
+  IR `ravum-ir-1.30`.
 - `std::fs`: `write_atomic`, `append_string`, `rename`, `remove_file` and
   `create_dir` (STD-3.8..3.20, DEC-1229-3). Directory synchronisation is Unix
   only; power loss is not tested. A replaced file never gets more access than

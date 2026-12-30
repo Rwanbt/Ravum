@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the IR contract. Any change to the data model or to the
 /// semantics of an operation bumps it; a consumer refuses an unknown version.
-pub const IR_VERSION: &str = "ravum-ir-1.29";
+pub const IR_VERSION: &str = "ravum-ir-1.30";
 
 /// Scalar types of IR v1. `isize`/`usize` are 64-bit (the only supported
 /// targets are 64-bit).
@@ -408,11 +408,44 @@ pub enum HeapOp {
     /// word `b`; equal keys share one handle. The maps of `i128`/`u128` keys
     /// (`MapNew` codes 3 and 4) take such handles.
     WideKey,
+    /// IR v1.30 (STD-10.9): stable ascending sort of the vector `a`, whose
+    /// elements `b` describes (a [`SortKey`] code).
+    VecSort,
+    /// IR v1.30 (STD-10.10): move the last element of `a` to index `b`
+    /// (`index out of bounds` against the length without it).
+    VecInsertLast,
+    /// IR v1.30 (STD-10.11): take element `b` out of `a`, keeping the order
+    /// of the others; its word is the result.
+    VecRemove,
+}
+
+/// How [`HeapOp::VecSort`] reads an element word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortKey {
+    Signed,
+    /// Unsigned integers and `char`.
+    Unsigned,
+    F32,
+    F64,
+    /// The word is the handle of the two words of an `i128`.
+    Signed128,
+    Unsigned128,
+}
+
+impl SortKey {
+    pub const ALL: [SortKey; 6] = [
+        SortKey::Signed,
+        SortKey::Unsigned,
+        SortKey::F32,
+        SortKey::F64,
+        SortKey::Signed128,
+        SortKey::Unsigned128,
+    ];
 }
 
 impl HeapOp {
     /// Every operation, in declaration order (`op as u32` is its index).
-    pub const ALL: [HeapOp; 35] = [
+    pub const ALL: [HeapOp; 38] = [
         HeapOp::StrNew,
         HeapOp::StrClone,
         HeapOp::StrPush,
@@ -448,6 +481,9 @@ impl HeapOp {
         HeapOp::StrToUpper,
         HeapOp::VecClear,
         HeapOp::WideKey,
+        HeapOp::VecSort,
+        HeapOp::VecInsertLast,
+        HeapOp::VecRemove,
     ];
 }
 
@@ -1982,7 +2018,7 @@ mod heap_op_tests {
         for (i, op) in HeapOp::ALL.iter().enumerate() {
             assert_eq!(*op as usize, i, "{op:?}");
         }
-        assert_eq!(HeapOp::WideKey as usize + 1, HeapOp::ALL.len());
+        assert_eq!(HeapOp::VecRemove as usize + 1, HeapOp::ALL.len());
         assert!(HeapOp::ALL.len() < 64);
     }
 }

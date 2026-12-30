@@ -1,0 +1,12 @@
+{
+  "id": "effects/vec-edit-refused-under-rt",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "STD-10.13: `remove` declares no effect but can trap, so `rt` refuses it."
+}

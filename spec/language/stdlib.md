@@ -455,6 +455,10 @@ impl<T> Vec<T> {
     pub fn push(&mut self, x: T) effects(alloc)
     pub fn pop(&mut self) -> Option<T> effects()
     pub fn clear(&mut self) effects()
+    pub fn sort(&mut self) effects(alloc)          // T : entier, f32, f64, char (STD-10.9)
+    pub fn insert(&mut self, i: usize, x: T) effects(alloc)
+    pub fn remove(&mut self, i: usize) -> T effects()
+    pub fn contains(&self, x: &T) -> bool effects() // T : entier, f32, f64, bool, char, String (STD-10.12)
     pub fn clone(&self) -> Vec<T> effects(alloc)   // disponible seulement si T est clonable (OWN-6.14)
     pub fn as_slice(&self) -> &[T] effects()       // vue &[T] utilisable dans l'instruction
 }
@@ -474,7 +478,12 @@ impl<T> [T] /* via &[T] */ {
 | STD-10.5 | `v[i]` exige `i: usize`, panic si `i >= len` ; lire un `T` non-`Copy` en valeur est `E-OWN-PARTIAL-MOVE` ([`types.md`](types.md) TYP-9.3). | MUST |
 | STD-10.6 | `&[T]` offre `len`, `is_empty` et `s[i]` (lecture, panic hors bornes) ; obtenue par coercition `&[T; N] → &[T]` en argument. | MUST |
 | STD-10.7 | `as_slice()` rend une `&[T]` empruntée, utilisable dans l'instruction (argument, indexation, `len`) et **non stockable** (OWN-6). C'est le **seul** moyen d'obtenir une `&[T]` depuis un `Vec` ; il n'existe **aucune** coercition `&Vec<T> → &[T]`. | MUST |
-| STD-10.8 | **Aucune autre méthode** : pas de `get`, `insert`, `remove`, `retain`, `iter`, `map`, `filter`, `sort`, `contains`, `extend`, `truncate`, `resize`, `reverse`, `dedup`, `first`, `last`. | MUST |
+| STD-10.8 | **Aucune autre méthode** : pas de `get`, `retain`, `iter`, `map`, `filter`, `sort_by`, `binary_search`, `extend`, `truncate`, `resize`, `reverse`, `dedup`, `first`, `last` (`E-RES-UNKNOWN`). Amendé par DEC-1229-3 (lot 8) : `sort`, `insert`, `remove` et `contains` sortent de cette liste (STD-10.9 à STD-10.13). | MUST |
+| STD-10.9 | `sort()` trie en place, par ordre croissant et de façon **stable**. `T` est un entier, `f32`, `f64` ou `char` (les types de `<`, TYP-7.4) ; sinon `E-TYP-CMP` (texte, `bool`, agrégats). Flottants : `-0.0` et `0.0` sont égaux et gardent leur ordre relatif ; **tout NaN**, quel que soit son signe, est placé après tous les nombres, les NaN gardant leur ordre relatif. Effet `alloc`. Coût O(n log n) comparaisons et au plus O(n) mémoire temporaire. | MUST |
+| STD-10.10 | `insert(i, x)` place `x` (déplacé si mobile) à l'indice `i`, les éléments d'indice `>= i` reculant d'un rang dans le même ordre ; `i == len` ajoute en fin. `i > len` : panic `index out of bounds: the len is {len} but the index is {i}`, avec fichier et ligne Ravum ; le vecteur n'est alors plus observable. Effet `alloc`. Coût O(len - i), capacité amortie comme `push`. | MUST |
+| STD-10.11 | `remove(i)` retire l'élément d'indice `i` et le **rend** (déplacé, jamais cloné) ; les suivants avancent d'un rang dans le même ordre. `i >= len` : même panic que STD-10.10. Aucun effet déclaré (trap d'indice, EFF-6.4). Coût O(len - i). | MUST |
+| STD-10.12 | `contains(x)` rend `true` si un élément est égal à `*x` au sens de `==` (TYP-7.3) : un NaN n'est jamais trouvé, `-0.0` trouve `0.0`. `T` est un entier, `f32`, `f64`, `bool`, `char` ou `String` ; sinon `E-TYP-EQ`. Ni déplacement ni effet. Coût : parcours linéaire. | MUST |
+| STD-10.13 | `sort`, `insert` et `remove` prennent `&mut self` : ils agissent sur la place désignée (variable, champ, élément), jamais sur une copie, et sont refusés pendant un emprunt du vecteur (OWN-6.13, `E-OWN-BORROW-CONFLICT`) ; comme pour `push`, un argument ne peut pas relire le vecteur (`let n = v.len(); v.insert(n, x)`). Sous `rt`, les trois sont `E-EFF-PROFILE` (allocation ou trap) et `contains` est permis. Les moteurs donnent la même sortie et le même panic ; comme pour `push` et `pop`, l'interpréteur et le JIT refusent explicitement, à la compilation, ce qu'ils ne savent pas abaisser (vecteur de ressources hôtes). | MUST |
 
 ```rv
 // POSITIF (tiré de examples/dsp-gain-iir)
@@ -500,6 +509,8 @@ fn main() {
 fn f(v: Vec<Sender<i64>>) -> Vec<Sender<i64>> { return v.clone(); }
 // NÉGATIF — E-RES-UNKNOWN (méthode absente)
 fn g(v: Vec<i32>) -> Option<i32> { return v.get(0); }
+// NÉGATIF — E-TYP-CMP (pas d'ordre sur le texte, STD-10.9)
+fn h(v: &mut Vec<String>) { v.sort(); }
 ```
 
 ## 11. `Option<T>` et `Result<T, E>`
