@@ -21,6 +21,16 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - `ravum-daemon` refuses a request line longer than 16 MiB (DEC-1226-2).
 
 ### Added
+- `test` ends, with the failure message and line, when a thread of a test
+  panics (it could wait forever, with or without `--profile det`), and fails
+  a test whose unjoined thread panicked (it passed). In a failing test a
+  thread may then run until the end of the test process (DEC-1230-1).
+  `watch --reload` is unchanged.
+- `W-CONC-DROPPED-HANDLE` (DIAG-1.12, DEC-1229-3): a warning for a
+  `JoinHandle` dropped as soon as it is made (`thread::spawn(..);`, or bound by
+  the last statement of a loop body), which makes the code run in series.
+- `examples/kv-server`: a server with state, a fixed pool of threads and
+  channels.
 - `W-TYP-CERTAIN-PANIC` (DIAG-1.11, DEC-1229-2): a warning, on by default, for
   an operation on constants that always panics (division by zero, overflow,
   array index out of bounds, false `requires`). Nothing is refused and no exit

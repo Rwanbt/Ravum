@@ -94,6 +94,12 @@ const BUDGET_CODE: &str = "E-PARSE-TOO-LARGE";
 /// uncounted, rather than costing another diagnostic its place, so it never adds
 /// the `E-PARSE-TOO-LARGE` error.
 pub const CERTAIN_PANIC_CODE: &str = "W-TYP-CERTAIN-PANIC";
+/// DIAG-1.12: yields its place like [`CERTAIN_PANIC_CODE`].
+pub const DROPPED_HANDLE_CODE: &str = "W-CONC-DROPPED-HANDLE";
+
+fn yields(code: &str) -> bool {
+    code == CERTAIN_PANIC_CODE || code == DROPPED_HANDLE_CODE
+}
 const BUDGET_PREFIX: &str = "more than 100 diagnostics in this file; ";
 
 /// Cuts the middle of a long text: what was expected usually comes first and
@@ -195,7 +201,7 @@ impl DiagnosticBag {
         }
         let file = d.span.file;
         let error = d.severity == Severity::Error;
-        let certain = d.code == CERTAIN_PANIC_CODE;
+        let certain = yields(&d.code);
         let stored = self.per_file.entry(file).or_default();
         if stored.all >= DIAGNOSTIC_BUDGET {
             if certain {
@@ -205,7 +211,7 @@ impl DiagnosticBag {
                 let found = self
                     .diags
                     .iter()
-                    .rposition(|d| d.span.file == file && d.code == CERTAIN_PANIC_CODE);
+                    .rposition(|d| d.span.file == file && yields(&d.code));
                 if let Some(index) = found {
                     stored.yielding -= 1;
                     stored.others -= usize::from(error);

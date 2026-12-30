@@ -304,7 +304,7 @@ pub fn phase_for_code(code: &str) -> &'static str {
         "E-CON-UNSUPPORTED" => "parse",
         // DIAG-1.10: reported where a builtin path is resolved.
         "W-DEPRECATED" => "resolve",
-        "W-TYP-CERTAIN-PANIC" => "types",
+        "W-TYP-CERTAIN-PANIC" | "W-CONC-DROPPED-HANDLE" => "types",
         // Resource limits are enforced by the loader before any analysis: the
         // registry files them under `parse` (§3, §4).
         "E-LIMIT-FILE-SIZE" | "E-LIMIT-FILES" => "parse",

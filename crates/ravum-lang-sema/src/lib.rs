@@ -15,6 +15,7 @@ pub mod deprecation;
 pub mod effects;
 pub mod facts;
 pub mod loader;
+mod thread_traps;
 /// Numeric parsing shared with the standalone publication backend.
 pub mod number_parse {
     include!("number_parse_impl.rs");

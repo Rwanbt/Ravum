@@ -220,7 +220,7 @@ jamais dans Core 1.0 ». Le seul chemin réel est une **nouvelle édition majeur
 réaffecté à un autre défaut rendrait tout historique ininterprétable.
 
 **Avertissements.** La liste est **fermée** (DIAG-1.6 : `W-RES-UNUSED-IMPORT`,
-`W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED`, `W-TYP-CERTAIN-PANIC`). Ajouter un `W-*` n'est donc **pas** un ajout de code
+`W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED`, `W-TYP-CERTAIN-PANIC`, `W-CONC-DROPPED-HANDLE`). Ajouter un `W-*` n'est donc **pas** un ajout de code
 ordinaire : c'est une modification normative, réservée à l'humain (§8.2). C'est
 la contrainte qui rend le §3.3 non trivial.
 

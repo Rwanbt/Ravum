@@ -12,9 +12,10 @@ use crate::util;
 
 /// What `--deny` accepts: the warning codes of `spec/language/diagnostics.md`,
 /// or every warning.
-const DENIABLE: [&str; 6] = [
+const DENIABLE: [&str; 7] = [
     "all",
     "warnings",
+    "W-CONC-DROPPED-HANDLE",
     "W-DEPRECATED",
     "W-OWN-UNUSED-VARIABLE",
     "W-RES-UNUSED-IMPORT",

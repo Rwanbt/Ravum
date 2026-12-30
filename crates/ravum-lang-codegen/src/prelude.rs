@@ -211,6 +211,14 @@ pub fn rv_install_test_panic_hook(lines: &'static [RvLines]) {
     }));
 }
 
+/// Set by the test runner only: `watch --reload` also catches panics, and keeps
+/// waiting for and ignoring unjoined threads.
+static RV_TESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn rv_testing() -> bool {
+    RV_TESTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// WHY global: `join` carries the panic of another thread here, but only its
 /// message; the hook ran on that thread and is the only one to know the line.
 static RV_PANIC_REPORTS: std::sync::Mutex<Vec<(std::thread::ThreadId, String)>> =
@@ -241,6 +249,7 @@ fn rv_print_test_panic(payload: &(dyn std::any::Any + Send)) {
 
 /// Run one generated test function; print `test <name> ... ok|FAILED`.
 pub fn rv_test(name: &str, test: fn()) -> bool {
+    RV_TESTING.store(true, std::sync::atomic::Ordering::Relaxed);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::rv_ui_reset();
         let result = test();
@@ -263,6 +272,7 @@ pub fn rv_test(name: &str, test: fn()) -> bool {
 /// Run one generated `test fn` that returns `Result<(), Error>`:
 /// `Ok(())` succeeds, `Err(error)` fails with the error message, a panic fails.
 pub fn rv_test_result(name: &str, test: fn() -> Result<(), Error>) -> bool {
+    RV_TESTING.store(true, std::sync::atomic::Ordering::Relaxed);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::rv_ui_reset();
         let result = test();
@@ -1226,10 +1236,22 @@ pub struct JoinHandle<T> {
 impl<T> Drop for JoinHandle<T> {
     fn drop(&mut self) {
         if let Some(handle) = self.inner.take() {
+            // In a failing test, the panic may be why the thread never ends (a
+            // `Sender` not yet dropped), so waiting here could hang the run.
+            if rv_testing() && std::thread::panicking() {
+                return;
+            }
             rv_det::wait_finished(self.det_id);
             let thread = handle.thread().id();
-            if handle.join().is_err() {
-                drop(rv_take_report(thread));
+            if let Err(payload) = handle.join() {
+                // A panic nobody joined still fails the test (CONC-2.6).
+                let report = rv_take_report(thread);
+                if rv_testing() {
+                    if let Some(report) = report {
+                        rv_keep_report(report);
+                    }
+                    std::panic::resume_unwind(payload);
+                }
             }
         }
     }
@@ -2404,9 +2426,12 @@ pub fn rv_thread_spawn<A: Send + 'static, R: Send + 'static>(
             let id = s.spawn_id();
             let inner = rv_spawn_deep(move || {
                 s.enter(id);
-                let value = worker(arg);
+                // A panicking thread must leave the scheduler too, or its
+                // joiner waits forever (`test` goes on after a panic).
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(arg)));
                 s.exit();
-                value
+                outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
             });
             s.switch();
             JoinHandle {

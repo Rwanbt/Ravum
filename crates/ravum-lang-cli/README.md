@@ -156,7 +156,8 @@ program that exited 1.
 
 Warnings do not fail `check`. `lint --deny CODE` (or `--deny all`) turns a
 matching warning into a failure. Only the canonical warning list is reported
-(`W-RES-UNUSED-IMPORT`, `W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED`); no heuristic
+(`W-RES-UNUSED-IMPORT`, `W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED`,
+`W-TYP-CERTAIN-PANIC`, `W-CONC-DROPPED-HANDLE`); no heuristic
 rule is invented.
 
 ## Loader policy (`ravum-lang-sema/src/loader.rs`)
