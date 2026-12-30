@@ -255,7 +255,7 @@ pub(super) fn builtin_method_is_direct(owner: &str, method: &str) -> bool {
         "is_char_boundary",
     ];
     const VEC: &[&str] = &[
-        "len", "is_empty", "push", "pop", "clear", "clone", "as_slice",
+        "len", "is_empty", "push", "pop", "clear", "clone", "as_slice", "contains",
     ];
     const SLICE: &[&str] = &["len", "is_empty"];
     const MAP: &[&str] = &[

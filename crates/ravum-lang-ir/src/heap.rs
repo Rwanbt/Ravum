@@ -675,6 +675,64 @@ impl Heap {
                 self.text(&trimmed)?
             }
             WideKey => self.wide_key((u128::from(b) << 64) | u128::from(a))?,
+            VecSort => {
+                use crate::ir::SortKey;
+                let key = *SortKey::ALL
+                    .get(b as usize)
+                    .ok_or(HeapStop::Fault("unknown sort key"))?;
+                let mut v = self.vec(a)?.clone();
+                match key {
+                    SortKey::Signed => v.sort_by_key(|w| *w as i64),
+                    SortKey::Unsigned => v.sort(),
+                    SortKey::F32 => v.sort_by(|x, y| {
+                        float_order(f32::from_bits(*x as u32), f32::from_bits(*y as u32))
+                    }),
+                    SortKey::F64 => {
+                        v.sort_by(|x, y| float_order(f64::from_bits(*x), f64::from_bits(*y)))
+                    }
+                    SortKey::Text => {
+                        let mut keys = Vec::with_capacity(v.len());
+                        for h in &v {
+                            keys.push((self.str(*h)?, *h));
+                        }
+                        keys.sort_by_key(|k| k.0);
+                        v = keys.into_iter().map(|k| k.1).collect();
+                    }
+                    SortKey::Signed128 | SortKey::Unsigned128 => {
+                        let mut keys = Vec::with_capacity(v.len());
+                        for h in &v {
+                            keys.push((self.wide(*h)?, *h));
+                        }
+                        if key == SortKey::Signed128 {
+                            keys.sort_by_key(|k| k.0 as i128);
+                        } else {
+                            keys.sort_by_key(|k| k.0);
+                        }
+                        v = keys.into_iter().map(|k| k.1).collect();
+                    }
+                }
+                *self.vec_mut(a)? = v;
+                0
+            }
+            VecInsertLast => {
+                let v = self.vec_mut(a)?;
+                let len = v.len().saturating_sub(1) as u64;
+                if b > len {
+                    return Err(HeapStop::IndexOutOfBounds { len, index: b });
+                }
+                v[b as usize..].rotate_right(1);
+                0
+            }
+            VecRemove => {
+                let v = self.vec_mut(a)?;
+                if b >= v.len() as u64 {
+                    return Err(HeapStop::IndexOutOfBounds {
+                        len: v.len() as u64,
+                        index: b,
+                    });
+                }
+                v.remove(b as usize)
+            }
             VecClear => {
                 self.vec_mut(a)?.clear();
                 0
@@ -909,6 +967,13 @@ impl Heap {
         self.fits_object(text.len())?;
         self.alloc(Object::Str(text.to_string()))
     }
+}
+
+/// STD-10.9: numbers ascending, `-0.0` equal to `0.0`, every NaN after them.
+fn float_order<T: PartialOrd>(a: T, b: T) -> std::cmp::Ordering {
+    // Only a NaN is not comparable with itself.
+    let nan = |x: &T| x.partial_cmp(x).is_none();
+    a.partial_cmp(&b).unwrap_or_else(|| nan(&a).cmp(&nan(&b)))
 }
 
 /// The `char` a word holds (IR v1.9). A word that is not a Unicode scalar

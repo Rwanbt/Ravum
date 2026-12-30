@@ -1,0 +1,8 @@
+{
+  "id": "ownership/vec-insert-moves-value",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-OWN-USE-AFTER-MOVE"
+  ],
+  "notes": "STD-10.10: `insert` moves its value."
+}

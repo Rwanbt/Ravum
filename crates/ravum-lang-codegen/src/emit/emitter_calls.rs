@@ -382,6 +382,21 @@ impl<'a> Emitter<'a> {
             return Ok(special);
         }
 
+        // STD-10.9: stable, and every NaN (only a NaN is not comparable
+        // with itself) after the numbers.
+        if owner == "Vec" && method == "sort" {
+            return Ok(format!(
+                "{receiver}.sort_by(|rv_a, rv_b| rv_a.partial_cmp(rv_b).unwrap_or_else(|| \
+                 rv_a.partial_cmp(rv_a).is_none().cmp(&rv_b.partial_cmp(rv_b).is_none())))"
+            ));
+        }
+        // STD-10.10/10.11: fixed panic texts at the caller's line. A method
+        // call keeps the receiver first and lets an argument read it.
+        if owner == "Vec" && matches!(method, "insert" | "remove") {
+            return Ok(format!(
+                "{{ use crate::RvVec as _; {receiver}.rv_{method}({rendered}) }}"
+            ));
+        }
         // RFC-UI-LANG-1 P4: text primitives with spec-defined panics are
         // prelude helpers (receiver evaluated first, like any call).
         if matches!(owner.as_str(), "String" | "str")

@@ -1,0 +1,6 @@
+{
+  "id": "run/vec-sort-text",
+  "mode": "run-pass",
+  "stdout_contains": "\nZ\na\na\nab\nz\né\n😀\nB\na\nb\n",
+  "notes": "STD-10.14 (DEC-1230-3): text sorts by its UTF-8 bytes, without a locale."
+}

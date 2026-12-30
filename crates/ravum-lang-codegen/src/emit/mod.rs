@@ -691,6 +691,13 @@ impl<'a> Emitter<'a> {
         if uses_durable {
             buf.raw(crate::prelude::DURABLE_PRELUDE);
         }
+        let uses_vec_edit = self.facts().methods.values().any(|target| {
+            matches!(target, MethodTarget::Builtin { path, .. }
+                if path == "Vec::insert" || path == "Vec::remove")
+        });
+        if uses_vec_edit {
+            buf.raw(crate::prelude::VEC_PRELUDE);
+        }
         if uses_time {
             buf.raw(crate::prelude::TIME_PRELUDE);
         }

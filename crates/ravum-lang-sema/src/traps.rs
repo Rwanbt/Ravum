@@ -88,6 +88,12 @@ pub fn rt_builtin(path: &str) -> Option<RtBuiltin> {
         | "str::is_char_boundary" => Safe,
         "slice::len" | "slice::is_empty" => Safe,
         "Vec::len" | "Vec::is_empty" | "Vec::pop" | "Vec::clear" | "Vec::as_slice" => Safe,
+        "Vec::sort" | "Vec::insert" => Refused("allocates", "change the vector outside `rt`"),
+        "Vec::remove" => Refused(
+            "can panic (index out of bounds)",
+            "use `pop`, or remove outside `rt`",
+        ),
+        "Vec::contains" => Safe,
         "Map::len" | "Map::is_empty" | "Map::remove" | "Map::contains_key" | "Map::get"
         | "Map::get_mut" => Safe,
         "Arena::len" | "Arena::is_empty" | "Arena::contains" | "Arena::get" | "Arena::get_mut" => {

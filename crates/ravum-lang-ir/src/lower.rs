@@ -6670,6 +6670,93 @@ impl<'a> FnLower<'a> {
         self.emit(Inst::Heap { dst, op, a, b });
     }
 
+    /// The element type of a `Vec` receiver, through a borrow.
+    fn vec_elem_type(&self, e: &Expr) -> R<Type> {
+        let t = match self.type_of(e)? {
+            Type::Ref { inner, .. } => *inner,
+            t => t,
+        };
+        match t {
+            Type::Vec(t) => Ok(*t),
+            _ => Err(LowerError::MissingFact("element of a non-vector".into())),
+        }
+    }
+
+    /// STD-10.12: a linear search with the `==` of the element type.
+    fn vec_contains(&mut self, recv: &Expr, h: Local, arg: &Expr) -> R<Local> {
+        let t = self.vec_elem_type(recv)?;
+        let mut needle = self.expr(arg)?;
+        if !matches!(t, Type::String) {
+            let lt = map_ty(&t)?;
+            let x = self.new_local(lt);
+            self.emit(Inst::Load {
+                dst: x,
+                ty: lt,
+                addr: needle,
+                offset: 0,
+            });
+            needle = x;
+        }
+        let found = self.const_value(Ty::Bool, &ConstValue::Bool(false))?;
+        let len = self.new_local(Ty::U64);
+        self.heap(Some(len), HeapOp::VecLen, Some(h), None);
+        let i = self.u64_const(0);
+        let (head, body) = (self.new_block(), self.new_block());
+        let (hit, next, exit) = (self.new_block(), self.new_block(), self.new_block());
+        self.set_term(Term::Jump(head));
+        self.switch_to(head);
+        let c = self.cmp(BinOp::Lt, Ty::U64, i, len);
+        self.set_term(Term::Branch {
+            cond: c,
+            then_to: body,
+            else_to: exit,
+        });
+        self.switch_to(body);
+        let same = if let Some(ty) = self.vec_agg_elem(recv)? {
+            let o = self.new_local(Ty::Obj);
+            self.heap(Some(o), HeapOp::VecGet, Some(h), Some(i));
+            let x = self.vec_value(o, LeafBase::Static(0), &ty)?;
+            self.cmp(BinOp::Eq, map_ty(&ty)?, x, needle)
+        } else {
+            let lt = self.vec_elem(recv)?;
+            let x = self.new_local(lt);
+            self.heap(Some(x), HeapOp::VecGet, Some(h), Some(i));
+            if matches!(t, Type::String) {
+                let same = self.new_local(Ty::Bool);
+                self.heap(Some(same), HeapOp::StrEq, Some(x), Some(needle));
+                same
+            } else {
+                self.cmp(BinOp::Eq, lt, x, needle)
+            }
+        };
+        self.set_term(Term::Branch {
+            cond: same,
+            then_to: hit,
+            else_to: next,
+        });
+        self.switch_to(hit);
+        let yes = self.const_value(Ty::Bool, &ConstValue::Bool(true))?;
+        self.emit(Inst::Copy {
+            dst: found,
+            src: yes,
+        });
+        self.set_term(Term::Jump(exit));
+        self.switch_to(next);
+        let one = self.u64_const(1);
+        let j = self.new_local(Ty::U64);
+        self.emit(Inst::Bin {
+            dst: j,
+            op: BinOp::Add,
+            ty: Ty::U64,
+            lhs: i,
+            rhs: one,
+        });
+        self.emit(Inst::Copy { dst: i, src: j });
+        self.set_term(Term::Jump(head));
+        self.switch_to(exit);
+        Ok(found)
+    }
+
     /// IR v1.3 `String`/`str`/`Vec` methods and scalar `to_string`;
     /// `Ok(None)` when `path` is not one of them.
     fn heap_method(
@@ -6706,6 +6793,10 @@ impl<'a> FnLower<'a> {
                     | "Vec::is_empty"
                     | "Vec::clone"
                     | "Vec::pop"
+                    | "Vec::sort"
+                    | "Vec::insert"
+                    | "Vec::remove"
+                    | "Vec::contains"
                     | "Vec::as_slice"
                     | "slice::len"
                     | "slice::is_empty"
@@ -6895,6 +6986,52 @@ impl<'a> FnLower<'a> {
                 d
             }
             ("String::as_str" | "str::as_str", []) => h,
+            ("Vec::sort", []) => {
+                let t = self.vec_elem_type(recv)?;
+                let key = match map_ty(&t)? {
+                    Ty::F32 => SortKey::F32,
+                    Ty::F64 => SortKey::F64,
+                    Ty::I128 => SortKey::Signed128,
+                    Ty::U128 => SortKey::Unsigned128,
+                    // Text is the only other sortable type held by handle.
+                    Ty::Obj => SortKey::Text,
+                    Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::Isize => SortKey::Signed,
+                    _ => SortKey::Unsigned,
+                };
+                let key = self.u64_const(key as u64);
+                self.heap(None, HeapOp::VecSort, Some(h), Some(key));
+                self.unit()
+            }
+            ("Vec::insert", [index, a]) => {
+                let index = self.expr(index)?;
+                let x = if let Some(ty) = self.vec_agg_elem(recv)? {
+                    let mut src = self.expr(a)?;
+                    if is_wide_scalar(&ty) {
+                        src = self.spill(src, &ty)?;
+                    }
+                    self.agg_words(src, &ty)?
+                } else {
+                    self.vec_elem(recv)?;
+                    self.moved_value(a)?
+                };
+                self.heap(None, HeapOp::VecPush, Some(h), Some(x));
+                self.heap(None, HeapOp::VecInsertLast, Some(h), Some(index));
+                self.unit()
+            }
+            ("Vec::remove", [index]) => {
+                let index = self.expr(index)?;
+                if let Some(ty) = self.vec_agg_elem(recv)? {
+                    let o = self.new_local(Ty::Obj);
+                    self.heap(Some(o), HeapOp::VecRemove, Some(h), Some(index));
+                    self.vec_value(o, LeafBase::Static(0), &ty)?
+                } else {
+                    let elem = self.vec_elem(recv)?;
+                    let d = self.new_local(elem);
+                    self.heap(Some(d), HeapOp::VecRemove, Some(h), Some(index));
+                    d
+                }
+            }
+            ("Vec::contains", [a]) => self.vec_contains(recv, h, a)?,
             ("Vec::push", [a]) if self.vec_agg_elem(recv)?.is_some() => {
                 let ty = self.vec_agg_elem(recv)?.expect("checked by the guard");
                 let mut src = self.expr(a)?;

@@ -158,6 +158,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                                 }
                             }
                         }
+                        if let Type::Vec(elem) = &base {
+                            self.check_vec_element(sig.path, elem, *name_span);
+                        }
                         let ret = self.resolve_vars(&builtins::method_ret_type(sig, &env));
                         self.facts.methods.insert(
                             expr.id,
@@ -226,6 +229,34 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.facts.methods.insert(expr.id, MethodTarget::Error);
                 Type::Error
             }
+        }
+    }
+
+    /// STD-10.9 and STD-10.12: the element types `sort` and `contains` accept,
+    /// those of `<` (TYP-7.4) and of `==` on a scalar or an owned text.
+    fn check_vec_element(&mut self, path: &str, elem: &Type, span: Span) {
+        let (code, method) = match path {
+            "Vec::sort" => ("E-TYP-CMP", "sort"),
+            "Vec::contains" => ("E-TYP-EQ", "contains"),
+            _ => return,
+        };
+        let t = self.resolve_vars(elem);
+        let ordered = t.is_int() || t.is_float() || t == Type::Char;
+        let equatable = ordered || t == Type::Bool || t == Type::String;
+        // STD-10.14: `sort` also orders text, which has no `<` (TYP-7.4).
+        let text = t == Type::String
+            || matches!(&t, Type::Ref { inner, .. } if matches!(**inner, Type::Str));
+        let accepted = if method == "sort" {
+            ordered || text
+        } else {
+            equatable
+        };
+        if !accepted && t != Type::Error {
+            self.error(
+                code,
+                span,
+                format!("`{method}` is not defined for `Vec<{t}>` in Core 1.0"),
+            );
         }
     }
 

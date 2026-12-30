@@ -1,0 +1,6 @@
+{
+  "id": "run/vec-ops",
+  "mode": "run-pass",
+  "stdout_contains": "-1\n2\n3\n5\n9\n9\ntrue\nfalse\n-1\n-0\n0\n1\nNaN\nfalse\ntrue\ntrue\n-7\n3\na\ntrue\na\nb\none\ntwo\n4\n8\n",
+  "notes": "F-STD-046 / STD-10.9..10.12: stable sort (NaN last, -0.0 equal to 0.0), insert, remove, contains; in place through fields and elements."
+}
