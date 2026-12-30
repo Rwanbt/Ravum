@@ -4,6 +4,7 @@
 mkdir -p /tmp/svc
 ravum-lang run examples/stop-file -- /tmp/svc &
 echo hello > /tmp/svc/request.tmp && mv /tmp/svc/request.tmp /tmp/svc/request
+while [ -e /tmp/svc/request ]; do sleep 0.1; done   # saved
 touch /tmp/svc/stop
 ```
 
@@ -18,10 +19,11 @@ start.
 ## What this does not do
 
 - **No signal is handled.** `SIGTERM`, `SIGINT` and Ctrl-C kill the process at
-  once: the request in progress is lost or left half done. A supervisor has to
-  create `stop`, wait for the exit, and only then signal (with systemd:
-  `ExecStop=` plus a wait, since the default is `SIGTERM`). Signals come after
-  0.1 (DEC-1230-2).
+  once, in the middle of the request in progress. The `request` file stays on
+  disk and is processed again at the next start, a second time if `store` had
+  already been saved. A supervisor has to create `stop`, wait for the exit,
+  and only then signal (with systemd: `ExecStop=` plus a wait, since the
+  default is `SIGTERM`). Signals come after 0.1 (DEC-1230-2).
 - `stop` is not seen while a request is running, or while a blocking call
   waits (`net::accept`, `io::read_line`): a network service needs a bounded
   wait, such as `task::timeout` around `net::accept_async`.

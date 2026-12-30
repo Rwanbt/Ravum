@@ -16,7 +16,7 @@ pub fn rv_time_monotonic_ms() -> u64 {
 fn rv_time_read(name: &str, real: fn() -> u64) -> u64 {
     if rv_rec::mode_kind() == 0 {
         if let Some(scheduler) = rv_det::sched() {
-            return scheduler.clock_ms() as u64;
+            return u64::try_from(scheduler.clock_ms()).unwrap_or(u64::MAX);
         }
     }
     rv_rec::call(name, &[], real, rv_time_enc, rv_time_dec)

@@ -1533,9 +1533,9 @@ mod rv_det {
 /// iteration is in increasing key order, the same in both backends.
 pub type Map<K, V> = std::collections::BTreeMap<K, V>;
 
-// --- Arena<T> / Handle<T> (RFC-UI-LANG-2, STD-23) ---
+// --- Arena<T> / Handle<T> (RFC-UI-LANG-2, STD-21) ---
 
-/// STD-23.9: limits shared by both backends (a handle packs into 64 bits).
+/// STD-21.9: limits shared by both backends (a handle packs into 64 bits).
 pub const RV_ARENA_ID_MAX: u32 = (1 << 20) - 1;
 pub const RV_ARENA_SLOT_MAX: u32 = (1 << 20) - 1;
 pub const RV_ARENA_GEN_MAX: u32 = (1 << 24) - 1;
@@ -1666,7 +1666,7 @@ impl<T> Arena<T> {
 }
 
 // Generated structs derive `Debug` and `PartialEq`; Ravum itself has no
-// `==` on an arena (STD-23.8), so this equality is never reachable from a
+// `==` on an arena (STD-21.8), so this equality is never reachable from a
 // Ravum program.
 impl<T: std::fmt::Debug> std::fmt::Debug for Arena<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
