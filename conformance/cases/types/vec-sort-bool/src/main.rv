@@ -1,4 +1,4 @@
-fn f(v: &mut Vec<String>) {
+fn f(v: &mut Vec<bool>) {
     v.sort();
 }
 

@@ -59,6 +59,13 @@ pub fn rt_builtin(path: &str) -> Option<RtBuiltin> {
             "allocates and starts threads on large inputs",
             "sum with a loop and `wrapping_add`",
         ),
+        "std::time::sleep_ms" => {
+            Refused("blocks the thread", "wait outside the real-time functions")
+        }
+        "std::time::now_ms" | "std::time::monotonic_ms" => Refused(
+            "reads a system clock through the run-time",
+            "read the clock outside the real-time functions and pass the value",
+        ),
         "Arena::remove" => Refused(
             "allocates (the arena keeps a free list)",
             "remove outside the real-time functions",

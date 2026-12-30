@@ -690,6 +690,14 @@ impl Heap {
                     SortKey::F64 => {
                         v.sort_by(|x, y| float_order(f64::from_bits(*x), f64::from_bits(*y)))
                     }
+                    SortKey::Text => {
+                        let mut keys = Vec::with_capacity(v.len());
+                        for h in &v {
+                            keys.push((self.str(*h)?, *h));
+                        }
+                        keys.sort_by_key(|k| k.0);
+                        v = keys.into_iter().map(|k| k.1).collect();
+                    }
                     SortKey::Signed128 | SortKey::Unsigned128 => {
                         let mut keys = Vec::with_capacity(v.len());
                         for h in &v {

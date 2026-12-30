@@ -35,6 +35,7 @@
 | `std::process` | `use std::process;` | `exit` |
 | `std::math` | `use std::math;` | `abs`, `sqrt`, `floor`, `ceil`, `round`, `pow`, `min`, `max` (f64) |
 | `std::string` | `use std::string;` | `from`, `parse_i64`, `parse_f64` |
+| `std::time` | `use std::time;` | `now_ms`, `monotonic_ms`, `sleep_ms` (§23) |
 | `std::panic` | `use std::panic;` | `panic`, `assert`, `assert_eq` (ré-exposés par le prélude) |
 
 | ID | Règle | Niveau |
@@ -455,7 +456,7 @@ impl<T> Vec<T> {
     pub fn push(&mut self, x: T) effects(alloc)
     pub fn pop(&mut self) -> Option<T> effects()
     pub fn clear(&mut self) effects()
-    pub fn sort(&mut self) effects(alloc)          // T : entier, f32, f64, char (STD-10.9)
+    pub fn sort(&mut self) effects(alloc)          // T : entier, f32, f64, char, String, &str (STD-10.9, 10.14)
     pub fn insert(&mut self, i: usize, x: T) effects(alloc)
     pub fn remove(&mut self, i: usize) -> T effects()
     pub fn contains(&self, x: &T) -> bool effects() // T : entier, f32, f64, bool, char, String (STD-10.12)
@@ -479,11 +480,12 @@ impl<T> [T] /* via &[T] */ {
 | STD-10.6 | `&[T]` offre `len`, `is_empty` et `s[i]` (lecture, panic hors bornes) ; obtenue par coercition `&[T; N] → &[T]` en argument. | MUST |
 | STD-10.7 | `as_slice()` rend une `&[T]` empruntée, utilisable dans l'instruction (argument, indexation, `len`) et **non stockable** (OWN-6). C'est le **seul** moyen d'obtenir une `&[T]` depuis un `Vec` ; il n'existe **aucune** coercition `&Vec<T> → &[T]`. | MUST |
 | STD-10.8 | **Aucune autre méthode** : pas de `get`, `retain`, `iter`, `map`, `filter`, `sort_by`, `binary_search`, `extend`, `truncate`, `resize`, `reverse`, `dedup`, `first`, `last` (`E-RES-UNKNOWN`). Amendé par DEC-1229-3 (lot 8) : `sort`, `insert`, `remove` et `contains` sortent de cette liste (STD-10.9 à STD-10.13). | MUST |
-| STD-10.9 | `sort()` trie en place, par ordre croissant et de façon **stable**. `T` est un entier, `f32`, `f64` ou `char` (les types de `<`, TYP-7.4) ; sinon `E-TYP-CMP` (texte, `bool`, agrégats). Flottants : `-0.0` et `0.0` sont égaux et gardent leur ordre relatif ; **tout NaN**, quel que soit son signe, est placé après tous les nombres, les NaN gardant leur ordre relatif. Effet `alloc`. Coût O(n log n) comparaisons et au plus O(n) mémoire temporaire. | MUST |
+| STD-10.9 | `sort()` trie en place, par ordre croissant et de façon **stable**. `T` est un entier, `f32`, `f64`, `char` (les types de `<`, TYP-7.4), `String` ou `&str` (STD-10.14) ; sinon `E-TYP-CMP` (`bool`, `&String`, agrégats). Flottants : `-0.0` et `0.0` sont égaux et gardent leur ordre relatif ; **tout NaN**, quel que soit son signe, est placé après tous les nombres, les NaN gardant leur ordre relatif. Effet `alloc`. Coût O(n log n) comparaisons et au plus O(n) mémoire temporaire. | MUST |
 | STD-10.10 | `insert(i, x)` place `x` (déplacé si mobile) à l'indice `i`, les éléments d'indice `>= i` reculant d'un rang dans le même ordre ; `i == len` ajoute en fin. `i > len` : panic `index out of bounds: the len is {len} but the index is {i}`, avec fichier et ligne Ravum ; le vecteur n'est alors plus observable. Effet `alloc`. Coût O(len - i), capacité amortie comme `push`. | MUST |
 | STD-10.11 | `remove(i)` retire l'élément d'indice `i` et le **rend** (déplacé, jamais cloné) ; les suivants avancent d'un rang dans le même ordre. `i >= len` : même panic que STD-10.10. Aucun effet déclaré (trap d'indice, EFF-6.4). Coût O(len - i). | MUST |
 | STD-10.12 | `contains(x)` rend `true` si un élément est égal à `*x` au sens de `==` (TYP-7.3) : un NaN n'est jamais trouvé, `-0.0` trouve `0.0`. `T` est un entier, `f32`, `f64`, `bool`, `char` ou `String` ; sinon `E-TYP-EQ`. Ni déplacement ni effet. Coût : parcours linéaire. | MUST |
 | STD-10.13 | `sort`, `insert` et `remove` prennent `&mut self` : ils agissent sur la place désignée (variable, champ, élément), jamais sur une copie, et sont refusés pendant un emprunt du vecteur (OWN-6.13, `E-OWN-BORROW-CONFLICT`) ; comme pour `push`, un argument ne peut pas relire le vecteur (`let n = v.len(); v.insert(n, x)`). Sous `rt`, les trois sont `E-EFF-PROFILE` (allocation ou trap) et `contains` est permis. Les moteurs donnent la même sortie et le même panic ; comme pour `push` et `pop`, l'interpréteur et le JIT refusent explicitement, à la compilation, ce qu'ils ne savent pas abaisser (vecteur de ressources hôtes). | MUST |
+| STD-10.14 | Sur `Vec<String>` et `Vec<&str>`, `sort` ordonne les textes par leurs **octets UTF-8**, ce qui est l'ordre des points de code : un préfixe précède le texte plus long, les majuscules ASCII précèdent les minuscules, sans locale, casse repliée ni normalisation (`é` précomposé et décomposé sont des textes différents). Les textes sont réordonnés, jamais copiés. O(n log n) comparaisons, chacune au plus linéaire en la longueur du plus court des deux. TYP-7.4 est inchangé : `< <= > >=` restent refusés sur le texte (DEC-1230-3). | MUST |
 
 ```rv
 // POSITIF (tiré de examples/dsp-gain-iir)
@@ -509,8 +511,8 @@ fn main() {
 fn f(v: Vec<Sender<i64>>) -> Vec<Sender<i64>> { return v.clone(); }
 // NÉGATIF — E-RES-UNKNOWN (méthode absente)
 fn g(v: Vec<i32>) -> Option<i32> { return v.get(0); }
-// NÉGATIF — E-TYP-CMP (pas d'ordre sur le texte, STD-10.9)
-fn h(v: &mut Vec<String>) { v.sort(); }
+// NÉGATIF — E-TYP-CMP (pas d'ordre sur `bool`, STD-10.9)
+fn h(v: &mut Vec<bool>) { v.sort(); }
 ```
 
 ## 11. `Option<T>` et `Result<T, E>`
@@ -659,8 +661,8 @@ fn main() { let s = fs::read_to_string("x")?; }
 | Collections | `HashMap`, `HashSet`, `BTreeMap`, itérateurs | `E-RES-UNKNOWN` |
 | E/S riches | `File`, `BufReader`, `stdin()`, `stdout()`, `flush` | `E-RES-UNKNOWN` |
 | Processus | `Command`, `spawn`, `current_dir`, `env::set_var` | `E-RES-UNKNOWN` |
-| Temps | `Instant`, `Duration`, `SystemTime`, `sleep` | `E-RES-UNKNOWN` |
-| État partagé | `Mutex`, `RwLock`, `Arc`, atomiques, `sleep` (threads et canaux : §18) | `E-RES-UNKNOWN` |
+| Temps | `Instant`, `Duration`, `SystemTime`, `thread::sleep` (voir §23) | `E-RES-UNKNOWN` |
+| État partagé | `Mutex`, `RwLock`, `Arc`, atomiques (threads et canaux : §18) | `E-RES-UNKNOWN` |
 | Réseau | `UdpSocket`, TLS, octets bruts, timeouts, DNS asynchrone (TCP texte : §17) | `E-RES-UNKNOWN` |
 | Math étendue | `asin`, `acos`, `atan`, `atan2`, `log2`, `hypot`, `PI` | `E-RES-UNKNOWN` |
 | Conversions | `From`/`Into`, `to_string` universel, `parse` générique | `E-RES-UNKNOWN` |
@@ -783,7 +785,7 @@ pub fn recv<T>(receiver: &Receiver<T>) -> Option<T> effects(thread)
 | STD-18.6 | `join` attend la fin du thread et rend son résultat. Un `JoinHandle` détruit sans `join` attend la fin du thread : aucun thread ne survit à son handle. Seule exception (DEC-1230-1), sous `test` uniquement : un handle détruit par le déroulement d’un test en échec n’attend pas (l’attente pourrait ne jamais finir) ; son thread peut continuer jusqu’à la fin du processus de test. La panique d’un thread dont le handle est détruit sans `join` fait échouer le test. Un handle détruit aussitôt créé est signalé par `W-CONC-DROPPED-HANDLE` ([`diagnostics.md`](diagnostics.md) DIAG-1.12). | MUST |
 | STD-18.7 | `receiver` consomme le canal. `recv` bloque jusqu'à une valeur, ou rend `None` quand tous les `Sender` obtenus du canal sont détruits. Les valeurs d'un même `Sender` arrivent dans l'ordre d'envoi. | MUST |
 | STD-18.8 | `send` rend `false` si le `Receiver` est détruit, `true` sinon ; il ne bloque pas. | MUST |
-| STD-18.9 | Pas d'état mutable partagé (`Mutex`, `Arc`, atomiques), pas de timeout, pas de `sleep` en 1.0 ; l'ordre d'exécution entre threads n'est pas spécifié. | MUST |
+| STD-18.9 | Pas d'état mutable partagé (`Mutex`, `Arc`, atomiques), pas de timeout ni de `thread::sleep` en 1.0 (attente : `time::sleep_ms`, §23) ; l'ordre d'exécution entre threads n'est pas spécifié. | MUST |
 
 ```rv
 // POSITIF
@@ -1005,3 +1007,35 @@ pub fn snapshot() -> String effects(ui, alloc)
 | STD-22.5 | `ui` est interdit par `pure` et `rt`. Toute instruction UI touche le tas et est refusée dans un module temps réel (INV-05). | MUST |
 | STD-22.6 | La publication rustc, l'interpréteur IR v1.16 et le JIT exécutent le même runtime partagé et produisent le même snapshot octet pour octet. | MUST |
 | STD-22.7 | `NodeId` appartient à la file du run et ne traverse pas `thread::spawn` ni un canal (`E-CONC-NOT-TRANSFERABLE`). Une cible de `thread::spawn` dont la fermeture transitive contient l'effet `ui` est également refusée, même si elle crée ses propres nœuds localement. | MUST |
+
+## 23. `std::time` (horloges et attente)
+
+```rv
+pub fn now_ms() -> u64       effects(nondet)
+pub fn monotonic_ms() -> u64 effects(nondet)
+pub fn sleep_ms(ms: u64)     effects(nondet)
+```
+
+| ID | Sémantique | Niveau |
+|---|---|---|
+| STD-23.1 | `now_ms()` rend les millisecondes écoulées depuis 1970-01-01T00:00:00Z selon l'horloge murale du système (`0` si elle est réglée avant). Elle peut avancer ou reculer. | MUST |
+| STD-23.2 | `monotonic_ms()` rend une durée en millisecondes qui ne recule jamais dans un processus. Son origine n'est pas spécifiée : seules les différences ont un sens. | MUST |
+| STD-23.3 | `sleep_ms(ms)` bloque le thread appelant au moins `ms` millisecondes. **Dans un `async fn`, il bloque aussi l'exécuteur** : aucune autre tâche n'avance pendant l'attente ; le temps attendu compte dans un `task::timeout` englobant, évalué au retour. Il n'existe pas d'attente asynchrone. | MUST |
+| STD-23.4 | Les trois fonctions portent l'effet `nondet` : `pure` les refuse (`E-EFF-PROFILE`), et `rt` les refuse aussi (`E-EFF-PROFILE`, EFF-4.12). | MUST |
+| STD-23.5 | Sous `det` **sans journal**, l'horloge est virtuelle (DET-2) : `now_ms` et `monotonic_ms` lisent la même horloge, qui part de `0` ; `sleep_ms` l'avance de `ms` et rend la main sans attendre. `sleep_ms` n'est **pas** un point d'ordonnancement : une boucle qui attend un autre thread en dormant ne lui cède pas la main (utiliser `recv` ou `join`). | MUST |
+| STD-23.6 | Avec `run --profile det --record F`, les horloges réelles sont lues, `sleep_ms` attend réellement, et les trois appels sont journalisés (comme les autres entrées, DET-9) ; `--replay F` rend les valeurs journalisées sans lire d'horloge ni attendre, et arrête le programme à la première divergence (DET-11). Dans les deux cas `sleep_ms` avance aussi l'horloge virtuelle de `task::timeout`. | MUST |
+| STD-23.7 | La publication rustc (native et `wasm32-wasip1`), l'interpréteur IR et le JIT fournissent les trois fonctions. Aucun arrêt demandé (`SIGTERM`, `SIGINT`, Ctrl-C) n'est observable : ces signaux terminent le processus. | MUST |
+
+```rv
+// POSITIF
+use std::time;
+
+fn main() effects(nondet) {
+    let start = time::monotonic_ms();
+    time::sleep_ms(10);
+    let elapsed = time::monotonic_ms() - start;
+}
+
+// NÉGATIF — E-EFF-UNDECLARED
+fn f() effects() { time::sleep_ms(1); }
+```

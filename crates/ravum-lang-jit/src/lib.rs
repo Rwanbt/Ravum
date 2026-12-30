@@ -2563,6 +2563,12 @@ pub(crate) mod exec {
                 }
                 vals
             };
+            // `task::timeout` counts the time slept, on its virtual clock.
+            if sig.name == "std::time::sleep_ms" {
+                if let (Some(fibers), [HostVal::U64(ms)]) = (self.fibers.as_mut(), &vals[..]) {
+                    fibers.clock.now = fibers.clock.now.saturating_add(*ms);
+                }
+            }
             // SAFETY: `host` points at the `&mut dyn Host` that
             // `run_with_host` borrows for the whole run; nothing else uses it
             // while compiled code runs on this thread.

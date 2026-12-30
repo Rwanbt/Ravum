@@ -243,7 +243,14 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         let t = self.resolve_vars(elem);
         let ordered = t.is_int() || t.is_float() || t == Type::Char;
         let equatable = ordered || t == Type::Bool || t == Type::String;
-        let accepted = if method == "sort" { ordered } else { equatable };
+        // STD-10.14: `sort` also orders text, which has no `<` (TYP-7.4).
+        let text = t == Type::String
+            || matches!(&t, Type::Ref { inner, .. } if matches!(**inner, Type::Str));
+        let accepted = if method == "sort" {
+            ordered || text
+        } else {
+            equatable
+        };
         if !accepted && t != Type::Error {
             self.error(
                 code,

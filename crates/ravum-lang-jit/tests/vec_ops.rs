@@ -175,3 +175,41 @@ fn main() {
 }";
     agree(source);
 }
+
+/// STD-10.14: text by its UTF-8 bytes, as in conformance `run/vec-sort-text`.
+#[test]
+fn text_sorts_by_its_bytes() {
+    let (stdout, _) = agree(
+        r#"use std::io;
+
+fn main() {
+    let mut v: Vec<String> = Vec::new();
+    v.push(String::from("é"));
+    v.push(String::from("z"));
+    v.push(String::from("ab"));
+    v.push(String::from("a"));
+    v.push(String::from("Z"));
+    v.push(String::from("😀"));
+    v.push(String::from(""));
+    v.push(String::from("a"));
+    v.sort();
+    let mut i: usize = 0;
+    while i < v.len() {
+        io::println(v[i].as_str());
+        i += 1;
+    }
+    let mut s: Vec<&str> = Vec::new();
+    s.push("b");
+    s.push("B");
+    s.push("a");
+    s.sort();
+    let mut j: usize = 0;
+    while j < s.len() {
+        io::println(s[j]);
+        j += 1;
+    }
+}
+"#,
+    );
+    assert_eq!(stdout, "\nZ\na\na\nab\nz\né\n😀\nB\na\nb\n");
+}

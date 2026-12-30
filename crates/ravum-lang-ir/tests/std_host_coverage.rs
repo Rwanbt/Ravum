@@ -134,7 +134,7 @@ fn touches_system(effects: &[Effect]) -> bool {
     effects.iter().any(|e| {
         matches!(
             e,
-            Effect::Io | Effect::Fs | Effect::Net | Effect::Thread | Effect::Async
+            Effect::Io | Effect::Fs | Effect::Net | Effect::Thread | Effect::Async | Effect::Nondet
         )
     })
 }
@@ -367,7 +367,11 @@ fn v3_appends_the_handle_operations_without_reindexing() {
 fn http_preserves_the_v3_prefix() {
     let v3 = std_host_table_v3();
     let current = std_host_table();
-    assert_eq!(current.version, "ravum-std-host-8");
+    assert_eq!(current.version, "ravum-std-host-9");
+    let v8 = ravum_lang_ir::ir::std_host_table_v8();
+    assert_eq!(v8.version, "ravum-std-host-8");
+    assert_eq!(StdHost::legacy_v8(vec![]).table(), &v8);
+    assert_eq!(&current.ops[..v8.ops.len()], v8.ops);
     let v7 = ravum_lang_ir::ir::std_host_table_v7();
     assert_eq!(v7.version, "ravum-std-host-7");
     assert_eq!(StdHost::legacy_v7(vec![]).table(), &v7);
