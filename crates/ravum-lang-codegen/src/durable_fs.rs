@@ -69,6 +69,7 @@ fn rv_write_target(path: &str) -> std::io::Result<(std::path::PathBuf, Option<st
 /// file that has one the group bits are its mask, not the rights of the group.
 /// When the group could not be kept, its members now count as others, which
 /// get no more than the group had.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn rv_kept_mode(mode: u32, same_group: bool) -> u32 {
     let shared = mode & (mode >> 3) & 0o007;
     let others = if same_group { mode & 0o007 } else { shared };
