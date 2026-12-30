@@ -7,6 +7,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 
 ## [Unreleased]
 
+### Added
+- `std::fs`: `write_atomic`, `append_string`, `rename`, `remove_file` and
+  `create_dir` (STD-3.8..3.20, DEC-1229-3). Directory synchronisation is Unix
+  only; power loss is not tested. Standard host table `ravum-std-host-8`.
+
 ### Changed
 - `build`, `run` and `test` give `rustc` one file per module instead of one
   large file: about half the time on a 260-module, 98,000-line project, no

@@ -117,7 +117,36 @@ CUSTOM_PROGRAMS = {
         '    io::println(&n.to_string());\n}\n',
         "0",
     ),
-    "std::fs::write_string": (
+    "std::fs::write_atomic": (
+        'use std::io;\nuse std::fs;\n\nfn main() {\n'
+        '    let r = fs::write_atomic("ravum-sweep-atomic.txt", "x");\n'
+        '    io::println(&r.is_ok().to_string());\n}\n',
+        "true",
+    ),
+    "std::fs::append_string": (
+        'use std::io;\nuse std::fs;\n\nfn main() {\n'
+        '    let r = fs::append_string("ravum-sweep-append.txt", "x");\n'
+        '    io::println(&r.is_ok().to_string());\n}\n',
+        "true",
+    ),
+    "std::fs::rename": (
+        'use std::io;\nuse std::fs;\n\nfn main() {\n'
+        '    let r = fs::rename("ravum-absent-file.txt", "ravum-sweep-renamed.txt");\n'
+        '    io::println(&r.is_ok().to_string());\n}\n',
+        "false",
+    ),
+    "std::fs::remove_file": (
+        'use std::io;\nuse std::fs;\n\nfn main() {\n'
+        '    let r = fs::remove_file("ravum-absent-file.txt");\n'
+        '    io::println(&r.is_ok().to_string());\n}\n',
+        "false",
+    ),
+    "std::fs::create_dir": (
+        'use std::io;\nuse std::fs;\n\nfn main() {\n'
+        '    let r = fs::create_dir("ravum-absent-dir/x");\n'
+        '    io::println(&r.is_ok().to_string());\n}\n',
+        "false",
+    ),    "std::fs::write_string": (
         'use std::io;\nuse std::fs;\n\nfn main() {\n'
         '    let r = fs::write_string("ravum-sweep-out.txt", "x");\n'
         '    if r.is_ok() {\n        io::println("write-ok");\n    } else {\n'

@@ -14,6 +14,8 @@ pub(super) enum FreeBuiltin {
     FsReadToString,
     FsWriteString,
     FsExists,
+    /// STD-3.8..3.20: `(rust function, arity)`.
+    FsDurable(&'static str, usize),
     /// `std::net::<name>`, emitted as `crate::rv_net_<name>(args)`
     /// (RFC-E11-NET-HTTP §3).
     Net(&'static str),
@@ -53,6 +55,11 @@ pub(super) fn builtin_free(path: &str) -> Option<FreeBuiltin> {
         "fs::read_to_string" | "read_to_string" => FreeBuiltin::FsReadToString,
         "fs::write_string" | "write_string" => FreeBuiltin::FsWriteString,
         "fs::exists" | "exists" => FreeBuiltin::FsExists,
+        "fs::write_atomic" => FreeBuiltin::FsDurable("rv_fs_write_atomic", 2),
+        "fs::append_string" => FreeBuiltin::FsDurable("rv_fs_append_string", 2),
+        "fs::rename" => FreeBuiltin::FsDurable("rv_fs_rename", 2),
+        "fs::remove_file" => FreeBuiltin::FsDurable("rv_fs_remove_file", 1),
+        "fs::create_dir" => FreeBuiltin::FsDurable("rv_fs_create_dir", 1),
         "net::listen" => FreeBuiltin::Net("listen"),
         "net::local_port" => FreeBuiltin::Net("local_port"),
         "net::accept" => FreeBuiltin::Net("accept"),

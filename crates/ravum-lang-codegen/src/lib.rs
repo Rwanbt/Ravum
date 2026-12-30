@@ -14,6 +14,7 @@
 use ravum_lang_sema::facts::CheckedProgram;
 
 pub mod bounded_read;
+pub mod durable_fs;
 pub mod emit;
 pub mod prelude;
 mod split;

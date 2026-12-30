@@ -1,0 +1,5 @@
+use std::fs;
+
+fn main() -> Result<(), Error> effects(fs) {
+    fs::write_atomic("x", "y")
+}
