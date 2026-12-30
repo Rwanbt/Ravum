@@ -25,7 +25,7 @@ pub use split::{GeneratedRust, SplitRust, MODULE_DIR};
 /// new generator version must never reuse an artifact produced by an older one.
 pub const GENERATOR_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    "+selective-runtime.3.split-modules.1"
+    "+selective-runtime.3.split-modules.1.panic-lines.1"
 );
 
 #[derive(Debug, Clone)]

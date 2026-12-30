@@ -58,7 +58,6 @@ pub(super) struct ModEntry {
     pub(super) rust_name: String,
     #[allow(dead_code)]
     pub(super) ravum_path: String,
-    #[allow(dead_code)]
     pub(super) rust_path: String,
 }
 

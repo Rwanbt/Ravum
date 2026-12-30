@@ -55,6 +55,8 @@ fn type_fallback_preserves_rust_spelling_without_resolution_facts() {
         array_moves: Default::default(),
         shadowed_names: Default::default(),
         loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
 
     for (ty, position, expected) in [
@@ -103,6 +105,8 @@ fn type_emitter_refuses_invalid_fallback_and_recovered_semantic_types() {
         array_moves: Default::default(),
         shadowed_names: Default::default(),
         loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
 
     for (ty, expected) in [
@@ -158,6 +162,8 @@ fn semantic_nominals_use_the_resolved_rust_path_and_render_generic_arguments() {
         array_moves: Default::default(),
         shadowed_names: Default::default(),
         loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     let vector = STy::Nominal {
         def: id,

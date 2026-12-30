@@ -1016,6 +1016,28 @@ impl Term {
 }
 
 impl Inst {
+    /// Whether this instruction itself can stop the program with a panic (a
+    /// panic inside a callee belongs to the callee).
+    pub fn may_panic(&self) -> bool {
+        matches!(
+            self,
+            Inst::Bin { .. }
+                | Inst::Un { .. }
+                | Inst::Heap { .. }
+                | Inst::StrReplace { .. }
+                | Inst::TaskSpawn { .. }
+                | Inst::UiNode { .. }
+                | Inst::UiRetire { .. }
+                | Inst::UiEmit { .. }
+                | Inst::UiSnapshot { .. }
+                | Inst::VecSet { .. }
+                | Inst::VecPop { .. }
+                | Inst::MapGet { .. }
+                | Inst::MapInsert { .. }
+                | Inst::MapRemove { .. }
+        )
+    }
+
     /// Whether this instruction prints or touches the run heap (allocation
     /// or heap object access). Real-time modules refuse every such
     /// instruction (INV-05). Exhaustive on purpose: a new instruction must
@@ -1159,6 +1181,9 @@ pub struct Function {
     /// IR v1.15: the first pointer parameter is the `migrate_from` schema.
     #[serde(default)]
     pub migrate_param: bool,
+    /// Where its panics come from in the source; not part of the IR.
+    #[serde(skip)]
+    pub lines: crate::lines::Lines,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

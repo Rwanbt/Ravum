@@ -117,19 +117,21 @@ fn stamp(p: &Path) -> Option<(SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// Name a file watched alone is checked under.
+const VIRTUAL_FILE: &str = "src/lib.rv";
+
 /// Human diagnostics (`file:line:col: code: message`) for a rejected file.
 fn diagnostics(file: &Path, src: &str) -> Vec<String> {
     // Same checking mode as `compile_source` (a library: the jit backend runs
     // an entry, not a binary `main`), shown under the real file name.
-    const VIRTUAL: &str = "src/lib.rv";
     let mut sources = SourceMap::new();
-    let id = sources.add(VIRTUAL, src);
+    let id = sources.add(VIRTUAL_FILE, src);
     let parsed = parser::parse_file(id, src);
     let mut out: Vec<String> = Vec::new();
     let mut push = |sources: &SourceMap, d: &ravum_lang_sema::syntax::Diagnostic| {
         let at = sources
             .location(d.span)
-            .replacen(VIRTUAL, &file.display().to_string(), 1);
+            .replacen(VIRTUAL_FILE, &file.display().to_string(), 1);
         out.push(format!("{at}: {}: {}", d.code, d.message));
     };
     if !parsed.diags.is_empty() {
@@ -168,6 +170,8 @@ struct Session {
     runner: RtRunner,
     entry: String,
     dsp: bool,
+    /// Name of a file watched alone, which is checked as [`VIRTUAL_FILE`].
+    file: Option<String>,
     /// A version was activated and its `rt` warnings are still to be shown.
     unwarned: bool,
 }
@@ -215,7 +219,14 @@ impl Session {
             if !out.stderr.is_empty() {
                 eprint!("{}", out.stderr);
             }
-            say(&format!("[ravum] {}() -> {}", self.entry, outcome.render()));
+            let mut stop = out.render_stop(&outcome);
+            if let Some(file) = &self.file {
+                for before in ["\n  --> ", "panic: assertion failed: "] {
+                    let shown = format!("{before}{file}:");
+                    stop = stop.replacen(&format!("{before}{VIRTUAL_FILE}:"), &shown, 1);
+                }
+            }
+            say(&format!("[ravum] {}() -> {stop}", self.entry));
         }
     }
 }
@@ -231,7 +242,7 @@ fn compile_incremental(
     stages: &mut Stages,
 ) -> Result<ravum_lang_ir::Module, CompileError> {
     let mut sources = SourceMap::new();
-    let id = sources.add("src/lib.rv", src);
+    let id = sources.add(VIRTUAL_FILE, src);
     let parsed = parser::parse_file(id, src);
     // A text that does not parse or load leaves `state` in place, as a
     // rejected check does: it holds the last complete check.
@@ -509,6 +520,19 @@ impl Target {
         }
     }
 
+    /// The name `run` gives a file watched alone, never an absolute path.
+    fn panic_file(&self) -> Option<String> {
+        let Target::File(file) = self else {
+            return None;
+        };
+        for root in ["src/main.rv", "src/lib.rv"] {
+            if file.ends_with(root) {
+                return Some(root.to_string());
+            }
+        }
+        Some(file.file_name()?.to_string_lossy().into_owned())
+    }
+
     /// The source files whose changes trigger a rebuild.
     fn files(&self) -> Vec<PathBuf> {
         match self {
@@ -739,6 +763,7 @@ fn attempt(
                         runner,
                         entry: entry.to_string(),
                         dsp,
+                        file: target.panic_file(),
                         unwarned: true,
                     };
                     s.exercise();

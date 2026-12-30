@@ -1209,7 +1209,7 @@ fn audit_integer_overflow_panics_only_with_overflow_checks() {
     let (stdout, stderr, status) = run(&built.binary, &[]);
     assert_eq!(stdout, "", "no value must be printed: {stdout}");
     assert_eq!(
-        stderr, "panic: attempt to add with overflow\n",
+        stderr, "panic: attempt to add with overflow\n  --> main.rv:1\n",
         "unexpected panic payload: {stderr}"
     );
     assert_eq!(status, 1, "panic must exit with code 1");
@@ -2350,17 +2350,17 @@ fn audit_panic_payloads_and_exit_codes() {
             "panic: assertion failed: main.rv:1:1\n",
             "assert",
         ),
-        (PanicKind::Panic, "panic: boom\n", "panic"),
+        (PanicKind::Panic, "panic: boom\n  --> main.rv:1\n", "panic"),
         (
             PanicKind::OptionUnwrap,
             // STD-11.2 (MUST): the specified text, not Rust's default.
-            "panic: called Option::unwrap on None\n",
+            "panic: called Option::unwrap on None\n  --> main.rv:1\n",
             "option-unwrap",
         ),
         (
             PanicKind::ResultUnwrap,
             // STD-11.2 (MUST): the `Err` content is not formatted.
-            "panic: called Result::unwrap on an Err value\n",
+            "panic: called Result::unwrap on an Err value\n  --> main.rv:1\n",
             "result-unwrap",
         ),
     ];

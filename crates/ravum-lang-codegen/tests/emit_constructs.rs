@@ -965,7 +965,7 @@ test fn second() -> Result<(), Error> {
     assert_emitted(
         &code,
         &[
-            "crate::rv_install_test_panic_hook();",
+            "crate::rv_install_test_panic_hook(crate::__RV_LINES);",
             "--filter",
             "first",
             "second",
@@ -1028,7 +1028,7 @@ fn main() {
     assert_emitted(
         &code,
         &[
-            ".abs()",
+            "__rv_abs_",
             ".wrapping_add(1i32)",
             ".saturating_sub(2i32)",
             ".checked_mul(3i32)",

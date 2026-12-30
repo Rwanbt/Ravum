@@ -155,6 +155,7 @@ fn a_panicking_step_reverts_without_losing_the_event() {
     session.wait_for("reload: applied (state kept)");
     session.events(2, "tick");
     session.events(1, "boom");
+    session.wait_for("boom --> src/main.rv:");
     session.wait_for("reverted to the previous module");
     session.events(4, "tick");
     assert_eq!(session.finish(), "{10;}");

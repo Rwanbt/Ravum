@@ -564,6 +564,20 @@ pub struct Output {
     pub note: String,
     /// IR v1.14: renderer-neutral UI commands emitted by this run.
     pub ui: ravum_lang_sema::ui_runtime::UiQueue,
+    /// Source line of the operation whose panic ended the run, when its
+    /// message does not already name it (`assert`, `assert_eq`).
+    pub panic_at: Option<crate::SourceLine>,
+}
+
+impl Output {
+    /// [`RunOutcome::render`], then the source line of a panic: the text a
+    /// published program writes on stderr.
+    pub fn render_stop(&self, outcome: &RunOutcome) -> String {
+        match &self.panic_at {
+            Some(at) => format!("{}\n  --> {at}", outcome.render()),
+            None => outcome.render(),
+        }
+    }
 }
 
 /// Body of a fiber's native thread.
@@ -1359,8 +1373,14 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
             return Err(Stop::Fault("stack overflow".into()));
         }
         self.sp = sp;
-        let r = self.exec(f, slots, &frame, depth);
+        let mut at = (0, 0);
+        let r = self.exec(f, slots, &frame, depth, &mut at);
         self.sp = saved_sp;
+        // The callers of the function that panicked find no line for their
+        // own instruction, a call.
+        if matches!(r, Err(Stop::Panic(_))) && self.sh.out.panic_at.is_none() {
+            self.sh.out.panic_at = f.lines.at(at.0, at.1);
+        }
         r
     }
 
@@ -1370,11 +1390,13 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
         mut slots: Vec<Val>,
         frame: &[usize],
         depth: u32,
+        at: &mut (BlockId, u32),
     ) -> Result<Val, Stop> {
         let mut b: BlockId = 0;
         loop {
             let blk = &f.blocks[b as usize];
-            for i in &blk.insts {
+            for (n, i) in blk.insts.iter().enumerate() {
+                *at = (b, n as u32);
                 self.tick()?;
                 match i {
                     Inst::Const { dst, value } => slots[*dst as usize] = konst(*value),
@@ -1465,6 +1487,7 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
                     }
                 }
             }
+            *at = (b, crate::lines::TERM);
             self.tick()?;
             match &blk.term {
                 Term::Jump(t) => b = *t,

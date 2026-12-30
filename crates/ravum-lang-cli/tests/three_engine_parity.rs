@@ -153,9 +153,10 @@ fn engine_child() {
         RunOutcome::Panic(_) => 1,
         other => panic!("no result: {}", other.render()),
     };
+    let stop = output.render_stop(&outcome);
     let mut stderr = output.stderr;
     if let RunOutcome::Panic(_) = &outcome {
-        stderr.push_str(&outcome.render());
+        stderr.push_str(&stop);
         stderr.push('\n');
     }
     std::fs::write("parity.stdout", output.stdout).unwrap();

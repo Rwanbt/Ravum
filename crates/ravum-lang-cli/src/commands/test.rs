@@ -58,6 +58,8 @@ struct TestCase {
     status: TestStatus,
     /// The runner's `panicked: <message>` line for a failed case.
     message: Option<String>,
+    /// The `--> <file>:<line>` line under it: where the test panicked.
+    location: Option<String>,
 }
 
 /// The tests the checked program declares, before the runner runs anything.
@@ -376,6 +378,14 @@ fn parse_runner_output(text: &str) -> ParsedOutput {
                 }
             }
         }
+        if let Some(at) = trimmed.strip_prefix("--> ") {
+            if let Some(case) = parsed.cases.last_mut() {
+                if case.message.is_some() && case.location.is_none() {
+                    case.location = Some(at.to_string());
+                    continue;
+                }
+            }
+        }
         if let Some(rest) = trimmed.strip_prefix("test ") {
             match parse_case_line(rest) {
                 Some(case) => parsed.cases.push(case),
@@ -416,6 +426,7 @@ fn parse_case_line(rest: &str) -> Option<TestCase> {
         name: name.to_string(),
         status,
         message: None,
+        location: None,
     })
 }
 
@@ -791,6 +802,9 @@ fn test_summary(
                 if !violated.is_empty() {
                     entry["violated_contracts"] = json!(violated);
                 }
+            }
+            if let Some(location) = &case.location {
+                entry["location"] = json!(location);
             }
             entry
         })

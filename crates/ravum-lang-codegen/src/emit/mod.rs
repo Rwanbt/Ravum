@@ -219,6 +219,8 @@ impl<'a> Generator<'a> {
             array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
             shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
             loops: Default::default(),
+            line: Default::default(),
+            line_tables: Default::default(),
         };
         emitter.verify_ownership_facts()?;
         emitter.run()
@@ -278,6 +280,7 @@ mod phantom;
 
 use builtins::*;
 use index::*;
+use lines::enclose;
 use names::*;
 mod emitter_calls;
 mod emitter_expr;
@@ -286,6 +289,7 @@ mod emitter_patterns;
 mod emitter_reload;
 mod emitter_types;
 mod emitter_value;
+mod lines;
 
 // ---------------------------------------------------------------------------
 // Emitter.
@@ -304,6 +308,11 @@ struct Emitter<'a> {
     /// name (G-6.38: `IDENT` always binds).
     shadowed_names: std::cell::RefCell<BTreeSet<String>>,
     loops: std::cell::RefCell<LoopLabels>,
+    /// File and line the text being written comes from, as its last marker
+    /// says (see [`lines`]).
+    line: std::cell::Cell<Option<(u32, u32)>>,
+    /// Rust paths of the line tables written so far.
+    line_tables: std::cell::RefCell<Vec<String>>,
 }
 
 /// The loops around the code being emitted. A `break`/`continue` written in a
@@ -717,6 +726,7 @@ impl<'a> Emitter<'a> {
         }
         buf.blank();
         self.emit_module(&mut buf, &self.checked.program.root)?;
+        self.emit_line_index(&mut buf);
         let modules = std::mem::take(&mut buf.modules);
         Ok(GeneratedRust {
             text: buf.finish(),
@@ -734,7 +744,7 @@ impl<'a> Emitter<'a> {
         self.emit_main_wrapper(buf);
         buf.line("fn __rv_entry() -> std::process::ExitCode {");
         buf.indent += 1;
-        buf.line("crate::rv_install_panic_hook();");
+        buf.line("crate::rv_install_panic_hook(crate::__RV_LINES);");
         buf.line("crate::rv_ui_reset();");
         match self.index.user_main {
             Some(id) => {
@@ -800,7 +810,7 @@ impl<'a> Emitter<'a> {
         self.emit_main_wrapper(buf);
         buf.line("fn __rv_entry() -> std::process::ExitCode {");
         buf.indent += 1;
-        buf.line("crate::rv_install_test_panic_hook();");
+        buf.line("crate::rv_install_test_panic_hook(crate::__RV_LINES);");
         // `ravum-lang test --filter X` forwards `--filter X` to this runner
         // (`args.rs` documents that contract). The runner honours it itself:
         // a test is selected when its name contains the filter text, like
@@ -905,9 +915,18 @@ impl<'a> Emitter<'a> {
             .map(|entry| entry.rust_name.clone())
             .collect();
         let outer = self.shadowed_names.replace(shadowed);
+        let mut from = buf.out.len();
         for item in &module.items {
+            let nested = matches!(item.kind, ItemKind::Mod(_));
+            if nested {
+                self.emit_line_table(buf, &entry.rust_path, from);
+            }
             self.emit_item(buf, item)?;
+            if nested {
+                from = buf.out.len();
+            }
         }
+        self.emit_line_table(buf, &entry.rust_path, from);
         if let Some(contract) = &self.options.reload {
             self.emit_reload_items(buf, module, contract)?;
         }
@@ -1097,6 +1116,7 @@ impl<'a> Emitter<'a> {
             return;
         }
         let (file, line, _) = self.location(span);
+        self.set_line(span);
         buf.line(&format!("// rv: {file}:{line}"));
     }
 

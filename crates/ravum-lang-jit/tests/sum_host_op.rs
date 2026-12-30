@@ -61,6 +61,7 @@ fn module(xs: &[i64], bad_handle: bool) -> Module {
             state_param: None,
             state_result: false,
             migrate_param: false,
+            lines: Default::default(),
         }],
         state: None,
         migrate_from: None,

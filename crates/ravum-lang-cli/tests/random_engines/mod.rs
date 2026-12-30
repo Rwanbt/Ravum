@@ -128,14 +128,23 @@ pub fn in_process(ir: &Module, seed: u64) -> [(&'static str, RunOutcome, Output)
 pub fn differs(
     name: &str,
     outcome: &RunOutcome,
-    stdout: &str,
+    output: &Output,
     publication: &(i32, String, String),
 ) -> Option<String> {
     let (code, expected, stderr) = publication;
+    let stdout = output.stdout.as_str();
     let (engine_code, message) = match outcome {
         RunOutcome::Value(_) => (0, None),
         RunOutcome::Exit(c) => (*c & 0xff, None),
-        RunOutcome::Panic(_) => (1, Some(outcome.render())),
+        RunOutcome::Panic(_) => (
+            1,
+            Some(format!(
+                "{}\n",
+                output
+                    .render_stop(outcome)
+                    .replace("src/lib.rv", "src/main.rv")
+            )),
+        ),
         _ => (-1, None),
     };
     let same =
@@ -143,7 +152,7 @@ pub fn differs(
     (!same).then(|| {
         format!(
             "{name}: {} stdout {stdout:?}\nrustc code {code} stdout {expected:?}\nstderr {stderr}",
-            outcome.render()
+            output.render_stop(outcome)
         )
     })
 }
