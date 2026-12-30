@@ -117,6 +117,22 @@ CUSTOM_PROGRAMS = {
         '    io::println(&n.to_string());\n}\n',
         "0",
     ),
+    "std::time::now_ms": (
+        'use std::io;\nuse std::time;\n\nfn main() {\n'
+        '    io::println(&(time::now_ms() > 0).to_string());\n}\n',
+        "true",
+    ),
+    "std::time::monotonic_ms": (
+        'use std::io;\nuse std::time;\n\nfn main() {\n'
+        '    let a = time::monotonic_ms();\n'
+        '    io::println(&(time::monotonic_ms() >= a).to_string());\n}\n',
+        "true",
+    ),
+    "std::time::sleep_ms": (
+        'use std::io;\nuse std::time;\n\nfn main() {\n'
+        '    time::sleep_ms(1);\n    io::println("slept");\n}\n',
+        "slept",
+    ),
     "std::fs::write_atomic": (
         'use std::io;\nuse std::fs;\n\nfn main() {\n'
         '    let r = fs::write_atomic("ravum-sweep-atomic.txt", "x");\n'

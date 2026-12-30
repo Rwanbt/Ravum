@@ -654,6 +654,7 @@ impl<'a> Emitter<'a> {
         // lifecycle hooks are identities. NodeId remains a valid signature type.
         let mut uses_ui = false;
         let mut uses_durable = false;
+        let mut uses_time = false;
         // Only prune for a known binary root: rlib consumers can reference
         // public Rust helpers even when no Ravum function calls them.
         let mut uses_network = !self
@@ -666,6 +667,7 @@ impl<'a> Emitter<'a> {
                 match builtin_free(path) {
                     Some(FreeBuiltin::Ui(_)) => uses_ui = true,
                     Some(FreeBuiltin::FsDurable(..)) => uses_durable = true,
+                    Some(FreeBuiltin::Time(..)) => uses_time = true,
                     Some(FreeBuiltin::Net(_)) => uses_network = true,
                     Some(FreeBuiltin::Conc(name)) if name.starts_with("http_") => {
                         uses_network = true
@@ -688,6 +690,9 @@ impl<'a> Emitter<'a> {
         }
         if uses_durable {
             buf.raw(crate::prelude::DURABLE_PRELUDE);
+        }
+        if uses_time {
+            buf.raw(crate::prelude::TIME_PRELUDE);
         }
     }
 

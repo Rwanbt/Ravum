@@ -290,7 +290,7 @@ pub const PRELUDE_VALUES: &[&str] = &[
 /// Modules accessibles sans `use` (chemins canoniques).
 pub const PRELUDE_MODULES: &[&str] = &[
     "io", "fs", "net", "thread", "sync", "task", "ffi", "http", "string", "math", "env", "process",
-    "ui", "std",
+    "time", "ui", "std",
 ];
 
 /// Module builtin canonique (`std::io`, ...) pour un nom racine non qualifié.
@@ -308,6 +308,7 @@ pub fn builtin_root_module(name: &str) -> Option<&'static str> {
         "math" => "std::math",
         "env" => "std::env",
         "process" => "std::process",
+        "time" => "std::time",
         "ui" => "std::ui",
         "std" => "std",
         _ => return None,
@@ -329,6 +330,7 @@ pub const BUILTIN_MODULES: &[&str] = &[
     "std::math",
     "std::env",
     "std::process",
+    "std::time",
     "std::panic",
     "std::mem",
     "std::ui",
@@ -364,6 +366,7 @@ const NET: &[Effect] = &[Effect::Net];
 const NET_ALLOC: &[Effect] = &[Effect::Net, Effect::Alloc];
 const THREAD: &[Effect] = &[Effect::Thread];
 const ASYNC: &[Effect] = &[Effect::Async];
+const NONDET: &[Effect] = &[Effect::Nondet];
 const NET_ASYNC: &[Effect] = &[Effect::Net, Effect::Async, Effect::Alloc];
 const THREAD_ALLOC: &[Effect] = &[Effect::Thread, Effect::Alloc];
 const ALLOC: &[Effect] = &[Effect::Alloc];
@@ -781,6 +784,27 @@ pub static BUILTIN_FNS: &[BuiltinFnSig] = &[
         params: &["CHandle"],
         ret: "bool",
         effects: PURE,
+    },
+    BuiltinFnSig {
+        path: "std::time::now_ms",
+        generics: &[],
+        params: &[],
+        ret: "u64",
+        effects: NONDET,
+    },
+    BuiltinFnSig {
+        path: "std::time::monotonic_ms",
+        generics: &[],
+        params: &[],
+        ret: "u64",
+        effects: NONDET,
+    },
+    BuiltinFnSig {
+        path: "std::time::sleep_ms",
+        generics: &[],
+        params: &["u64"],
+        ret: "()",
+        effects: NONDET,
     },
     BuiltinFnSig {
         path: "std::process::exit",

@@ -35,6 +35,7 @@
 | `std::process` | `use std::process;` | `exit` |
 | `std::math` | `use std::math;` | `abs`, `sqrt`, `floor`, `ceil`, `round`, `pow`, `min`, `max` (f64) |
 | `std::string` | `use std::string;` | `from`, `parse_i64`, `parse_f64` |
+| `std::time` | `use std::time;` | `now_ms`, `monotonic_ms`, `sleep_ms` (§23) |
 | `std::panic` | `use std::panic;` | `panic`, `assert`, `assert_eq` (ré-exposés par le prélude) |
 
 | ID | Règle | Niveau |
@@ -648,8 +649,8 @@ fn main() { let s = fs::read_to_string("x")?; }
 | Collections | `HashMap`, `HashSet`, `BTreeMap`, itérateurs | `E-RES-UNKNOWN` |
 | E/S riches | `File`, `BufReader`, `stdin()`, `stdout()`, `flush` | `E-RES-UNKNOWN` |
 | Processus | `Command`, `spawn`, `current_dir`, `env::set_var` | `E-RES-UNKNOWN` |
-| Temps | `Instant`, `Duration`, `SystemTime`, `sleep` | `E-RES-UNKNOWN` |
-| État partagé | `Mutex`, `RwLock`, `Arc`, atomiques, `sleep` (threads et canaux : §18) | `E-RES-UNKNOWN` |
+| Temps | `Instant`, `Duration`, `SystemTime`, `thread::sleep` (voir §23) | `E-RES-UNKNOWN` |
+| État partagé | `Mutex`, `RwLock`, `Arc`, atomiques (threads et canaux : §18) | `E-RES-UNKNOWN` |
 | Réseau | `UdpSocket`, TLS, octets bruts, timeouts, DNS asynchrone (TCP texte : §17) | `E-RES-UNKNOWN` |
 | Math étendue | `asin`, `acos`, `atan`, `atan2`, `log2`, `hypot`, `PI` | `E-RES-UNKNOWN` |
 | Conversions | `From`/`Into`, `to_string` universel, `parse` générique | `E-RES-UNKNOWN` |
@@ -772,7 +773,7 @@ pub fn recv<T>(receiver: &Receiver<T>) -> Option<T> effects(thread)
 | STD-18.6 | `join` attend la fin du thread et rend son résultat. Un `JoinHandle` détruit sans `join` attend la fin du thread : aucun thread ne survit à son handle. Seule exception (DEC-1230-1), sous `test` uniquement : un handle détruit par le déroulement d’un test en échec n’attend pas (l’attente pourrait ne jamais finir) ; son thread peut continuer jusqu’à la fin du processus de test. La panique d’un thread dont le handle est détruit sans `join` fait échouer le test. Un handle détruit aussitôt créé est signalé par `W-CONC-DROPPED-HANDLE` ([`diagnostics.md`](diagnostics.md) DIAG-1.12). | MUST |
 | STD-18.7 | `receiver` consomme le canal. `recv` bloque jusqu'à une valeur, ou rend `None` quand tous les `Sender` obtenus du canal sont détruits. Les valeurs d'un même `Sender` arrivent dans l'ordre d'envoi. | MUST |
 | STD-18.8 | `send` rend `false` si le `Receiver` est détruit, `true` sinon ; il ne bloque pas. | MUST |
-| STD-18.9 | Pas d'état mutable partagé (`Mutex`, `Arc`, atomiques), pas de timeout, pas de `sleep` en 1.0 ; l'ordre d'exécution entre threads n'est pas spécifié. | MUST |
+| STD-18.9 | Pas d'état mutable partagé (`Mutex`, `Arc`, atomiques), pas de timeout ni de `thread::sleep` en 1.0 (attente : `time::sleep_ms`, §23) ; l'ordre d'exécution entre threads n'est pas spécifié. | MUST |
 
 ```rv
 // POSITIF
@@ -994,3 +995,35 @@ pub fn snapshot() -> String effects(ui, alloc)
 | STD-22.5 | `ui` est interdit par `pure` et `rt`. Toute instruction UI touche le tas et est refusée dans un module temps réel (INV-05). | MUST |
 | STD-22.6 | La publication rustc, l'interpréteur IR v1.16 et le JIT exécutent le même runtime partagé et produisent le même snapshot octet pour octet. | MUST |
 | STD-22.7 | `NodeId` appartient à la file du run et ne traverse pas `thread::spawn` ni un canal (`E-CONC-NOT-TRANSFERABLE`). Une cible de `thread::spawn` dont la fermeture transitive contient l'effet `ui` est également refusée, même si elle crée ses propres nœuds localement. | MUST |
+
+## 23. `std::time` (horloges et attente)
+
+```rv
+pub fn now_ms() -> u64       effects(nondet)
+pub fn monotonic_ms() -> u64 effects(nondet)
+pub fn sleep_ms(ms: u64)     effects(nondet)
+```
+
+| ID | Sémantique | Niveau |
+|---|---|---|
+| STD-23.1 | `now_ms()` rend les millisecondes écoulées depuis 1970-01-01T00:00:00Z selon l'horloge murale du système (`0` si elle est réglée avant). Elle peut avancer ou reculer. | MUST |
+| STD-23.2 | `monotonic_ms()` rend une durée en millisecondes qui ne recule jamais dans un processus. Son origine n'est pas spécifiée : seules les différences ont un sens. | MUST |
+| STD-23.3 | `sleep_ms(ms)` bloque le thread appelant au moins `ms` millisecondes. **Dans un `async fn`, il bloque aussi l'exécuteur** : aucune autre tâche n'avance pendant l'attente ; le temps attendu compte dans un `task::timeout` englobant, évalué au retour. Il n'existe pas d'attente asynchrone. | MUST |
+| STD-23.4 | Les trois fonctions portent l'effet `nondet` : `pure` les refuse (`E-EFF-PROFILE`), et `rt` les refuse aussi (`E-EFF-PROFILE`, EFF-4.12). | MUST |
+| STD-23.5 | Sous `det` **sans journal**, l'horloge est virtuelle (DET-2) : `now_ms` et `monotonic_ms` lisent la même horloge, qui part de `0` ; `sleep_ms` l'avance de `ms` et rend la main sans attendre. `sleep_ms` n'est **pas** un point d'ordonnancement : une boucle qui attend un autre thread en dormant ne lui cède pas la main (utiliser `recv` ou `join`). | MUST |
+| STD-23.6 | Avec `run --profile det --record F`, les horloges réelles sont lues, `sleep_ms` attend réellement, et les trois appels sont journalisés (comme les autres entrées, DET-9) ; `--replay F` rend les valeurs journalisées sans lire d'horloge ni attendre, et arrête le programme à la première divergence (DET-11). Dans les deux cas `sleep_ms` avance aussi l'horloge virtuelle de `task::timeout`. | MUST |
+| STD-23.7 | La publication rustc (native et `wasm32-wasip1`), l'interpréteur IR et le JIT fournissent les trois fonctions. Aucun arrêt demandé (`SIGTERM`, `SIGINT`, Ctrl-C) n'est observable : ces signaux terminent le processus. | MUST |
+
+```rv
+// POSITIF
+use std::time;
+
+fn main() effects(nondet) {
+    let start = time::monotonic_ms();
+    time::sleep_ms(10);
+    let elapsed = time::monotonic_ms() - start;
+}
+
+// NÉGATIF — E-EFF-UNDECLARED
+fn f() effects() { time::sleep_ms(1); }
+```

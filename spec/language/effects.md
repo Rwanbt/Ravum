@@ -16,7 +16,7 @@ Douze groupes : les onze groupes du design §3.6 et l'effet `ui` ajouté par
 | `fs` | système de fichiers (`read_to_string`, `write_string`, `exists`, `write_atomic`, `append_string`, `rename`, `remove_file`, `create_dir`) | oui | oui |
 | `alloc` | allocation dynamique (`String`, `Vec`, `Error::new`, `clone`, conversions texte) | oui (granularité fonction) | oui |
 | `panic` | arrêt contrôlé (`panic`, `assert`, `assert_eq`, `unwrap`) | oui | oui |
-| `nondet` | non-déterminisme : lecture de l'horloge réelle | **oui** depuis `task::timeout` ([`RFC-DETERMINISTIC-PROFILE-1`](../../docs/rfc/RFC-DETERMINISTIC-PROFILE-1.md) DET-2) | oui |
+| `nondet` | non-déterminisme : lecture de l'horloge réelle | **oui** depuis `task::timeout` et `std::time` (STD-23) ([`RFC-DETERMINISTIC-PROFILE-1`](../../docs/rfc/RFC-DETERMINISTIC-PROFILE-1.md) DET-2) | oui |
 | `rt` | appartenance à un contexte temps réel (réservé) | **non** | oui, sans effet |
 | `net` | réseau TCP (`std::net`, [`stdlib.md`](stdlib.md) §17) | oui | oui |
 | `thread` | threads et canaux (`std::thread`, `std::sync`, [`stdlib.md`](stdlib.md) §18) | oui | oui |
