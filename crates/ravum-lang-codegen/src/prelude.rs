@@ -203,47 +203,35 @@ pub fn rv_install_panic_hook(lines: &'static [RvLines]) {
     }));
 }
 
-thread_local! {
-    static RV_TEST_PANIC: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
-}
-
 /// Test-mode panic hook: capture the message and let unwinding continue so the
 /// generated runner can report the failure. Never exits the process.
 pub fn rv_install_test_panic_hook(lines: &'static [RvLines]) {
     std::panic::set_hook(Box::new(move |info| {
-        let text = rv_panic_report(lines, info);
-        if let Ok(mut reports) = RV_PANIC_REPORTS.lock() {
-            reports.push(text.clone());
-        }
-        RV_TEST_PANIC.with(|slot| {
-            *slot.borrow_mut() = Some(text);
-        });
+        rv_keep_report(rv_panic_report(lines, info));
     }));
 }
 
 /// WHY global: `join` carries the panic of another thread here, but only its
 /// message; the hook ran on that thread and is the only one to know the line.
-static RV_PANIC_REPORTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static RV_PANIC_REPORTS: std::sync::Mutex<Vec<(std::thread::ThreadId, String)>> =
+    std::sync::Mutex::new(Vec::new());
 
-/// The report of the panic just caught, whose payload is `payload`.
-fn rv_take_panic_report(payload: &(dyn std::any::Any + Send)) -> String {
-    let reports = match RV_PANIC_REPORTS.lock() {
-        Ok(mut reports) => std::mem::take(&mut *reports),
-        Err(_) => Vec::new(),
-    };
-    if let Some(text) = RV_TEST_PANIC.with(|slot| slot.borrow_mut().take()) {
-        return text;
+fn rv_keep_report(report: String) {
+    if let Ok(mut reports) = RV_PANIC_REPORTS.lock() {
+        reports.push((std::thread::current().id(), report));
     }
-    let text = rv_panic_text(payload);
-    reports
-        .into_iter()
-        .rev()
-        .find(|report| {
-            report
-                .strip_prefix(text.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(RV_PANIC_ARROW))
-        })
-        .unwrap_or(text)
+}
+
+/// The report of the panic that ended `thread`, removed. None in run mode.
+fn rv_take_report(thread: std::thread::ThreadId) -> Option<String> {
+    let mut reports = RV_PANIC_REPORTS.lock().ok()?;
+    let found = reports.iter().rposition(|(owner, _)| *owner == thread)?;
+    Some(reports.remove(found).1)
+}
+
+/// The report of the panic just caught on this thread.
+fn rv_take_panic_report(payload: &(dyn std::any::Any + Send)) -> String {
+    rv_take_report(std::thread::current().id()).unwrap_or_else(|| rv_panic_text(payload))
 }
 
 fn rv_print_test_panic(payload: &(dyn std::any::Any + Send)) {
@@ -1239,7 +1227,10 @@ impl<T> Drop for JoinHandle<T> {
     fn drop(&mut self) {
         if let Some(handle) = self.inner.take() {
             rv_det::wait_finished(self.det_id);
-            let _ = handle.join();
+            let thread = handle.thread().id();
+            if handle.join().is_err() {
+                drop(rv_take_report(thread));
+            }
         }
     }
 }
@@ -2430,13 +2421,20 @@ pub fn rv_thread_spawn<A: Send + 'static, R: Send + 'static>(
 /// (`panic: <message>`, exit code 1), so `join` only sees finished threads.
 pub fn rv_thread_join<T>(mut handle: JoinHandle<T>) -> T {
     match handle.inner.take() {
-        Some(inner) => match {
+        Some(inner) => {
+            let thread = inner.thread().id();
             rv_det::wait_finished(handle.det_id);
-            inner.join()
-        } {
-            Ok(value) => value,
-            Err(payload) => std::panic::resume_unwind(payload),
-        },
+            match inner.join() {
+                Ok(value) => value,
+                Err(payload) => {
+                    // From here on it is the panic of the joining thread.
+                    if let Some(report) = rv_take_report(thread) {
+                        rv_keep_report(report);
+                    }
+                    std::panic::resume_unwind(payload)
+                }
+            }
+        }
         None => panic!("thread handle already joined"),
     }
 }

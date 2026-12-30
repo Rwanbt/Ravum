@@ -59,7 +59,7 @@ impl<'a> Emitter<'a> {
         if Self::is_atomic(&expr.kind) {
             Ok(text)
         } else {
-            Ok(format!("({text})"))
+            Ok(enclose("(", &text, ")"))
         }
     }
 

@@ -62,6 +62,20 @@ impl<'a> Emitter<'a> {
     }
 }
 
+/// `open` + `text` + `close`, with the marker `text` may start with moved before
+/// `open`: rustc places an operation written in parentheses at the opening one.
+pub(super) fn enclose(open: &str, text: &str, close: &str) -> String {
+    let mut at = 0;
+    while text[at..].starts_with('\n') {
+        let Some(end) = text[at + 1..].find('\n') else {
+            break;
+        };
+        let after = &text[at + 1 + end + 1..];
+        at = text.len() - after.trim_start_matches(' ').len();
+    }
+    format!("{}{open}{}{close}", &text[..at], &text[at..])
+}
+
 /// `(distance to the end of the text in lines, file, line)` of each marker.
 fn markers(text: &str) -> Vec<(usize, &str, u32)> {
     let mut found = Vec::new();
@@ -97,6 +111,18 @@ fn distances(markers: &[(usize, &str, u32)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leading_marker_stays_outside_the_parentheses() {
+        assert_eq!(enclose("(", "a / b", ")"), "(a / b)");
+        let marked = "\n  // rv: a:2\n  a / b";
+        assert_eq!(enclose("(", marked, ")"), "\n  // rv: a:2\n  (a / b)");
+        let twice = "\n  // rv: a:2\n  \n  // rv: a:3\n  a";
+        assert_eq!(
+            enclose("!(", twice, ")"),
+            "\n  // rv: a:2\n  \n  // rv: a:3\n  !(a)"
+        );
+    }
 
     #[test]
     fn markers_become_distances() {

@@ -176,9 +176,9 @@ impl<'a> Emitter<'a> {
                     "crate::rv_assert_eq"
                 };
                 Ok(format!(
-                    "{helper}(&({}), &({}), {}, {}, {})",
-                    self.expr(&args[0], indent)?,
-                    self.expr(&args[1], indent)?,
+                    "{helper}({}, {}, {}, {}, {})",
+                    enclose("&(", &self.expr(&args[0], indent)?, ")"),
+                    enclose("&(", &self.expr(&args[1], indent)?, ")"),
                     string_literal(&file),
                     line,
                     col
@@ -202,7 +202,8 @@ impl<'a> Emitter<'a> {
                 self.str_borrow(first, indent)?
             )),
             FreeBuiltin::MathUnary(method) => {
-                Ok(format!("({}).{method}()", self.nth_arg(args, 0, indent)?))
+                let value = self.nth_arg(args, 0, indent)?;
+                Ok(enclose("(", &value, &format!(").{method}()")))
             }
             FreeBuiltin::MathBinary(method) => {
                 let a = self.nth_arg(args, 0, indent)?;
@@ -230,7 +231,7 @@ impl<'a> Emitter<'a> {
                         "({{ let {operands} = ({a}, {b}); if ({operands}.0) == 0.0 && ({operands}.1) == 0.0 {{ {tie} }} else {{ ({operands}.0).{method}({operands}.1) }} }})"
                     ));
                 }
-                Ok(format!("({a}).{method}({b})"))
+                Ok(enclose("(", &a, &format!(").{method}({b})")))
             }
             FreeBuiltin::VariantCtor => {
                 let segments: Vec<&str> = path
@@ -293,7 +294,7 @@ impl<'a> Emitter<'a> {
             Some(argument) => {
                 let text = self.expr(argument, indent)?;
                 match self.facts().expr_types.get(&argument.id) {
-                    Some(Type::String) | Some(Type::Str) => Ok(format!("&({text})")),
+                    Some(Type::String) | Some(Type::Str) => Ok(enclose("&(", &text, ")")),
                     _ => Ok(text),
                 }
             }
@@ -414,12 +415,16 @@ impl<'a> Emitter<'a> {
         )))
     }
 
-    /// `abs` of a signed integer, written out: the overflow panic of the
-    /// `core` method is placed in `core`, not at its caller.
-    fn int_abs(&self, expr: &Expr, value: &str, indent: usize) -> String {
+    /// `abs` of a signed integer: the overflow panic of the `core` method is
+    /// placed in `core`, not at its caller. `checked_abs` reaches the integer
+    /// through references as `abs` does.
+    fn int_abs(&self, expr: &Expr, receiver: &str, indent: usize) -> String {
         let name = format!("__rv_abs_{}", expr.id);
         let line = self.line_change(expr.panic_point(), indent);
-        format!("({{ let {name} = {value}; {line}if {name} < 0 {{ -{name} }} else {{ {name} }} }})")
+        format!(
+            "(match {receiver}.checked_abs() {{ Some({name}) => {name}, \
+             None => {line}panic!(\"attempt to negate with overflow\") }})"
+        )
     }
 
     // -- constants ---------------------------------------------------------

@@ -237,7 +237,8 @@ impl<'a> Emitter<'a> {
             let msg = format!("contract violated: {kind} {}", c.text);
             let (fmt, args) = note(c.kind == ravum_lang_syntax::ast::ContractKind::Ensures);
             let args: String = args.iter().map(|a| format!(", {a}")).collect();
-            let check = format!("if !({cond}) {{ {line}panic!(\"{{}}{fmt}\", {msg:?}{args}); }} ");
+            let test = enclose("if !(", &cond, ")");
+            let check = format!("{test} {{ {line}panic!(\"{{}}{fmt}\", {msg:?}{args}); }} ");
             match c.kind {
                 ravum_lang_syntax::ast::ContractKind::Requires => out.push_str(&check),
                 ravum_lang_syntax::ast::ContractKind::Ensures => ensures.push(check),
@@ -623,7 +624,7 @@ impl<'a> Emitter<'a> {
                 if *semi && discards {
                     // `if c { 1 } else { 2 };` is only a Rust statement in
                     // parentheses; a place stays a place inside them.
-                    buf.line(&format!("({text});"));
+                    buf.line(&enclose("(", text, ");"));
                 } else if *semi {
                     buf.line(&format!("{text};"));
                 } else {

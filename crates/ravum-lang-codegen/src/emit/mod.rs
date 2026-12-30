@@ -280,6 +280,7 @@ mod phantom;
 
 use builtins::*;
 use index::*;
+use lines::enclose;
 use names::*;
 mod emitter_calls;
 mod emitter_expr;

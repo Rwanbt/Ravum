@@ -73,6 +73,19 @@ fn engines(ir: &Module) -> [(RunOutcome, Output); 2] {
 
 /// (name, message, items, body of `main`).
 const CASES: &[(&str, &str, &str, &str)] = &[
+    ("next-line-operand", "division by zero", "", "\n    let z: i64 = 0;\n    let r = 1 +\n        10 / z; // HERE"),
+    ("next-line-negate", "attempt to negate with overflow", "fn f(a: i32) -> i32 {\n    1 +\n        -a // HERE\n}", "\n    let n = f(-2147483648);"),
+    ("next-line-cast", "division by zero", "", "\n    let z: i64 = 0;\n    let r =\n        (7 / z) // HERE\n        as i32;"),
+    ("next-line-condition", "division by zero", "", "\n    let z: i64 = 0;\n    while true &&\n        1 / z > 0 { // HERE\n    }"),
+    ("next-line-receiver", "division by zero", "", "\n    let z: i64 = 0;\n    let r = 1 + (\n        5 / z // HERE\n    ).wrapping_add(1);"),
+    ("next-line-text", "division by zero", "", "\n    let z: i64 = 0;\n    io::println(\n        &(1 / z).to_string()); // HERE"),
+    ("next-line-assert-eq", "division by zero", "", "\n    let z: i64 = 0;\n    assert_eq(\n        1,\n        1 / z); // HERE"),
+    ("next-line-index", "attempt to add with overflow", "fn f(a: usize) -> i64 {\n    let v: [i64; 2] = [1, 2];\n    v[\n        a + 1 // HERE\n    ]\n}", "\n    let n = f(18446744073709551615);"),
+    ("ensures-operand", "division by zero", "fn f(z: i64) -> i64\n    ensures result >\n        10 / z // HERE\n{\n    1\n}", "\n    let n = f(0);"),
+    ("ensures-two-lines", "contract violated: ensures result > 10 (z = 0, result = 1)", "fn f(z: i64) -> i64\n    ensures result > // HERE\n        10\n{\n    1\n}", "\n    let n = f(0);"),
+    ("abs-reference", "attempt to negate with overflow", "fn f(x: &i32) -> i32 {\n    x.abs() // HERE\n}", "\n    let m: i32 = -2147483648;\n    let a = f(&5);\n    let n = f(&m);"),
+    ("abs-exclusive", "attempt to negate with overflow", "fn f(x: &mut i64) -> i64 {\n    x.abs() // HERE\n}", "\n    let mut m: i64 = -9223372036854775808;\n    let n = f(&mut m);"),
+    ("abs-element", "attempt to negate with overflow", "fn f(v: &Vec<i32>) -> i32 {\n    let mut s = 0;\n    for y in v {\n        s += y.abs(); // HERE\n    }\n    s\n}", "\n    let m: i32 = -2147483648;\n    let mut v: Vec<i32> = Vec::new();\n    v.push(3);\n    v.push(m);\n    let n = f(&v);"),
     ("index", "index out of bounds: the len is 1 but the index is 3", "", "
     let mut v: Vec<i64> = Vec::new();
     v.push(1);
@@ -188,13 +201,16 @@ fn every_engine_names_the_same_line() {
         );
         let package = Package::new(name, &[("src/main.rv", &source)]);
         let mut seen = vec![("published", package.panic_of(&["run"]))];
-        let ir = compile_source(&source).unwrap_or_else(|e| panic!("{name}: {e:?}\n{source}"));
-        for (engine, (outcome, output)) in ["interpreter", "jit"].iter().zip(engines(&ir)) {
-            let stop = output.render_stop(&outcome);
-            seen.push((
-                engine,
-                format!("{}\n", stop.replace("src/lib.rv", "src/main.rv")),
-            ));
+        match compile_source(&source) {
+            Ok(ir) => {
+                for (engine, (outcome, output)) in ["interpreter", "jit"].iter().zip(engines(&ir)) {
+                    let stop = output.render_stop(&outcome);
+                    let stop = stop.replace("src/lib.rv", "src/main.rv");
+                    seen.push((engine, format!("{stop}\n")));
+                }
+            }
+            // The IR refuses `abs` on a reference: published program only.
+            Err(e) => assert!(name.starts_with("abs-"), "{name}: {e:?}\n{source}"),
         }
         for (engine, stop) in seen {
             if stop != expected {
@@ -366,4 +382,40 @@ fn watch_shows_the_line_under_the_real_file_name() {
         format!("{stdout}{stderr}").contains(&shown),
         "{stdout}{stderr}"
     );
+}
+
+/// Two threads that panic with the same message: the line is the one of the
+/// thread joined, also through a second thread, whatever the order they stop in.
+#[test]
+fn the_line_is_the_one_of_the_joined_thread() {
+    let mut source = String::from(
+        "use std::thread;\n
+fn one(z: i64) -> i64 {
+    1 / z
+}
+
+fn two(z: i64) -> i64 {
+    2 / z
+}
+
+fn through(z: i64) -> i64 effects(thread, alloc) {
+    thread::join(thread::spawn(two, z))
+}
+",
+    );
+    let mut expected = Vec::new();
+    for n in 0..24 {
+        let (joined, line) = [("a", 4), ("b", 8), ("c", 8)][n % 3];
+        expected.push(format!("      --> src/main.rv:{line}"));
+        source.push_str(&format!(
+            "\ntest fn t{n}() effects(thread, alloc) {{\n    let a = thread::spawn(one, 0);\n    let b = thread::spawn(two, 0);\n    let c = thread::spawn(through, 0);\n    let n = thread::join({joined});\n}}\n"
+        ));
+    }
+    source.push_str("\nfn main() -> () {\n}\n");
+    let package = Package::new("joined", &[("src/main.rv", &source)]);
+    for _ in 0..10 {
+        let (_, stdout, stderr) = package.ravum(&["test"]);
+        let seen: Vec<&str> = stdout.lines().filter(|l| l.contains("--> ")).collect();
+        assert_eq!(seen, expected, "{stdout}{stderr}");
+    }
 }
