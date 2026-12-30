@@ -63,6 +63,36 @@ fn rv_write_target(path: &str) -> std::io::Result<(std::path::PathBuf, Option<st
     Ok((target, Some(found)))
 }
 
+/// The mode of the file that replaces one of mode `mode` (STD-3.12): never
+/// more access than before. Set-id bits are dropped. Group rights are dropped
+/// too: `std` cannot see an access control list, and on a file that has one
+/// the group bits are its mask, not the rights of the group. When the group
+/// could not be kept, its members now count as others, which get no more than
+/// the group had.
+pub fn rv_kept_mode(mode: u32, same_group: bool) -> u32 {
+    let others = if same_group {
+        mode & 0o007
+    } else {
+        mode & (mode >> 3) & 0o007
+    };
+    (mode & 0o700) | others
+}
+
+/// Gives the temporary file the group and the mode it replaces the file with.
+#[cfg(unix)]
+fn rv_keep_access(file: &std::fs::File, found: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let same_group = file.metadata()?.gid() == found.gid()
+        || std::os::unix::fs::fchown(file, None, Some(found.gid())).is_ok();
+    let mode = rv_kept_mode(found.mode(), same_group);
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn rv_keep_access(file: &std::fs::File, found: &std::fs::Metadata) -> std::io::Result<()> {
+    file.set_permissions(found.permissions())
+}
+
 /// A new file next to `target`, private until it takes the target's
 /// permissions.
 fn rv_new_temp(
@@ -70,10 +100,15 @@ fn rv_new_temp(
     private: bool,
 ) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // WebAssembly has no process identifier: asking for one panics.
+    #[cfg(target_family = "wasm")]
+    let process = 0u32;
+    #[cfg(not(target_family = "wasm"))]
+    let process = std::process::id();
     loop {
         let name = format!(
             ".rvtmp-{}-{}",
-            std::process::id(),
+            process,
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let temp = rv_parent(target).join(name);
@@ -101,7 +136,7 @@ fn rv_replace_file(path: &str, contents: &str) -> std::io::Result<()> {
     let (temp, mut file) = rv_new_temp(&target, existing.is_some())?;
     let written = file.write_all(contents.as_bytes()).and_then(|()| {
         if let Some(found) = &existing {
-            file.set_permissions(found.permissions())?;
+            rv_keep_access(&file, found)?;
         }
         // `F_FULLFSYNC` on Apple systems, `FlushFileBuffers` on Windows.
         file.sync_all()

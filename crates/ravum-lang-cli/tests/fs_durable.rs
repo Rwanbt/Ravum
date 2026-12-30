@@ -252,7 +252,7 @@ fn a_killed_process_leaves_the_old_or_the_new_content_never_a_mix() {
 
 #[cfg(unix)]
 #[test]
-fn links_and_permissions_are_kept_and_a_failed_write_changes_nothing() {
+fn links_are_kept_and_a_failed_write_changes_nothing() {
     use std::os::unix::fs::{symlink, PermissionsExt};
     const WRITE: &str = r#"use std::env;
 use std::fs;
@@ -284,7 +284,7 @@ fn main() -> () effects(io, fs, alloc) {
     assert_eq!(write(&link, "new"), "ok\n");
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
     assert_eq!(fs::read_to_string(&real).unwrap(), "new");
-    assert_eq!(mode(), 0o640);
+    assert_eq!(mode(), 0o600);
 
     let dangling = work.join("dangling");
     symlink("nowhere", &dangling).unwrap();
@@ -308,4 +308,77 @@ fn main() -> () effects(io, fs, alloc) {
     assert_eq!(fs::read_to_string(&real).unwrap(), "new");
     assert_eq!(entries(&work), ["dangling", "link", "real"]);
     let _ = fs::remove_dir_all(&pkg);
+}
+
+/// STD-3.12: a replaced file never gets more access than it had.
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_never_gets_more_access() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let ir = compile_source(
+        r#"use std::env;
+use std::fs;
+fn main() -> () effects(io, fs, alloc, panic) {
+    let args = env::args();
+    assert(fs::write_atomic(args[1].as_str(), "new").is_ok());
+}
+"#,
+    )
+    .unwrap();
+    let work = package("access", "");
+    let file = work.join("f");
+    let replace = || {
+        let mut host = StdHost::new(vec!["p".into(), file.to_str().unwrap().into()]);
+        let (r, out) = run_with_host(&ir, "main", DEFAULT_STEPS, &mut host);
+        assert_eq!(r.render(), "value () ()", "{}", out.stderr);
+        fs::metadata(&file).unwrap()
+    };
+    let start = |mode: u32| {
+        let _ = fs::remove_file(&file);
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (before, after) in [(0o6755, 0o705), (0o640, 0o600), (0o664, 0o604)] {
+        start(before);
+        assert_eq!(replace().mode() & 0o7777, after, "from {before:o}");
+    }
+
+    let command = |program: &str, args: &[&str]| {
+        let out = Command::new(program).args(args).arg(&file).output();
+        out.ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    // Another group of this user, if there is one, is kept.
+    start(0o640);
+    let own = fs::metadata(&file).unwrap().gid();
+    let groups = Command::new("id").arg("-G").output().unwrap();
+    let other = String::from_utf8(groups.stdout)
+        .unwrap()
+        .split_whitespace()
+        .map(|g| g.parse::<u32>().unwrap())
+        .find(|&g| g != own);
+    match other.filter(|g| command("chgrp", &[&g.to_string()]).is_some()) {
+        Some(group) => assert_eq!(replace().gid(), group),
+        None => eprintln!("SKIP: no second group"),
+    }
+
+    // The mask of an ACL reads as group rights: the group must not get them.
+    start(0o600);
+    if command("setfacl", &["-m", "u:nobody:rw"]).is_some() {
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o070, 0o060);
+        assert_eq!(replace().mode() & 0o7777, 0o600);
+    } else {
+        eprintln!("SKIP: setfacl unavailable");
+    }
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lost_group_leaves_others_no_more_than_the_group_had() {
+    use ravum_lang_codegen::durable_fs::rv_kept_mode;
+    assert_eq!(rv_kept_mode(0o604, false), 0o600);
+    assert_eq!(rv_kept_mode(0o644, false), 0o604);
+    assert_eq!(rv_kept_mode(0o604, true), 0o604);
 }
