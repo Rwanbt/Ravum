@@ -189,16 +189,19 @@ mod unix {
     /// `Ok(None)`: another process holds it.
     fn try_lock(root: &Path, key: &str) -> Result<Option<File>, String> {
         let path = root.join("locks").join(key);
+        // Never a regular file, even after an error: whoever holds its lock must
+        // keep being seen.
+        if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) {
+            remove(&path);
+            return Err(format!("`{}` was not a regular file", path.display()));
+        }
         let file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
             .open(&path)
-            .map_err(|error| {
-                remove(&path);
-                format!("cannot open `{}`: {error}", path.display())
-            })?;
+            .map_err(|error| format!("cannot open `{}`: {error}", path.display()))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
             Err(TryLockError::WouldBlock) => Ok(None),
@@ -238,11 +241,22 @@ mod unix {
                     return Ok(None);
                 };
                 let dir = root.join(key);
-                Slot::prepare(root, dir.clone(), lock, user)
-                    .map(Some)
-                    .inspect_err(|_| {
-                        remove(&dir);
-                    })
+                let slot = Slot {
+                    source: dir.join("src"),
+                    output: dir.join("out"),
+                    state: dir.join("incr"),
+                    root,
+                    dir,
+                    lock,
+                };
+                match slot.prepare(user) {
+                    Ok(()) => Ok(Some(slot)),
+                    Err(error) => {
+                        // Removes the entry while it is still locked.
+                        slot.discard();
+                        Err(error)
+                    }
+                }
             });
         opened.unwrap_or_else(|reason| {
             util::diag(format_args!(
@@ -282,22 +296,14 @@ mod unix {
     }
 
     impl Slot {
-        fn prepare(root: PathBuf, dir: PathBuf, lock: File, user: u32) -> Result<Slot, String> {
-            private_dir(&dir, user)?;
-            let slot = Slot {
-                source: dir.join("src"),
-                output: dir.join("out"),
-                state: dir.join("incr"),
-                root,
-                dir,
-                lock,
-            };
+        fn prepare(&self, user: u32) -> Result<(), String> {
+            private_dir(&self.dir, user)?;
             // Left by an interrupted build.
-            remove(&slot.output);
-            for dir in [&slot.source, &slot.output, &slot.state] {
+            remove(&self.output);
+            for dir in [&self.source, &self.output, &self.state] {
                 private_dir(dir, user)?;
             }
-            Ok(slot)
+            Ok(())
         }
 
         /// Remove the entry: its content can no longer be trusted to build.
