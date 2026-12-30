@@ -49,6 +49,7 @@ mod pipeline;
 mod portable;
 mod retention;
 mod toolchain;
+mod user_cache;
 mod util;
 mod verdict;
 

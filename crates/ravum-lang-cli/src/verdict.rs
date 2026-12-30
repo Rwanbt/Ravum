@@ -132,6 +132,7 @@ pub fn verdict_json(
     identity: &BuildIdentity,
     options: &BuildOptions,
     artifact: &str,
+    incremental: bool,
 ) -> String {
     let sources = &frontend.pkg.sources;
     let root = frontend.pkg.root_dir.as_str();
@@ -149,6 +150,10 @@ pub fn verdict_json(
     } else {
         STATUS_WITH_ASSUMPTIONS
     };
+    let mut trusted = vec!["rustc", "linker", "rust std"];
+    if incremental {
+        trusted.push("per-user rustc incremental cache");
+    }
     let verdict = json!({
         "schema_version": VERDICT_SCHEMA_VERSION,
         "artifact": artifact,
@@ -173,7 +178,7 @@ pub fn verdict_json(
         "effect_profile": profile,
         "assumptions": {
             "extern_functions": externs,
-            "trusted_toolchain": ["rustc", "linker", "rust std"],
+            "trusted_toolchain": trusted,
         },
         "unsafe_sites": unsafe_sites,
         "contracts": contracts,

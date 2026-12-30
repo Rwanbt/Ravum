@@ -135,7 +135,7 @@ pub fn dispatch(command: Command) -> i32 {
         Command::Fmt { path, check } => fmt::run(&path, check),
         Command::Lint { path, deny, json } => lint::run(&path, &deny, json),
         Command::Doc { path, out } => doc::run(&path, out.as_deref()),
-        Command::Cache { action, path } => cache::run(action, &path),
+        Command::Cache { action, path, user } => cache::run(action, &path, user),
         Command::Doctor { json } => doctor::run(json),
         Command::Lsp => lsp::run(),
     }
