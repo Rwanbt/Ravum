@@ -338,7 +338,13 @@ fn main() -> () effects(io, fs, alloc, panic) {
         fs::write(&file, "old").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
     };
-    for (before, after) in [(0o6755, 0o705), (0o640, 0o600), (0o664, 0o604)] {
+    for (before, after) in [
+        (0o6755, 0o755),
+        (0o644, 0o644),
+        (0o640, 0o600),
+        (0o660, 0o600),
+        (0o664, 0o644),
+    ] {
         start(before);
         assert_eq!(replace().mode() & 0o7777, after, "from {before:o}");
     }
@@ -363,7 +369,8 @@ fn main() -> () effects(io, fs, alloc, panic) {
         None => eprintln!("SKIP: no second group"),
     }
 
-    // The mask of an ACL reads as group rights: the group must not get them.
+    // The mask of an ACL reads as group rights: the group must not get them
+    // when others do not have them.
     start(0o600);
     if command("setfacl", &["-m", "u:nobody:rw"]).is_some() {
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o070, 0o060);
@@ -379,6 +386,7 @@ fn main() -> () effects(io, fs, alloc, panic) {
 fn a_lost_group_leaves_others_no_more_than_the_group_had() {
     use ravum_lang_codegen::durable_fs::rv_kept_mode;
     assert_eq!(rv_kept_mode(0o604, false), 0o600);
-    assert_eq!(rv_kept_mode(0o644, false), 0o604);
+    assert_eq!(rv_kept_mode(0o640, false), 0o600);
+    assert_eq!(rv_kept_mode(0o644, false), 0o644);
     assert_eq!(rv_kept_mode(0o604, true), 0o604);
 }

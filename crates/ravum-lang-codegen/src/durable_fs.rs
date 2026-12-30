@@ -64,18 +64,15 @@ fn rv_write_target(path: &str) -> std::io::Result<(std::path::PathBuf, Option<st
 }
 
 /// The mode of the file that replaces one of mode `mode` (STD-3.12): never
-/// more access than before. Set-id bits are dropped. Group rights are dropped
-/// too: `std` cannot see an access control list, and on a file that has one
-/// the group bits are its mask, not the rights of the group. When the group
-/// could not be kept, its members now count as others, which get no more than
-/// the group had.
+/// more access than before. Set-id bits are dropped. The group keeps only the
+/// rights others also had: `std` cannot see an access control list, and on a
+/// file that has one the group bits are its mask, not the rights of the group.
+/// When the group could not be kept, its members now count as others, which
+/// get no more than the group had.
 pub fn rv_kept_mode(mode: u32, same_group: bool) -> u32 {
-    let others = if same_group {
-        mode & 0o007
-    } else {
-        mode & (mode >> 3) & 0o007
-    };
-    (mode & 0o700) | others
+    let shared = mode & (mode >> 3) & 0o007;
+    let others = if same_group { mode & 0o007 } else { shared };
+    (mode & 0o700) | (shared << 3) | others
 }
 
 /// Gives the temporary file the group and the mode it replaces the file with.
