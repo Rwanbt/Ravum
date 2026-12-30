@@ -21,8 +21,8 @@ indicatives**, Linux, rustc 1.95.0, debug, machine partagée (charge 4 à 7).
 - `RAVUM_INCREMENTAL=0` désactive ; `ravum-lang cache status|clean --user`.
   `cache clean` sans `--user` ne change pas.
 
-Vérifications : crates du langage 2 430 réussis, 0 échec, 31 ignorés (cache
-actif) ; conformance avec build 945 réussis, 2 `SKIP` ; perf-guard réussi ;
+Vérifications : crates du langage 2 439 réussis, 0 échec, 31 ignorés (cache
+actif) ; conformance avec build 956 réussis, 2 `SKIP` ; perf-guard réussi ;
 seuils de couverture (sema, génératrice) tenus ; clippy Linux et Windows (cible
 croisée). Aucun test exécuté sous Windows ou macOS.
 

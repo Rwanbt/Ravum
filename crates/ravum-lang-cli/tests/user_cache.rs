@@ -379,9 +379,11 @@ fn a_cache_that_cannot_be_written_is_dropped() {
 fn a_read_only_state_directory_does_not_break_the_build() {
     let space = Space::new("state");
     space.build();
-    mode(&space.entries()[0].join("incr"), 0o500);
+    let state = space.entries()[0].join("incr");
+    mode(&state, 0o500);
     space.write("src/main.rv", &main("two", ""));
     space.build();
+    mode(&state, 0o700); // so that the test can remove it
     assert_eq!(space.program().1, "two\n");
 }
 
