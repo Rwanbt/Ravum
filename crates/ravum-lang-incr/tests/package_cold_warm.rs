@@ -966,3 +966,35 @@ fn a_move_remedy_equals_a_full_check_after_each_edit() {
         state = Some(next);
     }
 }
+
+/// `W-CONC-DROPPED-HANDLE` reads the type of a call to another item: a warm
+/// check warns like a full one, including in reused bodies.
+#[test]
+fn dropped_handles_of_a_warm_check_equal_a_full_one() {
+    use ravum_lang_sema::syntax::diag::DROPPED_HANDLE_CODE;
+    use ravum_lang_sema::syntax::{parser::parse_file, source::SourceMap};
+
+    let base = "use std::thread;\n\nfn work(n: i64) -> i64 effects() {\n    return n;\n}\n\nfn a() -> () effects(thread, alloc) {\n    thread::spawn(work, 1);\n}\n\nfn b() -> () effects(thread, alloc) {\n    for i in 0i64..2 {\n        let h = start(i);\n    }\n}\n\nfn start(n: i64) -> JoinHandle<i64> effects(thread, alloc) {\n    return thread::spawn(work, n);\n}\n";
+    let run = |src: &str, prev| {
+        let mut sources = SourceMap::new();
+        let id = sources.add("src/lib.rv", src);
+        let parsed = parse_file(id, src);
+        let (warm, state, stats) = check_package(prev, &parsed.program, &sources, &options());
+        let cold = check(&parsed.program, &sources, &options());
+        assert_eq!(norm_diags(&warm), norm_diags(&cold), "{src}");
+        let warned = warm
+            .diags
+            .iter()
+            .filter(|d| d.code == DROPPED_HANDLE_CODE)
+            .count();
+        (warned, state, stats)
+    };
+    let (warned, state, _) = run(base, None);
+    assert_eq!(warned, 2);
+    let (warned, _, stats) = run(
+        &base.replace("spawn(work, n)", "spawn(work, n + 1)"),
+        Some(&state),
+    );
+    assert_eq!(warned, 2);
+    assert!(stats.reused_bodies > 0, "no body was reused");
+}

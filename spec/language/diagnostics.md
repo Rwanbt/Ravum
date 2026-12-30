@@ -17,12 +17,13 @@ Un diagnostic est un objet immuable produit par une phase du compilateur. Il con
 | DIAG-1.3 | Un diagnostic **MUST** référencer un fichier et des offsets valides du fichier original (jamais un fichier généré). | MUST |
 | DIAG-1.4 | Les phases produisent des diagnostics **dans l'ordre de §4**, et une phase précoce **empêche** les phases suivantes sur le même nœud. | MUST |
 | DIAG-1.5 | Une erreur n'est **jamais** convertie en avertissement pour obtenir un vert. Aucun moyen (CLI, attribut, variable d'environnement) ne permet de dégrader une erreur. | MUST |
-| DIAG-1.6 | Les avertissements sont une **liste fermée** : `W-RES-UNUSED-IMPORT`, `W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED` (DIAG-1.10), `W-TYP-CERTAIN-PANIC` (DIAG-1.11). Aucun autre `W-*` n'existe en Core 1.0. | MUST |
+| DIAG-1.6 | Les avertissements sont une **liste fermée** : `W-RES-UNUSED-IMPORT`, `W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED` (DIAG-1.10), `W-TYP-CERTAIN-PANIC` (DIAG-1.11), `W-CONC-DROPPED-HANDLE` (DIAG-1.12). Aucun autre `W-*` n'existe en Core 1.0. | MUST |
 | DIAG-1.7 | Le nombre de diagnostics par fichier est **borné** (budget déterministe) : au-delà, un unique `E-PARSE-TOO-LARGE` est ajouté et l'analyse du fichier s'arrête. | MUST |
 | DIAG-1.8 | Deux exécutions sur la même source et la même configuration produisent la **même liste**, dans le même ordre (T3). | MUST |
 | DIAG-1.9 | Une liaison dont le nom commence par `_` (`let _z = …`) est déclarée inutilisée volontairement : elle **MUST NOT** produire `W-OWN-UNUSED-VARIABLE`. Elle reste une liaison ordinaire (portée, possession, lecture possible). | MUST |
 | DIAG-1.10 | Un chemin de la bibliothèque standard inscrit au registre des dépréciations (`docs/release/DEPRECATION-POLICY.md` §5) reste **valide** ; chaque usage produit un `W-DEPRECATED` qui nomme la version de dépréciation et le remplacement. Il ne change jamais le verdict (DIAG-1.5). Le registre est vide en Core 1.0. | MUST |
 | DIAG-1.11 | Une opération sur des opérandes constants dont l'évaluation **panique toujours** (division ou reste par zéro, débordement arithmétique ou de décalage, indice hors bornes d'un tableau, `requires` faux) produit un `W-TYP-CERTAIN-PANIC`, si aucune branche de sa fonction ne la contourne. L'avertissement **MUST NOT** être produit dans un cas douteux (valeur `mut`, cast, branche conditionnelle, corps de boucle, code après un saut, `async fn`) : son absence ne garantit rien. Il n'est produit que sur un programme sans erreur, ne change ni le verdict ni le code de sortie (DIAG-1.5), et n'occupe que les places libres du budget de DIAG-1.7 : il ne provoque jamais `E-PARSE-TOO-LARGE` (DEC-1229-2). Le travail est borné par un compte déterministe : les clauses `requires` d'un appel disposent de 256 unités (une par contrat examiné et par nœud évalué, plus une par tranche de 64 octets de chaque nom comparé) ; une fois épuisées, rien n'est signalé pour cet appel. Au plus 100 fautes par fichier sont décrites, et un texte cité dans le message est coupé à 200 caractères. | MUST |
+| DIAG-1.12 | Un `JoinHandle` détruit aussitôt créé attend la fin de son thread ([`stdlib.md`](stdlib.md) STD-18.6). `W-CONC-DROPPED-HANDLE` signale deux formes certaines : une instruction `expr;` qui jette un `JoinHandle`, et un `let` d'un `JoinHandle` qui est la dernière instruction du corps d'une boucle. Il **MUST NOT** être produit pour `let _ = …;`, un nom commençant par `_`, ni un handle joint, stocké, rendu ou passé. Comme DIAG-1.11, il n'est produit que sur un programme sans erreur, ne change ni le verdict ni le code de sortie et n'occupe que les places libres du budget de DIAG-1.7 ; il coûte un parcours des corps de fonctions (DEC-1229-3). | MUST |
 
 ## 2. Sévérités et effets sur la compilation
 
@@ -203,6 +204,7 @@ Introduits par [`RFC-CONTRACTS-1`](../../docs/rfc/RFC-CONTRACTS-1.md) et
 | `W-DEPRECATED` | resolve | usage d'un chemin de la bibliothèque standard déprécié (DIAG-1.10) |
 | `W-OWN-UNUSED-VARIABLE` | ownership | variable liée jamais utilisée (y compris `mut` inutile), sauf un nom commençant par `_` (DIAG-1.9) |
 | `W-TYP-CERTAIN-PANIC` | types | opération sur des constantes qui panique toujours à l'exécution (DIAG-1.11) |
+| `W-CONC-DROPPED-HANDLE` | types | `JoinHandle` détruit aussitôt : l'exécution est en série (DIAG-1.12) |
 
 > Les codes `reserved` sont documentés pour que la spécification soit complète, mais l'implémentation actuelle ne les émet pas. Un test de conformance qui les attend **doit** être marqué `PENDING_IMPL`, jamais `PASS`.
 
@@ -256,7 +258,7 @@ est bloquant en CI.
 | 2 | `parse` | `E-PARSE-*`, `E-UNSUPPORTED-*` syntaxiques |
 | 3 | `modules` | `E-MOD-*`, `E-UNSUPPORTED-EDITION` |
 | 4 | `resolve` | `E-RES-*`, `W-RES-UNUSED-IMPORT`, `W-DEPRECATED` |
-| 5 | `types` | `E-TYP-*`, `W-TYP-CERTAIN-PANIC` |
+| 5 | `types` | `E-TYP-*`, `W-TYP-CERTAIN-PANIC`, `W-CONC-DROPPED-HANDLE` |
 | 6 | `ownership` | `E-OWN-*`, `W-OWN-UNUSED-VARIABLE` |
 | 7 | `effects` | `E-EFF-*` |
 
@@ -485,7 +487,7 @@ error[E-TYP-MISMATCH]: mismatched types
 
 - **Q-DIAG-1 (résolue par le Lead)** — Sont **canoniques** : `E-MOD-MANIFEST`, `E-MOD-DEPENDENCY`, `E-MOD-BUILD-SCRIPT`, `E-MOD-LOCK`, `E-MOD-BOTH-ROOTS`, `E-MOD-PATH-ESCAPE`, `E-MOD-RESERVED-NAME`, `E-OWN-IMMUTABLE`, `E-TYP-RECURSIVE`, `E-TYP-CONST`, `E-UNSUPPORTED-DROP-IMPL`. Aucun code `reserved` ne subsiste.
 - **Q-DIAG-2 (résolue par le Lead)** — `E-RES-VISIBILITY` est **supprimé** : la visibilité utilise `E-RES-PRIVATE` (pas de doublon).
-- **Q-DIAG-3** — Les avertissements sont limités à quatre codes (`W-DEPRECATED` ajouté par décision du 2026-11-18, DIAG-1.10 ; `W-TYP-CERTAIN-PANIC` par décision du 2026-12-29, DIAG-1.11). Cela exclut : import de dépendance inutilisée, variable `mut` inutile distincte, bras inatteignable, effet déclaré non inféré. Assumé ; à étendre seulement par décision.
+- **Q-DIAG-3** — Les avertissements sont limités à cinq codes (`W-DEPRECATED` ajouté par décision du 2026-11-18, DIAG-1.10 ; `W-TYP-CERTAIN-PANIC` par décision du 2026-12-29, DIAG-1.11 ; `W-CONC-DROPPED-HANDLE` par DEC-1229-3, DIAG-1.12). Cela exclut : import de dépendance inutilisée, variable `mut` inutile distincte, bras inatteignable, effet déclaré non inféré. Assumé ; à étendre seulement par décision.
 - **Q-DIAG-4 (résolue par le Lead)** — `rule_id` est **contractuel et stable** : le renommer est une rupture de compatibilité ([`compatibility.md`](compatibility.md) COMPAT-2.9). Les identifiants `OWN-5.1`, `TYP-7.1`, etc. sont donc des noms publics.
 - **Q-DIAG-5** — Le format texte (DIAG-6) est spécifié mais non contractuel. Faut-il un mode stable (`--error-format=json` suffit-il) pour les agents ? Recommandation : oui, JSON uniquement.
 - **Q-DIAG-6** — `run` propage le code du programme (DIAG-8.1), ce qui rend `1` ambigu. Un mode `--wrap-exit` (préfixe `10+`) n'existe pas ; à décider si un CI en a besoin.

@@ -1,0 +1,13 @@
+{
+  "id": "cli/check-json-dropped-handle-warning",
+  "mode": "cli",
+  "args": [
+    "check",
+    "--json",
+    "."
+  ],
+  "exit_code": 0,
+  "stdout_contains": "\"code\":\"W-CONC-DROPPED-HANDLE\",\"severity\":\"warning\"",
+  "expect_json_schema_version": 1,
+  "notes": "DIAG-1.12: a JoinHandle dropped as soon as it is made runs the loop in series; a warning, the program is accepted."
+}

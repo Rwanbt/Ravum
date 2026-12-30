@@ -1226,10 +1226,20 @@ pub struct JoinHandle<T> {
 impl<T> Drop for JoinHandle<T> {
     fn drop(&mut self) {
         if let Some(handle) = self.inner.take() {
+            // Unwinding only happens where a panic is caught (`test`, reload):
+            // the panic may be why the thread never ends (a `Sender` not yet
+            // dropped), so waiting here could hang the failed test.
+            if std::thread::panicking() {
+                return;
+            }
             rv_det::wait_finished(self.det_id);
             let thread = handle.thread().id();
-            if handle.join().is_err() {
-                drop(rv_take_report(thread));
+            if let Err(payload) = handle.join() {
+                // A panic nobody joined still fails the test (CONC-2.6).
+                if let Some(report) = rv_take_report(thread) {
+                    rv_keep_report(report);
+                }
+                std::panic::resume_unwind(payload);
             }
         }
     }
@@ -2404,9 +2414,12 @@ pub fn rv_thread_spawn<A: Send + 'static, R: Send + 'static>(
             let id = s.spawn_id();
             let inner = rv_spawn_deep(move || {
                 s.enter(id);
-                let value = worker(arg);
+                // A panicking thread must leave the scheduler too, or its
+                // joiner waits forever (`test` goes on after a panic).
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(arg)));
                 s.exit();
-                value
+                outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
             });
             s.switch();
             JoinHandle {

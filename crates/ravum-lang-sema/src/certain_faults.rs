@@ -78,13 +78,10 @@ pub struct CertainFault {
 /// The bag keeps these warnings only while their file has room in its budget, so
 /// they never change what is accepted.
 pub fn warn(checked: &CheckedProgram, diags: &mut DiagnosticBag) {
-    let faults = certain_faults(checked);
-    if faults.is_empty() {
-        return;
-    }
-    for fault in faults {
+    for fault in certain_faults(checked) {
         diags.warning(CERTAIN_PANIC_CODE, fault.span, fault.message);
     }
+    crate::thread_traps::warn(checked, diags);
     diags.sort();
 }
 
@@ -757,7 +754,7 @@ fn negate(value: Value) -> Option<Value> {
 
 /// Direct sub-expressions, in evaluation order. Control-flow forms are handled
 /// by the callers and have none here.
-fn children(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
     match &expr.kind {
         ExprKind::Call { callee, args } => std::iter::once(&**callee).chain(args).collect(),
         ExprKind::MethodCall { receiver, args, .. } => {
