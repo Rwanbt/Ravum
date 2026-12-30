@@ -1,0 +1,121 @@
+// The tasks and their text form. No file is touched here, so `test fn` covers
+// all of it.
+pub struct Task {
+    pub title: String,
+    pub done: bool,
+}
+
+fn joined(first: &str, second: &str) -> String effects(alloc) {
+    let mut out = first.to_string();
+    out.push_str(second);
+    out
+}
+
+// One line per task: `open|title` or `done|title`.
+pub fn encode(tasks: &Vec<Task>) -> String effects(alloc) {
+    let mut out = String::new();
+    for i in 0..tasks.len() {
+        if tasks[i].done {
+            out.push_str("done|");
+        } else {
+            out.push_str("open|");
+        }
+        out.push_str(tasks[i].title.as_str());
+        out.push_str("\n");
+    }
+    out
+}
+
+// Refuses a file it does not understand rather than dropping a task.
+pub fn decode(text: &str) -> Result<Vec<Task>, Error> effects(alloc) {
+    let mut tasks = Vec::new();
+    for line in &text.to_string().lines() {
+        match line.strip_prefix("open|") {
+            Some(title) => tasks.push(Task {
+                title: title,
+                done: false
+            }),
+            None => match line.strip_prefix("done|") {
+                Some(title) => tasks.push(Task {
+                    title: title,
+                    done: true
+                }),
+                None => return Err(Error::new(joined("corrupt line: ", line.as_str()).as_str())),
+            },
+        }
+    }
+    Ok(tasks)
+}
+
+// The number of a task is its rank, from 1. Tasks are never removed, so a
+// number stays valid.
+fn find(tasks: &Vec<Task>, number: &str) -> Result<usize, Error> effects(alloc) {
+    let wanted = number.to_string().parse_i64()?;
+    for i in 0..tasks.len() {
+        if (i as i64) + 1 == wanted {
+            return Ok(i);
+        }
+    }
+    Err(Error::new(joined("no such task: ", number).as_str()))
+}
+
+// Applies `add TITLE`, `done NUMBER` or `list` and returns the answer.
+pub fn apply(tasks: &mut Vec<Task>, request: &str) -> Result<String, Error> effects(alloc) {
+    let text = request.to_string();
+    match text.strip_prefix("add ") {
+        Some(title) => {
+            if title.trim().is_empty() {
+                return Err(Error::new("empty title"));
+            }
+            // One task per line in the file: a second line would corrupt it.
+            if title.trim().contains("\n") {
+                return Err(Error::new("title must be one line"));
+            }
+            tasks.push(Task {
+                title: title.trim(),
+                done: false
+            });
+            return Ok(joined("added ", tasks.len().to_string().as_str()));
+        }
+        None => {}
+    }
+    match text.strip_prefix("done ") {
+        Some(number) => {
+            let i = find(&*tasks, number.as_str())?;
+            tasks[i].done = true;
+            return Ok(joined("closed ", number.as_str()));
+        }
+        None => {}
+    }
+    if request == "list" {
+        return Ok(encode(&*tasks));
+    }
+    Err(Error::new(joined("unknown request: ", request).as_str()))
+}
+
+test fn a_task_is_added_then_closed() {
+    let mut tasks = Vec::new();
+    match apply(&mut tasks, "add write the guide") {
+        Ok(answer) => assert_eq(answer.as_str(), "added 1"),
+        Err(e) => panic(e.message.as_str()),
+    }
+    let _ = apply(&mut tasks, "done 1");
+    assert_eq(encode(&tasks).as_str(), "done|write the guide\n");
+}
+
+test fn a_refused_request_changes_nothing() {
+    let mut tasks = Vec::new();
+    assert(apply(&mut tasks, "done 1").is_err());
+    assert(apply(&mut tasks, "add  ").is_err());
+    assert(apply(&mut tasks, "add two\nlines").is_err());
+    assert(apply(&mut tasks, "erase").is_err());
+    assert_eq(tasks.len(), 0);
+}
+
+test fn the_saved_form_reads_back() -> Result<(), Error> {
+    let tasks = decode("open|a|b\ndone|c\n")?;
+    assert_eq(tasks.len(), 2);
+    assert_eq(encode(&tasks).as_str(), "open|a|b\ndone|c\n");
+    assert(decode("oops\n").is_err());
+    Ok(())
+}

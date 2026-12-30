@@ -62,6 +62,20 @@ cargo build -p ravum-lang-cli --bin ravum-lang
 On Windows the binary is `target\debug\ravum-lang.exe`. A successful run prints
 `hello, ravum`.
 
+## Install
+
+From a source checkout, into your user profile (no administrator rights):
+
+```bash
+bash scripts/install.sh        # Linux; prefix ~/.local/share/ravum
+pwsh -File scripts/install.ps1 # Windows
+```
+
+`rustc` stays required at run time of the toolchain. See
+[`INSTALL.md`](docs/release/INSTALL.md), then follow
+[Write a service](docs/guide/WRITE-A-SERVICE.md) (in French) and read the
+[known limitations](KNOWN-LIMITATIONS.md).
+
 ## Toolchain
 
 ### Compiler pipeline
@@ -256,7 +270,9 @@ subset, not a claim that arbitrary programs are safe or verified.
 
 ## Documentation
 
-- [Getting started with Core 1.0 DRAFT](docs/guide/GETTING-STARTED.md)
+- [Write a service (tutorial, checked in CI)](docs/guide/WRITE-A-SERVICE.md)
+- [Known limitations](KNOWN-LIMITATIONS.md)
+- [Getting started with Core 1.0 DRAFT](docs/guide/GETTING-STARTED.md) (dated record)
 - [Project invariants](docs/architecture/PROJECT_INVARIANTS.md)
 - [Core 1.0 gate matrix](docs/roadmap/CORE-1.0-GATE-MATRIX.md)
 - [Threat model: trusted base and known holes](docs/security/THREAT_MODEL.md)
