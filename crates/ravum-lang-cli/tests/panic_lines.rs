@@ -288,9 +288,18 @@ fn modules_and_release_builds() {
                 stop.ends_with(&format!("\n  --> {place}\n")),
                 "{call} {args:?}: {stop}"
             );
-            builds.push(std::fs::read(&binary).unwrap());
+            let generated = package.0.join(".ravum/gen/main.rs");
+            builds.push([binary.clone(), generated].map(|f| std::fs::read(f).unwrap()));
         }
-        assert!(builds[0] == builds[2], "two debug builds differ");
+        let ([first, first_rust], [second, second_rust]) = (&builds[0], &builds[2]);
+        assert!(first_rust.windows(12).any(|w| w == b"__rv_lines_0"));
+        assert!(first_rust == second_rust, "two generated programs differ");
+        // Elsewhere the linker writes the time (MSVC) or the paths of its
+        // object files (macOS) in the file: `split_modules.rs` compares the
+        // code and data of a macOS program, line tables included.
+        if cfg!(target_os = "linux") {
+            assert!(first == second, "two debug builds differ");
+        }
     }
 }
 
