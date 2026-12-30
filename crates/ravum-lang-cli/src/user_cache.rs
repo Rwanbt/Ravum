@@ -36,13 +36,27 @@ fn location() -> Option<PathBuf> {
         .map(|cache| cache.join("ravum"))
 }
 
-/// Debug builds use the cache unless `RAVUM_INCREMENTAL=0` or `CI` is set.
+/// Set by CI services; any value but empty, `0` or `false` means CI.
+const CI_VARIABLES: [&str; 8] = [
+    "CI",
+    "BUILDKITE",
+    "CODEBUILD_BUILD_ID",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "TEAMCITY_VERSION",
+    "TF_BUILD",
+];
+
+/// Debug builds use the cache unless `RAVUM_INCREMENTAL=0` or in CI.
 pub fn enabled() -> bool {
     let off = |value: &str| value == "0" || value.eq_ignore_ascii_case("false");
     cfg!(unix)
         && !std::env::var("RAVUM_INCREMENTAL").is_ok_and(|value| off(&value))
-        && !std::env::var_os("CI")
-            .is_some_and(|value| !value.is_empty() && !value.to_str().is_some_and(off))
+        && !CI_VARIABLES.iter().any(|name| {
+            std::env::var_os(name)
+                .is_some_and(|value| !value.is_empty() && !value.to_str().is_some_and(off))
+        })
 }
 
 #[cfg(unix)]
@@ -60,9 +74,9 @@ pub use unix::{acquire, clean, status, Slot};
 
 #[cfg(unix)]
 mod unix {
-    use std::fs::{self, File, Metadata, OpenOptions};
+    use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
     use std::io;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
     use std::time::SystemTime;
 
@@ -122,7 +136,8 @@ mod unix {
 
     /// Resolve `location`, create `<location>/incremental` and check that nobody
     /// else can write it or replace one of its parents, and that it is outside
-    /// `project` and every Ravum package.
+    /// `project` (a package, or the directory of a single file) and every
+    /// Ravum package.
     fn open_root(location: &Path, project: Option<&Path>) -> Result<(PathBuf, u32), String> {
         let existing = location
             .ancestors()
@@ -171,49 +186,63 @@ mod unix {
         Ok((root, user))
     }
 
-    fn try_lock(root: &Path, key: &str) -> Option<File> {
+    /// `Ok(None)`: another process holds it.
+    fn try_lock(root: &Path, key: &str) -> Result<Option<File>, String> {
+        let path = root.join("locks").join(key);
         let file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .open(root.join("locks").join(key))
-            .ok()?;
-        file.try_lock().ok()?;
-        Some(file)
+            .open(&path)
+            .map_err(|error| {
+                remove(&path);
+                format!("cannot open `{}`: {error}", path.display())
+            })?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => {
+                Err(format!("cannot lock `{}`: {error}", path.display()))
+            }
+        }
+    }
+
+    /// Remove whatever is at `path`, even a tree left without write access,
+    /// never following a link.
+    fn remove(path: &Path) -> bool {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return true;
+        };
+        if !meta.is_dir() {
+            return fs::remove_file(path).is_ok();
+        }
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                remove(&entry.path());
+            }
+        }
+        fs::remove_dir_all(path).is_ok()
     }
 
     /// Lock the entry of `key` for the project at `project`. `None` builds
     /// without cache: entry busy (silent) or location refused (warned).
     pub fn acquire(project: &Path, key: &str) -> Option<Slot> {
         let project = fs::canonicalize(project).ok()?;
-        let package = project
-            .join("ravum.toml")
-            .is_file()
-            .then_some(project.as_path());
         let opened = super::location()
             .ok_or_else(|| "no absolute RAVUM_CACHE_DIR or HOME".to_string())
-            .and_then(|location| open_root(&location, package))
+            .and_then(|location| open_root(&location, Some(&project)))
             .and_then(|(root, user)| {
-                let Some(lock) = try_lock(&root, key) else {
+                let Some(lock) = try_lock(&root, key)? else {
                     return Ok(None);
                 };
                 let dir = root.join(key);
-                private_dir(&dir, user)?;
-                let slot = Slot {
-                    source: dir.join("src"),
-                    output: dir.join("out"),
-                    state: dir.join("incr"),
-                    root,
-                    dir,
-                    lock,
-                };
-                // Left by an interrupted build.
-                let _ = fs::remove_dir_all(&slot.output);
-                for dir in [&slot.source, &slot.output, &slot.state] {
-                    private_dir(dir, user)?;
-                }
-                Ok(Some(slot))
+                Slot::prepare(root, dir.clone(), lock, user)
+                    .map(Some)
+                    .inspect_err(|_| {
+                        remove(&dir);
+                    })
             });
         opened.unwrap_or_else(|reason| {
             util::diag(format_args!(
@@ -253,9 +282,27 @@ mod unix {
     }
 
     impl Slot {
+        fn prepare(root: PathBuf, dir: PathBuf, lock: File, user: u32) -> Result<Slot, String> {
+            private_dir(&dir, user)?;
+            let slot = Slot {
+                source: dir.join("src"),
+                output: dir.join("out"),
+                state: dir.join("incr"),
+                root,
+                dir,
+                lock,
+            };
+            // Left by an interrupted build.
+            remove(&slot.output);
+            for dir in [&slot.source, &slot.output, &slot.state] {
+                private_dir(dir, user)?;
+            }
+            Ok(slot)
+        }
+
         /// Remove the entry: its content can no longer be trusted to build.
         pub fn discard(self) {
-            let _ = fs::remove_dir_all(&self.dir);
+            remove(&self.dir);
         }
 
         /// Keep the cache under its size limit, least recently used first; an
@@ -272,8 +319,8 @@ mod unix {
                 }
                 let dir = self.root.join(&name);
                 // Our own entry is already locked; a busy one is left alone.
-                let lock = try_lock(&self.root, &name);
-                if (dir == self.dir || lock.is_some()) && fs::remove_dir_all(&dir).is_ok() {
+                let lock = try_lock(&self.root, &name).ok().flatten();
+                if (dir == self.dir || lock.is_some()) && remove(&dir) {
                     total -= size;
                 }
             }
@@ -312,8 +359,8 @@ mod unix {
         };
         let (mut removed, mut busy) = (0, 0);
         for (name, _, _) in entries(&root) {
-            let lock = try_lock(&root, &name);
-            if lock.is_some() && fs::remove_dir_all(root.join(&name)).is_ok() {
+            let lock = try_lock(&root, &name).ok().flatten();
+            if lock.is_some() && remove(&root.join(&name)) {
                 removed += 1;
             } else {
                 busy += 1;

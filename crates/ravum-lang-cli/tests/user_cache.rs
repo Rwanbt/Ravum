@@ -6,6 +6,17 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+const CI_VARIABLES: [&str; 8] = [
+    "CI",
+    "BUILDKITE",
+    "CODEBUILD_BUILD_ID",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "TEAMCITY_VERSION",
+    "TF_BUILD",
+];
+
 /// A private directory holding a project and the user's cache directory.
 struct Space(PathBuf);
 
@@ -21,8 +32,9 @@ fn mode(path: &Path, mode: u32) {
 
 impl Space {
     fn new(tag: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("ravum-user-cache-{tag}-{}", std::process::id()));
+        // Not `TMPDIR`: the cache is refused below a directory others can write,
+        // and `/tmp` is sticky.
+        let root = Path::new("/tmp").join(format!("ravum-user-cache-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("project/src")).expect("create project");
         mode(&root, 0o700);
@@ -51,7 +63,10 @@ impl Space {
             .env("RAVUM_CACHE_DIR", self.cache())
             .env_remove("RAVUM_INCREMENTAL")
             .env_remove("RAVUM_INCREMENTAL_MAX_MB")
-            .env_remove("CI");
+            .env_remove("RAVUM_RUSTC");
+        for name in CI_VARIABLES {
+            command.env_remove(name);
+        }
         command
     }
 
@@ -180,11 +195,12 @@ fn edits_give_the_same_program_as_a_fresh_build() {
 #[test]
 fn release_ci_and_the_switch_never_touch_the_cache() {
     let space = Space::new("off");
-    for (name, value, args) in [
-        ("CI", "true", ["build", "."].as_slice()),
-        ("RAVUM_INCREMENTAL", "0", &["build", "."]),
+    let build: &[&str] = &["build", "."];
+    let ci = CI_VARIABLES.map(|name| (name, "True", build));
+    for (name, value, args) in ci.into_iter().chain([
+        ("RAVUM_INCREMENTAL", "0", build),
         ("RAVUM_UNUSED", "", &["build", ".", "--release"]),
-    ] {
+    ]) {
         let output = space.command(args).env(name, value).output().unwrap();
         assert!(output.status.success(), "{}", text(&output));
         assert!(!space.cache().exists(), "{name} {args:?}");
@@ -227,6 +243,7 @@ fn doubtful_places_are_refused() {
 
     let open = space.0.join("open");
     fs::create_dir_all(open.join("incremental")).unwrap();
+    mode(&open, 0o700);
     mode(&open.join("incremental"), 0o755);
     refused(&space, &open);
 
@@ -311,4 +328,96 @@ fn the_size_limit_and_clean_remove_entries_only() {
         .unwrap();
     assert!(text(&clean).contains("removed 1 "), "{}", text(&clean));
     assert_eq!(space.entries(), [keep]);
+}
+
+/// The entry is unusable: the build warns, drops it and still succeeds.
+fn recovers(space: &Space, extra: &[(&str, &Path)]) {
+    let output = space
+        .command(&["build", "."])
+        .envs(extra.iter().copied())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("warning:"), "{}", text(&output));
+    assert!(!space.cached());
+    assert!(space.entries().is_empty(), "{:?}", space.entries());
+    assert_eq!(space.program().1, "two\n");
+}
+
+#[test]
+fn a_cache_that_cannot_be_written_is_dropped() {
+    type Damage = fn(&Path);
+    let damages: [(&str, Damage); 4] = [
+        ("root-is-a-directory", |entry| {
+            fs::remove_file(entry.join("src/main.rs")).unwrap();
+            fs::create_dir_all(entry.join("src/main.rs/x")).unwrap();
+        }),
+        ("sources-read-only", |entry| mode(&entry.join("src"), 0o500)),
+        ("sources-are-a-file", |entry| {
+            fs::remove_dir_all(entry.join("src")).unwrap();
+            fs::write(entry.join("src"), "").unwrap();
+        }),
+        ("entry-is-a-file", |entry| {
+            fs::remove_dir_all(entry).unwrap();
+            fs::write(entry, "").unwrap();
+        }),
+    ];
+    for (tag, damage) in damages {
+        let space = Space::new(tag);
+        space.build();
+        damage(&space.entries()[0]);
+        space.write("src/main.rv", &main("two", ""));
+        recovers(&space, &[]);
+        space.build();
+        assert!(space.cached(), "{tag}");
+        assert_eq!(space.program().1, "two\n", "{tag}");
+    }
+}
+
+/// `rustc` only warns when it cannot use its directory: the build still works.
+#[test]
+fn a_read_only_state_directory_does_not_break_the_build() {
+    let space = Space::new("state");
+    space.build();
+    mode(&space.entries()[0].join("incr"), 0o500);
+    space.write("src/main.rv", &main("two", ""));
+    space.build();
+    assert_eq!(space.program().1, "two\n");
+}
+
+/// Stands for a full disk or a copy that fails: `rustc` fails, or produces no
+/// file, only when it is given the cache.
+#[test]
+fn a_failure_of_the_cached_compilation_falls_back() {
+    for (tag, then) in [("disk-full", "exit 1"), ("no-output", "exit 0")] {
+        let space = Space::new(tag);
+        let wrapper = space.0.join("rustc");
+        let script =
+            format!("#!/bin/sh\ncase \"$*\" in *incremental=*) {then};; esac\nexec rustc \"$@\"\n");
+        fs::write(&wrapper, script).unwrap();
+        mode(&wrapper, 0o700);
+        space.write("src/main.rv", &main("two", ""));
+        recovers(&space, &[("RAVUM_RUSTC", &wrapper)]);
+    }
+}
+
+#[test]
+fn the_directory_of_a_single_file_holds_no_cache() {
+    let space = Space::new("single");
+    let alone = space.0.join("alone");
+    fs::create_dir(&alone).unwrap();
+    fs::write(alone.join("one.rv"), main("one", "")).unwrap();
+    let output = space
+        .command(&["build", "one.rv"])
+        .current_dir(&alone)
+        .env("RAVUM_CACHE_DIR", alone.join("cache"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        text(&output).contains("inside the project"),
+        "{}",
+        text(&output)
+    );
+    assert!(!alone.join("cache/incremental").exists());
 }

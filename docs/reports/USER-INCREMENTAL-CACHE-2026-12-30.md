@@ -6,7 +6,9 @@ indicatives**, Linux, rustc 1.95.0, debug, machine partagée (charge 4 à 7).
 ## Comportement
 
 - Builds de développement (`build`, `run`, `test`, `watch` sans `--release`).
-  Jamais en `--release`, jamais si `CI` est défini (hors `false`/`0`).
+  Jamais en `--release`, jamais en CI : `CI`, `BUILDKITE`, `CODEBUILD_BUILD_ID`,
+  `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`, `TEAMCITY_VERSION` ou `TF_BUILD`
+  défini (ni vide, ni `false`, ni `0`). Un autre service doit définir `CI`.
 - Emplacement : `RAVUM_CACHE_DIR`, sinon `$XDG_CACHE_HOME/ravum`
   (`~/.cache/ravum`), `~/Library/Caches/ravum` sous macOS ; puis `incremental/`.
   Aucun fichier du projet ne le choisit.
@@ -29,7 +31,8 @@ croisée). Aucun test exécuté sous Windows ou macOS.
 `rustc` lie les objets du cache **sans vérifier leur contenu**. Le cache est donc
 utilisé seulement si, sinon build sans cache avec un avertissement :
 
-- il est hors du projet, de tout dossier avec `ravum.toml` et de tout `.ravum` ;
+- il est hors du projet (le paquet, ou le dossier d'un fichier compilé seul :
+  un fichier seul placé à la racine du home n'a donc pas de cache), de tout dossier avec `ravum.toml` et de tout `.ravum` ;
 - ses dossiers sont à l'utilisateur, en 0700, sans lien symbolique ;
 - aucun dossier parent n'appartient à un tiers ou n'est modifiable par le groupe
   ou les autres (sauf bit collant).
@@ -41,8 +44,10 @@ Les ACL ne sont pas examinées.
 un programme Ravum construit depuis un projet non fiable et exécuté, peut altérer
 le cache et donc les builds de développement suivants.
 
-**Objet abîmé** : si `rustc` échoue avec le cache, l'entrée est supprimée et le
-build recommence sans lui. Un objet modifié mais valide est lié tel quel : rien
+**Panne du cache** : si l'écriture des sources, `rustc` ou la copie du résultat
+échoue avec le cache (dossier abîmé, non inscriptible, disque plein), l'entrée est
+supprimée, un avertissement est affiché et le build recommence sans lui. Un
+`incr/` seulement non inscriptible est ignoré par `rustc` lui-même. Un objet modifié mais valide est lié tel quel : rien
 ne le détecte. Vider : `cache clean --user`.
 
 **Windows** : droits d'accès non vérifiés (aucune API dans la bibliothèque

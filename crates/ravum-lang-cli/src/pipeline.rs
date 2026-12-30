@@ -1126,25 +1126,31 @@ pub fn compile_program_with_timings(
     let rustc_started = Instant::now();
     let mut incremental = false;
     if let Some(slot) = slot {
-        let source = write_sources(&slot.root, &slot.source, generated_file, &rust)?;
-        let output = slot.output.join(&file_name);
-        match compile(&source, &output, Some(&slot)) {
+        // Whatever fails here, the build must not depend on the cache.
+        let cached =
+            write_sources(&slot.root, &slot.source, generated_file, &rust).and_then(|source| {
+                let output = slot.output.join(&file_name);
+                compile(&source, &output, Some(&slot))?;
+                std::fs::copy(&output, &intermediate_artifact)
+                    .map(drop)
+                    .map_err(|error| {
+                        BuildError::Write(format!("cannot copy `{}`: {error}", output.display()))
+                    })
+            });
+        match cached {
             Ok(()) => {
-                std::fs::copy(&output, &intermediate_artifact).map_err(|error| {
-                    BuildError::Write(format!("cannot copy `{}`: {error}", output.display()))
-                })?;
                 slot.finish();
                 incremental = true;
             }
-            // A damaged entry must not stop a build that works without it.
-            Err(BuildError::CompileFailed(_)) => {
+            Err(error) => {
                 slot.discard();
+                let _ = std::fs::remove_file(&intermediate_artifact);
                 util::diag(format_args!(
-                    "warning: rustc failed with the incremental cache; entry removed, \
-                     building without it\n"
+                    "warning: build with the incremental cache failed; entry removed, \
+                     building without it: {}\n",
+                    error.message()
                 ));
             }
-            Err(error) => return Err(error),
         }
     }
     if !incremental {
