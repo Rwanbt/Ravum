@@ -161,6 +161,64 @@ fn a_panicking_step_reverts_without_losing_the_event() {
     assert_eq!(session.finish(), "{10;}");
 }
 
+/// DEC-1230-1 is for `test` only: under reload, a panicking thread that nobody
+/// joins does not fail `step`, and a panicking `step` still waits for its
+/// threads before the failure is reported (STD-18.6).
+#[test]
+fn threads_of_a_step_behave_as_outside_the_test_runner() {
+    let threads = r#"use std::io;
+use std::thread;
+
+struct State { count: i64 }
+
+fn init() -> State effects(alloc) {
+    State { count: 0 }
+}
+
+fn boom(n: i64) -> i64 effects(panic) {
+    panic("boom in thread");
+}
+
+fn slow(n: i64) -> i64 effects(io) {
+    let mut x = n;
+    for i in 0i64..100000000 {
+        x = (x * 31 + i) % 1000003;
+    }
+    io::eprintln("worker done");
+    x
+}
+
+fn step(state: State, line: String) -> State effects(io, thread, alloc, panic) {
+    if line == String::from("spawn") {
+        let _h = thread::spawn(boom, 1);
+    }
+    if line == String::from("trap") {
+        let _h = thread::spawn(slow, 1);
+        panic("trap");
+    }
+    State { count: state.count + 1 }
+}
+
+fn main() -> () effects(io, thread, alloc, panic) {
+    drop(step(init(), String::from("x")));
+}
+"#;
+    let mut session = Session::start("threads", COUNTER);
+    session.edit(threads);
+    session.wait_for("reload: applied (state kept)");
+    session.events(1, "spawn");
+    session.events(1, "trap");
+    session.wait_for("worker done");
+    session.wait_for("trap --> src/main.rv:");
+    session.wait_for("reverted to the previous module");
+    assert!(
+        !session.log.iter().any(|l| l.contains("boom in thread -->")),
+        "{:?}",
+        session.log
+    );
+    assert_eq!(session.finish(), "{2;}");
+}
+
 /// An edit that does not compile changes nothing (HR-1.4).
 #[test]
 fn an_edit_that_does_not_compile_changes_nothing() {

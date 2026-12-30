@@ -23,7 +23,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ### Added
 - `test` ends, with the failure message and line, when a thread of a test
   panics (it could wait forever, with or without `--profile det`), and fails
-  a test whose unjoined thread panicked (it passed).
+  a test whose unjoined thread panicked (it passed). In a failing test a
+  thread may then run until the end of the test process (DEC-1230-1).
+  `watch --reload` is unchanged.
 - `W-CONC-DROPPED-HANDLE` (DIAG-1.12, DEC-1229-3): a warning for a
   `JoinHandle` dropped as soon as it is made (`thread::spawn(..);`, or bound by
   the last statement of a loop body), which makes the code run in series.
