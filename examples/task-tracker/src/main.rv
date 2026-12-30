@@ -1,0 +1,130 @@
+// A task tracker run as a service. It takes one request at a time from a file
+// in its directory, saves the tasks before it answers, keeps a backup from a
+// second thread, and stops when a file named `stop` appears.
+mod tasks;
+
+use crate::tasks::Task;
+use crate::tasks::apply;
+use crate::tasks::decode;
+use crate::tasks::encode;
+use std::env;
+use std::fs;
+use std::io;
+use std::process;
+use std::sync;
+use std::thread;
+use std::time;
+
+fn inside(dir: &str, name: &str) -> String effects(alloc) {
+    let mut path = dir.to_string();
+    path.push_str("/");
+    path.push_str(name);
+    path
+}
+
+// Writes each snapshot it receives. Ends when the sender is dropped, and
+// returns how many backups failed.
+fn back_up(queue: Receiver<Snapshot>) -> i64 effects(io, fs, thread, alloc) {
+    let mut failures = 0i64;
+    loop {
+        match sync::recv(&queue) {
+            Some(snapshot) => {
+                match fs::write_atomic(snapshot.path.as_str(), snapshot.content.as_str()) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        io::eprintln(e.message.as_str());
+                        failures += 1;
+                    }
+                }
+            }
+            None => break,
+        }
+    }
+    failures
+}
+
+struct Snapshot {
+    path: String,
+    content: String,
+}
+
+fn load(path: &str) -> Result<Vec<Task>, Error> effects(fs, alloc) {
+    if !fs::exists(path) {
+        return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(path)?;
+    decode(text.as_str())
+}
+
+// One request. A refused request is answered; a failed save ends the service.
+fn handle(
+    dir: &str,
+    tasks: &mut Vec<Task>,
+    backups: &Sender<Snapshot>,
+) -> Result<(), Error> effects(io, fs, thread, alloc, nondet) {
+    let request = inside(dir, "request");
+    let text = fs::read_to_string(request.as_str())?;
+    let mut answer = String::new();
+    match apply(tasks, text.trim().as_str()) {
+        Ok(done) => answer.push_str(done.as_str()),
+        Err(e) => {
+            answer.push_str("error: ");
+            answer.push_str(e.message.as_str());
+        }
+    }
+    answer.push_str("\n");
+    let content = encode(&*tasks);
+    fs::write_atomic(inside(dir, "tasks").as_str(), content.as_str())?;
+    let snapshot = Snapshot { path: inside(dir, "tasks.backup"), content: content };
+    let _ = sync::send(backups, snapshot);
+    let mut entry = time::now_ms().to_string();
+    entry.push_str(" ");
+    entry.push_str(text.trim().as_str());
+    entry.push_str("\n");
+    fs::append_string(inside(dir, "journal").as_str(), entry.as_str())?;
+    fs::write_atomic(inside(dir, "response").as_str(), answer.as_str())?;
+    fs::remove_file(request.as_str())?;
+    Ok(())
+}
+
+// Takes the sender by value: it is dropped on return, which ends the backup
+// thread.
+fn serve(dir: &str, backups: Sender<Snapshot>) -> Result<(), Error> effects(io, fs, thread, alloc, nondet) {
+    let mut tasks = load(inside(dir, "tasks").as_str())?;
+    let stop = inside(dir, "stop");
+    let request = inside(dir, "request");
+    io::println("ready");
+    while !fs::exists(stop.as_str()) {
+        if fs::exists(request.as_str()) {
+            handle(dir, &mut tasks, &backups)?;
+        } else {
+            time::sleep_ms(50);
+        }
+    }
+    fs::remove_file(stop.as_str())?;
+    Ok(())
+}
+
+fn main() -> () effects(io, fs, thread, alloc, nondet) {
+    let args = env::args();
+    if args.len() != 2 {
+        io::eprintln("usage: task-tracker DIRECTORY");
+        process::exit(2);
+    }
+    let channel: Channel<Snapshot> = sync::channel();
+    let sender = sync::sender(&channel);
+    let backup: JoinHandle<i64> = thread::spawn(back_up, sync::receiver(channel));
+    let result = serve(args[1].as_str(), sender);
+    let failures = thread::join(backup);
+    match result {
+        Ok(_) => {}
+        Err(e) => {
+            io::eprintln(e.message.as_str());
+            process::exit(1);
+        }
+    }
+    if failures > 0 {
+        process::exit(1);
+    }
+    io::println("stopped");
+}

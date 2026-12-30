@@ -663,7 +663,7 @@ fn main() { let s = fs::read_to_string("x")?; }
 | Processus | `Command`, `spawn`, `current_dir`, `env::set_var` | `E-RES-UNKNOWN` |
 | Temps | `Instant`, `Duration`, `SystemTime`, `thread::sleep` (voir §23) | `E-RES-UNKNOWN` |
 | État partagé | `Mutex`, `RwLock`, `Arc`, atomiques (threads et canaux : §18) | `E-RES-UNKNOWN` |
-| Réseau | `UdpSocket`, TLS, octets bruts, timeouts, DNS asynchrone (TCP texte : §17) | `E-RES-UNKNOWN` |
+| Réseau | `UdpSocket`, TLS, octets bruts, DNS asynchrone (TCP texte et délais : §17) | `E-RES-UNKNOWN` |
 | Math étendue | `asin`, `acos`, `atan`, `atan2`, `log2`, `hypot`, `PI` | `E-RES-UNKNOWN` |
 | Conversions | `From`/`Into`, `to_string` universel, `parse` générique | `E-RES-UNKNOWN` |
 | Panic | `catch_unwind`, `Result` de panic, `assert!` avec message | `E-RES-UNKNOWN` |

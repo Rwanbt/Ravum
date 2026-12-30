@@ -8,6 +8,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- A tutorial, `docs/guide/WRITE-A-SERVICE.md`, with `examples/task-tracker`
+  (checked by the test suite), and `KNOWN-LIMITATIONS.md`.
 - `Vec`: `sort` (stable, NaN last), `insert`, `remove` and `contains`
   (STD-10.9..10.14, DEC-1229-3); `sort` also orders text by its UTF-8 bytes
   (DEC-1230-3). STD-10.8 no longer lists them as absent.
