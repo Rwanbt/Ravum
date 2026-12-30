@@ -6215,8 +6215,12 @@ impl<'a> FnLower<'a> {
             return Err(LowerError::MissingFact(format!("arity of `{path}`")));
         }
         let mut vals = Vec::with_capacity(args.len());
-        for a in args {
-            vals.push(self.text_handle(a)?);
+        for (a, param) in args.iter().zip(&sig.params) {
+            vals.push(if *param == HostTy::U64 {
+                self.expr(a)?
+            } else {
+                self.text_handle(a)?
+            });
         }
         let ok = self.new_local(Ty::Bool);
         let message = self.new_local(Ty::Obj);
@@ -6229,7 +6233,11 @@ impl<'a> FnLower<'a> {
             value,
             message,
         });
-        // Infallible in Ravum: `env::args`, `fs::exists`, `math::sum_i64`.
+        // Infallible in Ravum: `env::args`, `fs::exists`, `math::sum_i64`, `time`.
+        if sig.ret == HostTy::Unit && matches!(self.type_of(e)?, Type::Unit) {
+            self.stop_unless(path, ok, message);
+            return Ok(self.unit());
+        }
         self.host_result(e, path, ok, value, message)
     }
 

@@ -13,6 +13,9 @@ use std::sync::Mutex;
 mod bounded_read {
     include!("../../ravum-lang-codegen/src/bounded_read.rs");
 }
+mod time_clock {
+    include!("../../ravum-lang-codegen/src/time_clock.rs");
+}
 mod durable_fs {
     include!("../../ravum-lang-codegen/src/durable_fs.rs");
 }
@@ -23,6 +26,7 @@ use durable_fs::{
     rv_durable_append_string, rv_durable_create_dir, rv_durable_remove_file, rv_durable_rename,
     rv_durable_write_atomic,
 };
+use time_clock::{rv_clock_monotonic_ms, rv_clock_wall_ms};
 
 /// A runtime value.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1228,6 +1232,12 @@ impl<'s, 'e, 'm: 's> Machine<'s, 'e, 'm> {
         if name == "std::sync::recv_ready" {
             self.switch(|r, me| r.yield_turn(me))?;
         }
+        // `task::timeout` counts the time slept, on its virtual clock.
+        if name == "std::time::sleep_ms" {
+            if let [HostVal::U64(ms)] = vals[..] {
+                self.sh.clock.now = self.sh.clock.now.saturating_add(ms);
+            }
+        }
         let mut io = crate::handles::IoCall::default();
         let answer = loop {
             let host = self
@@ -1970,6 +1980,14 @@ impl StdHost {
         }
     }
 
+    /// Run a module linked before the clocks.
+    pub fn legacy_v8(args: Vec<String>) -> Self {
+        Self {
+            table: crate::ir::std_host_table_v8(),
+            ..Self::new(args)
+        }
+    }
+
     /// Run a module linked before the durable file operations.
     pub fn legacy_v7(args: Vec<String>) -> Self {
         Self {
@@ -2188,6 +2206,12 @@ impl StdHost {
             ("std::fs::write_string", [HostVal::Str(p), HostVal::Str(t)]) => std::fs::write(p, t)
                 .map(|_| HostVal::Unit)
                 .map_err(|e| format!("cannot write file `{p}`: {e}")),
+            ("std::time::now_ms", []) => Ok(HostVal::U64(rv_clock_wall_ms())),
+            ("std::time::monotonic_ms", []) => Ok(HostVal::U64(rv_clock_monotonic_ms())),
+            ("std::time::sleep_ms", [HostVal::U64(ms)]) => {
+                std::thread::sleep(std::time::Duration::from_millis(*ms));
+                Ok(HostVal::Unit)
+            }
             ("std::fs::write_atomic", [HostVal::Str(a), HostVal::Str(b)]) => {
                 rv_durable_write_atomic(a, b).map(|()| HostVal::Unit)
             }

@@ -1375,9 +1375,9 @@ mod rv_det {
             self.lock().clock_ms
         }
 
-        pub fn advance_clock(&self) {
+        pub fn advance_clock(&self, ms: u64) {
             let mut state = self.lock();
-            state.clock_ms = state.clock_ms.saturating_add(1);
+            state.clock_ms = state.clock_ms.saturating_add(u128::from(ms));
         }
 
         /// Choose the next thread; DET-6 when none can run but some wait.
@@ -1805,7 +1805,7 @@ pub fn rv_task_block_on<T>(main: Future<T>) -> T {
         // Deterministic runs advance scheduler time without a wall-clock wait.
         if !progressed && RV_IO_WAITING.with(|flag| flag.get()) {
             if let Some(scheduler) = rv_det::sched() {
-                scheduler.advance_clock();
+                scheduler.advance_clock(1);
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -2651,6 +2651,12 @@ pub(crate) const UI_NODE: &str = include_str!("ui_node.rs");
 pub(crate) const DURABLE_PRELUDE: &str = concat!(
     include_str!("durable_fs.rs"),
     include_str!("durable_prelude.rs")
+);
+
+/// STD-23, appended only for a program that calls `std::time`.
+pub(crate) const TIME_PRELUDE: &str = concat!(
+    include_str!("time_clock.rs"),
+    include_str!("time_prelude.rs")
 );
 
 /// Keep the complete runtime if its layout changes.

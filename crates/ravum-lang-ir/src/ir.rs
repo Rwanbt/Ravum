@@ -540,13 +540,30 @@ pub struct HostOpSig {
 }
 
 /// Version of [`std_host_table`].
-pub const STD_HOST_VERSION: &str = "ravum-std-host-8";
+pub const STD_HOST_VERSION: &str = "ravum-std-host-9";
 
-/// The current standard host table: v7 plus the durable file operations
-/// (STD-3.8..3.20).
+/// The current standard host table: v8 plus the clocks (STD-23).
 pub fn std_host_table() -> HostTable {
-    let mut table = std_host_table_v7();
+    let mut table = std_host_table_v8();
     table.version = STD_HOST_VERSION.into();
+    for (name, params, ret) in [
+        ("std::time::now_ms", vec![], HostTy::U64),
+        ("std::time::monotonic_ms", vec![], HostTy::U64),
+        ("std::time::sleep_ms", vec![HostTy::U64], HostTy::Unit),
+    ] {
+        table.ops.push(HostOpSig {
+            name: name.into(),
+            params,
+            ret,
+        });
+    }
+    table
+}
+
+/// v7 plus the durable file operations (STD-3.8..3.20), before the clocks.
+pub fn std_host_table_v8() -> HostTable {
+    let mut table = std_host_table_v7();
+    table.version = "ravum-std-host-8".into();
     use HostTy::{Str, Unit};
     for (name, params) in [
         ("std::fs::write_atomic", vec![Str, Str]),

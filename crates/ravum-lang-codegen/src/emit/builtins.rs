@@ -16,6 +16,8 @@ pub(super) enum FreeBuiltin {
     FsExists,
     /// STD-3.8..3.20: `(rust function, arity)`.
     FsDurable(&'static str, usize),
+    /// STD-23: `(rust function, arity)`.
+    Time(&'static str, usize),
     /// `std::net::<name>`, emitted as `crate::rv_net_<name>(args)`
     /// (RFC-E11-NET-HTTP §3).
     Net(&'static str),
@@ -60,6 +62,9 @@ pub(super) fn builtin_free(path: &str) -> Option<FreeBuiltin> {
         "fs::rename" => FreeBuiltin::FsDurable("rv_fs_rename", 2),
         "fs::remove_file" => FreeBuiltin::FsDurable("rv_fs_remove_file", 1),
         "fs::create_dir" => FreeBuiltin::FsDurable("rv_fs_create_dir", 1),
+        "time::now_ms" => FreeBuiltin::Time("rv_time_now_ms", 0),
+        "time::monotonic_ms" => FreeBuiltin::Time("rv_time_monotonic_ms", 0),
+        "time::sleep_ms" => FreeBuiltin::Time("rv_time_sleep_ms", 1),
         "net::listen" => FreeBuiltin::Net("listen"),
         "net::local_port" => FreeBuiltin::Net("local_port"),
         "net::accept" => FreeBuiltin::Net("accept"),
