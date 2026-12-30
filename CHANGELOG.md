@@ -12,7 +12,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   `nondet`). Virtual under `det`, recorded and replayed with
   `--record`/`--replay`. `sleep_ms` blocks the thread, executor included.
   Standard host table `ravum-std-host-9`. CONC-1.2 and STD-18.9 no longer
-  exclude a wait. A requested shutdown (signals) is still not observable.
+  exclude a wait. Signals are still not observable: a service stops through
+  a stop file (`examples/stop-file`, DEC-1230-2).
 - `std::fs`: `write_atomic`, `append_string`, `rename`, `remove_file` and
   `create_dir` (STD-3.8..3.20, DEC-1229-3). Directory synchronisation is Unix
   only; power loss is not tested. A replaced file never gets more access than
