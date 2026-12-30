@@ -653,6 +653,7 @@ impl<'a> Emitter<'a> {
         // helpers and tests. Without UI calls the queue stays empty, so its
         // lifecycle hooks are identities. NodeId remains a valid signature type.
         let mut uses_ui = false;
+        let mut uses_durable = false;
         // Only prune for a known binary root: rlib consumers can reference
         // public Rust helpers even when no Ravum function calls them.
         let mut uses_network = !self
@@ -664,6 +665,7 @@ impl<'a> Emitter<'a> {
             if let CallTarget::BuiltinFn { path } = target {
                 match builtin_free(path) {
                     Some(FreeBuiltin::Ui(_)) => uses_ui = true,
+                    Some(FreeBuiltin::FsDurable(..)) => uses_durable = true,
                     Some(FreeBuiltin::Net(_)) => uses_network = true,
                     Some(FreeBuiltin::Conc(name)) if name.starts_with("http_") => {
                         uses_network = true
@@ -683,6 +685,9 @@ impl<'a> Emitter<'a> {
             buf.raw("pub fn rv_ui_reset() {}\npub fn rv_ui_finish() {}\n");
         } else {
             buf.raw(runtime);
+        }
+        if uses_durable {
+            buf.raw(crate::prelude::DURABLE_PRELUDE);
         }
     }
 

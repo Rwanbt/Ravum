@@ -1,0 +1,30 @@
+use std::fs;
+use std::io;
+
+fn refused(r: Result<(), Error>) {
+    match r {
+        Ok(_) => io::println("done"),
+        Err(_) => io::println("refused"),
+    }
+}
+
+fn main() -> Result<(), Error> effects(io, fs, alloc) {
+    if !fs::exists(".ravum/durable") {
+        fs::create_dir(".ravum/durable")?;
+    }
+    fs::write_atomic(".ravum/durable/a.txt", "v1")?;
+    fs::write_atomic(".ravum/durable/a.txt", "v2")?;
+    let first = fs::read_to_string(".ravum/durable/a.txt")?;
+    io::println(first.as_str());
+    fs::append_string(".ravum/durable/a.txt", "+more")?;
+    fs::rename(".ravum/durable/a.txt", ".ravum/durable/b.txt")?;
+    let second = fs::read_to_string(".ravum/durable/b.txt")?;
+    io::println(second.as_str());
+    io::println(&fs::exists(".ravum/durable/b.txt").to_string());
+    fs::remove_file(".ravum/durable/b.txt")?;
+    io::println(&fs::exists(".ravum/durable/b.txt").to_string());
+    refused(fs::remove_file(".ravum/durable/b.txt"));
+    refused(fs::create_dir(".ravum/durable"));
+    refused(fs::write_atomic(".ravum/durable", "x"));
+    Ok(())
+}

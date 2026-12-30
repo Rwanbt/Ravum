@@ -367,7 +367,11 @@ fn v3_appends_the_handle_operations_without_reindexing() {
 fn http_preserves_the_v3_prefix() {
     let v3 = std_host_table_v3();
     let current = std_host_table();
-    assert_eq!(current.version, "ravum-std-host-7");
+    assert_eq!(current.version, "ravum-std-host-8");
+    let v7 = ravum_lang_ir::ir::std_host_table_v7();
+    assert_eq!(v7.version, "ravum-std-host-7");
+    assert_eq!(StdHost::legacy_v7(vec![]).table(), &v7);
+    assert_eq!(&current.ops[..v7.ops.len()], v7.ops);
     let v6 = ravum_lang_ir::ir::std_host_table_v6();
     assert_eq!(v6.version, "ravum-std-host-6");
     assert_eq!(StdHost::legacy_v6(vec![]).table(), &v6);

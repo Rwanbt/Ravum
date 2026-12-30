@@ -25,7 +25,7 @@
 | Module | Import | Contenu |
 |---|---|---|
 | `std::io` | `use std::io;` | `print`, `println`, `eprintln`, `read_line` |
-| `std::fs` | `use std::fs;` | `read_to_string`, `write_string`, `exists` |
+| `std::fs` | `use std::fs;` | `read_to_string`, `write_string`, `exists`, `write_atomic`, `append_string`, `rename`, `remove_file`, `create_dir` |
 | `std::net` | `use std::net;` | `listen`, `local_port`, `accept`, `connect`, `read_line`, `read_exact`, `write_str` (§17) ; `accept_async`, `connect_async`, `read_line_async`, `read_exact_async`, `write_str_async` ([`concurrency.md`](concurrency.md) CONC-6.7) |
 | `std::task` | `task::…` | `block_on`, `spawn`, `yield_now`, `timeout` ([`concurrency.md`](concurrency.md) §6) |
 | `std::http` | `use std::http;` | `read_request`, `method`, `path`, `header`, `body`, `respond`, `get`, `post`, `status`, `response_body`, `read_request_async`, `respond_async`, `get_async`, `post_async` (§19) |
@@ -112,6 +112,11 @@ fn main() { io::println("x"); }
 pub fn read_to_string(path: &str) -> Result<String, Error> effects(fs, alloc)
 pub fn write_string(path: &str, contents: &str) -> Result<(), Error> effects(fs)
 pub fn exists(path: &str) -> bool effects(fs)
+pub fn write_atomic(path: &str, contents: &str) -> Result<(), Error> effects(fs)
+pub fn append_string(path: &str, contents: &str) -> Result<(), Error> effects(fs)
+pub fn rename(from: &str, to: &str) -> Result<(), Error> effects(fs)
+pub fn remove_file(path: &str) -> Result<(), Error> effects(fs)
+pub fn create_dir(path: &str) -> Result<(), Error> effects(fs)
 ```
 
 | ID | Sémantique | Niveau |
@@ -121,8 +126,21 @@ pub fn exists(path: &str) -> bool effects(fs)
 | STD-3.3 | `write_string` **crée ou tronque**, puis écrit les octets UTF-8. Aucun répertoire intermédiaire n'est créé. | MUST |
 | STD-3.4 | `write_string` **n'est pas atomique** : pas de fichier temporaire, pas de `rename`, pas de `fsync`. Une erreur peut laisser un fichier **partiel ou vide** ; aucune garantie de durabilité. | MUST |
 | STD-3.5 | `exists` rend `true` si un fichier **ou** répertoire existe, `false` sinon, **y compris** sur erreur d'accès (permission refusée → `false`). Limitation assumée (Q-STD-2). | MUST |
-| STD-3.6 | Aucun mode d'ouverture, append, permission, verrou ni lecture partielle. | MUST |
+| STD-3.6 | Aucun mode d'ouverture, réglage de permission, verrou ni lecture partielle. L'ajout en fin passe par `append_string` seul (STD-3.14). | MUST |
 | STD-3.7 | **Taille maximale** (DEC-1225-6) : `read_to_string` lit au plus 268 435 456 octets (256 Mio) ; au-delà : `Err`, identique sur les trois moteurs. La borne porte sur les octets lus, donc aussi sur un tube ou un périphérique ; rien n'est alloué d'avance au-delà de la taille déclarée d'un fichier ordinaire. La limite de tas des moteurs (256 Mio) reste applicable au programme entier. | MUST |
+| STD-3.8 | `write_atomic(path, contents)` remplace le **contenu entier** du fichier : fichier temporaire `.rvtmp-*` dans le **même répertoire**, écriture, synchronisation du fichier, `rename` sur `path`, puis synchronisation du répertoire (Unix). Un fichier absent est créé ; aucun répertoire intermédiaire ne l'est. | MUST |
+| STD-3.9 | Pendant et après `write_atomic`, y compris si le processus est tué, `path` contient **l'ancien contenu entier ou le nouveau entier** (ou reste absent s'il l'était), jamais un mélange ni un préfixe. | MUST |
+| STD-3.10 | Sur `Err` de `write_atomic`, le temporaire est supprimé (au mieux). Un `Err` avant le `rename` laisse l'ancien contenu ; un `Err` de la synchronisation du répertoire, après le `rename`, laisse le **nouveau** contenu, dont la durabilité n'est pas acquise. Un processus tué peut laisser un fichier `.rvtmp-*`, que rien ne supprime automatiquement. | MUST |
+| STD-3.11 | `write_atomic` et `append_string` **suivent** un lien symbolique final (le lien est conservé, sa cible est écrite) ; un lien pendant est `Err`. `rename` et `remove_file` agissent sur le **lien lui-même**. | MUST |
+| STD-3.12 | Le fichier qui remplace un autre n'accorde **pas plus d'accès** que lui (hors la limite ci-dessous). Unix : droits du propriétaire conservés ; `setuid`, `setgid` et `sticky` retirés ; le groupe ne garde que les droits que les autres avaient aussi (`644` reste `644`, `640` et `660` deviennent `600`), car une ACL n'est pas détectable avec `std` et son masque apparaît comme droits du groupe. Le groupe propriétaire est conservé si le système le permet, sinon les autres ne gardent eux aussi que les droits communs au groupe et aux autres. Le propriétaire devient l'utilisateur du processus. Ne sont **pas** conservés : ACL, attributs étendus, liens physiques (les autres noms gardent l'ancien contenu). **Limite :** une restriction portée par la seule ACL est perdue, quand elle donne au groupe propriétaire (ou à un utilisateur ou groupe nommé) moins de droits qu'aux autres : il peut alors gagner des droits que les autres avaient. Sous Windows, le nouveau fichier reçoit l'ACL héritée du répertoire, pas celle du fichier remplacé. Ne pas utiliser `write_atomic` sur un fichier protégé par une telle ACL. Un nouveau fichier reçoit les permissions par défaut du processus. | MUST |
+| STD-3.13 | `write_atomic` et `append_string` rendent `Err` sans rien modifier si `path` finit par un séparateur, désigne autre chose qu'un fichier ordinaire (répertoire, tube, périphérique) ou un fichier en lecture seule (aucun droit d'écriture). | MUST |
+| STD-3.14 | `append_string(path, contents)` crée le fichier s'il manque, ajoute les octets UTF-8 en fin, synchronise le fichier puis le répertoire (Unix). Le contenu antérieur n'est jamais réécrit. L'ajout **n'est pas atomique** : une interruption ou un `Err` peut laisser un **préfixe** de `contents`. | MUST |
+| STD-3.15 | `rename(from, to)` renomme en une opération du système ; un fichier existant à `to` est remplacé. D'un système de fichiers à un autre : `Err`, sans copie. Le cas d'un répertoire existant à `to` dépend de la plateforme. Sous Unix, les répertoires de `to` puis de `from` sont synchronisés. | MUST |
+| STD-3.16 | `remove_file(path)` supprime un fichier ; absent ou répertoire : `Err`. `create_dir(path)` crée **un seul** niveau ; déjà existant ou parent absent : `Err`. Sous Unix, le répertoire parent est synchronisé. | MUST |
+| STD-3.17 | Aucun verrou : des `write_atomic` concurrents sur un même chemin laissent le contenu **entier de l'un d'eux** (le dernier `rename`) ; une lecture puis écriture concurrente peut perdre une mise à jour ; des `append_string` concurrents peuvent entrelacer leurs octets. | MUST |
+| STD-3.18 | **Garanties par plateforme.** Linux : STD-3.8–3.16, sous réserve que le système de fichiers et le matériel honorent `fsync`. macOS : la synchronisation utilise `F_FULLFSYNC` ; non mesuré. Windows : le fichier est synchronisé, mais **aucun répertoire** ne l'est : après une coupure de courant, un `rename`, une création ou une suppression réussis peuvent être perdus (STD-3.9 reste le comportement visé face à l'arrêt du processus, non mesuré) ; un fichier ouvert par un autre programme peut faire échouer le remplacement (`Err`). Unix : chaque opération ouvre le répertoire concerné pour le synchroniser ; un répertoire non lisible (écriture et traversée seules) donne `Err` sans rien modifier. Systèmes de fichiers réseau : aucune garantie. | MUST |
+| STD-3.19 | La résistance à une **coupure de courant** repose sur l'ordre des synchronisations ; elle n'est **pas testée** (seul l'arrêt brutal du processus l'est). Un `Err` de STD-3.15–3.16 peut suivre un changement déjà fait mais non durable. | MUST |
+| STD-3.20 | Les trois moteurs exécutent le même code et rendent les mêmes `Err`. `--profile det` refuse ces opérations (effet `fs`) ; `--record`/`--replay` les journalisent comme `write_string` et ne les exécutent pas au rejeu (DET-12). Sous `wasm32-wasip1`, sans répertoire préouvert, elles rendent `Err` comme les autres `fs::*`. | MUST |
 
 ```rv
 // POSITIF
@@ -646,7 +664,7 @@ fn main() { let s = fs::read_to_string("x")?; }
 | Encodage texte | UTF-8 strict partout ; aucune normalisation Unicode ; aucun BOM écrit |
 | Fin de ligne écrite | `\n` (`0x0A`) seulement, jamais `\r\n` |
 | Lecture fichier | UTF-8 strict ; `\r\n` conservé tel quel dans le `String` |
-| Écriture fichier | `write_string` non atomique, non durable, sans répertoire intermédiaire |
+| Écriture fichier | `write_string` non atomique, non durable, sans répertoire intermédiaire ; `write_atomic` et `append_string` sont durables dans les limites de STD-3.18–3.19 |
 | stdout/stderr | flux indépendants, ordre relatif non spécifié, aucun `flush` |
 | stdin | ligne seulement, `\n`/`\r\n` retiré, EOF = `Err` |
 | Nombres | `to_string` déterministe (Display Rust) ; `pow`/`powf` non garantis |

@@ -2646,6 +2646,13 @@ pub const UI_RUNTIME: &str = ravum_lang_sema::ui_runtime::RUST_SOURCE;
 pub const UI_PRELUDE: &str = concat!(include_str!("ui_node.rs"), include_str!("ui_prelude.rs"));
 pub(crate) const UI_NODE: &str = include_str!("ui_node.rs");
 
+/// STD-3.8..3.20, appended only for a program that calls one of these
+/// operations, so that the others carry none of it.
+pub(crate) const DURABLE_PRELUDE: &str = concat!(
+    include_str!("durable_fs.rs"),
+    include_str!("durable_prelude.rs")
+);
+
 /// Keep the complete runtime if its layout changes.
 pub(crate) fn without_ui_queue(runtime: &str) -> Option<&str> {
     runtime

@@ -122,6 +122,12 @@ impl<'a> Emitter<'a> {
                     path_arg, contents_arg
                 ))
             }
+            FreeBuiltin::FsDurable(name, arity) => {
+                self.expect_arity(path, args, arity)?;
+                let rendered: Result<Vec<String>, CodegenError> =
+                    (0..arity).map(|i| self.nth_arg(args, i, indent)).collect();
+                Ok(format!("crate::{name}({})", rendered?.join(", ")))
+            }
             FreeBuiltin::FsExists => Ok(format!(
                 "crate::rv_fs_exists({})",
                 self.str_arg(first, indent)?

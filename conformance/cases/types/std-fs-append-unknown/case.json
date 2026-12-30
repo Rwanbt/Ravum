@@ -4,5 +4,5 @@
   "expect_codes": [
     "E-RES-UNKNOWN"
   ],
-  "notes": "STD-3.6: no append mode."
+  "notes": "STD-3.6: no open mode; `fs::append` does not exist (appending is `append_string`, STD-3.14)."
 }

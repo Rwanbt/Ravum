@@ -13,8 +13,15 @@ use std::sync::Mutex;
 mod bounded_read {
     include!("../../ravum-lang-codegen/src/bounded_read.rs");
 }
+mod durable_fs {
+    include!("../../ravum-lang-codegen/src/durable_fs.rs");
+}
 use bounded_read::{
     rv_bounded_file, rv_bounded_line, RV_FILE_MAX_READ, RV_STDIN_END, RV_STDIN_MAX_LINE,
+};
+use durable_fs::{
+    rv_durable_append_string, rv_durable_create_dir, rv_durable_remove_file, rv_durable_rename,
+    rv_durable_write_atomic,
 };
 
 /// A runtime value.
@@ -1963,6 +1970,14 @@ impl StdHost {
         }
     }
 
+    /// Run a module linked before the durable file operations.
+    pub fn legacy_v7(args: Vec<String>) -> Self {
+        Self {
+            table: crate::ir::std_host_table_v7(),
+            ..Self::new(args)
+        }
+    }
+
     /// Run a module linked before network timeouts.
     pub fn legacy_v6(args: Vec<String>) -> Self {
         Self {
@@ -2173,6 +2188,21 @@ impl StdHost {
             ("std::fs::write_string", [HostVal::Str(p), HostVal::Str(t)]) => std::fs::write(p, t)
                 .map(|_| HostVal::Unit)
                 .map_err(|e| format!("cannot write file `{p}`: {e}")),
+            ("std::fs::write_atomic", [HostVal::Str(a), HostVal::Str(b)]) => {
+                rv_durable_write_atomic(a, b).map(|()| HostVal::Unit)
+            }
+            ("std::fs::append_string", [HostVal::Str(a), HostVal::Str(b)]) => {
+                rv_durable_append_string(a, b).map(|()| HostVal::Unit)
+            }
+            ("std::fs::rename", [HostVal::Str(a), HostVal::Str(b)]) => {
+                rv_durable_rename(a, b).map(|()| HostVal::Unit)
+            }
+            ("std::fs::remove_file", [HostVal::Str(a)]) => {
+                rv_durable_remove_file(a).map(|()| HostVal::Unit)
+            }
+            ("std::fs::create_dir", [HostVal::Str(a)]) => {
+                rv_durable_create_dir(a).map(|()| HostVal::Unit)
+            }
             ("std::fs::exists", [HostVal::Str(p)]) => {
                 Ok(HostVal::Bool(std::path::Path::new(p).exists()))
             }

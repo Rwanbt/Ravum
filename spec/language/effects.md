@@ -13,7 +13,7 @@ Douze groupes : les onze groupes du design §3.6 et l'effet `ui` ajouté par
 | Groupe | Sens | Inféré en Core 1.0 ? | Déclarable ? |
 |---|---|---|---|
 | `io` | entrée/sortie standard (`print`, `println`, `eprintln`, `read_line`, `process::exit`) | oui | oui |
-| `fs` | système de fichiers (`read_to_string`, `write_string`, `exists`) | oui | oui |
+| `fs` | système de fichiers (`read_to_string`, `write_string`, `exists`, `write_atomic`, `append_string`, `rename`, `remove_file`, `create_dir`) | oui | oui |
 | `alloc` | allocation dynamique (`String`, `Vec`, `Error::new`, `clone`, conversions texte) | oui (granularité fonction) | oui |
 | `panic` | arrêt contrôlé (`panic`, `assert`, `assert_eq`, `unwrap`) | oui | oui |
 | `nondet` | non-déterminisme : lecture de l'horloge réelle | **oui** depuis `task::timeout` ([`RFC-DETERMINISTIC-PROFILE-1`](../../docs/rfc/RFC-DETERMINISTIC-PROFILE-1.md) DET-2) | oui |
