@@ -42,7 +42,7 @@ Encore ouvert :
 Mesures à `c08800e` (Linux x86_64, rustc 1.95.0) : conformance 901 PASS / 0 FAIL
 / 2 SKIP (périmètre build 346/346) ; 2 785 tests réussis, 0 échec, 24 ignorés ;
 parité 205/205, 3 refus. Pour ADR-010, dont le texte garde les chiffres de sa
-ratification, les valeurs courantes sont : IR `ravum-ir-1.29`, recensement
+ratification, les valeurs courantes sont : IR `ravum-ir-1.30`, recensement
 172/174 (refus : deux appels `extern`).
 
 **23 décembre 2026 — [qualification Linux de la PR #342](../reports/T10-2026-12-23.md)** :

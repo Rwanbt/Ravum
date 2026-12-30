@@ -8,6 +8,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- `Vec`: `sort` (stable, NaN last), `insert`, `remove` and `contains`
+  (STD-10.9..10.14, DEC-1229-3); `sort` also orders text by its UTF-8 bytes
+  (DEC-1230-3). STD-10.8 no longer lists them as absent.
+  IR `ravum-ir-1.30`.
 - `std::time`: `now_ms`, `monotonic_ms` and `sleep_ms` (STD-23, effect
   `nondet`). Virtual under `det`, recorded and replayed with
   `--record`/`--replay`. `sleep_ms` blocks the thread, executor included.

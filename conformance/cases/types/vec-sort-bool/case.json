@@ -1,0 +1,8 @@
+{
+  "id": "types/vec-sort-bool",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-CMP"
+  ],
+  "notes": "STD-10.9: `bool` has no order."
+}
