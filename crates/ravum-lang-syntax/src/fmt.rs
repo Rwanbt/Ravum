@@ -20,6 +20,11 @@
 //! * `else` stays on the same line as the closing brace;
 //! * a comma directly inside a brace opens a new line (struct fields, enum
 //!   variants, match arms), except before the closing `}`;
+//! * inside a `fn` signature (up to its `{` or `;`), a source line break is
+//!   kept after `(`, `[` or `,`, before `)` or `]`, and before `->`, `where`,
+//!   `effects`, `requires` or `ensures`; such lines are indented one level per
+//!   open delimiter, plus one once a clause took its own line (clauses outside
+//!   any delimiter: one level);
 //! * a line comment that follows code on the same source line stays at the
 //!   end of that code's output line; any other line comment gets its own
 //!   line; block comments are kept inline (a multi-line block comment is
@@ -31,7 +36,8 @@
 //! # Known limitations (documented, not hidden)
 //!
 //! * there is no line-width limit and no alignment: long lines are never
-//!   wrapped and adjacent assignments/fields are not aligned;
+//!   wrapped (only signature line breaks already in the source are kept) and
+//!   adjacent assignments/fields are not aligned;
 //! * blank lines between items are not preserved (the output is canonical);
 //! * the lines *inside* a multi-line `/* ... */` comment are copied verbatim
 //!   and are not re-indented;
@@ -258,7 +264,11 @@ fn follow_set_ok(tokens: &[Token], sig: &[usize], j: usize, prev_impl: bool) -> 
             | Punct::Gt
             | Punct::Shr,
         ) => true,
-        TokenKind::Kw(crate::token::Kw::Where) => true,
+        TokenKind::Kw(
+            crate::token::Kw::Where | crate::token::Kw::Effects | crate::token::Kw::For,
+        ) => true,
+        // Contextual contract keywords following a return type.
+        TokenKind::Ident(word) if word == "requires" || word == "ensures" => true,
         TokenKind::Ident(_) if prev_impl => true,
         TokenKind::Eof => true,
         _ => false,
@@ -359,6 +369,9 @@ struct Formatter<'a> {
     /// Inside the `invariant` clauses after a struct (RFC-INVARIANTS-1):
     /// each clause on its own line, one level deeper than the struct.
     in_invariant: bool,
+    /// While inside a `fn` signature: the delimiter depth at its `fn`, and
+    /// whether a clause already started its own line.
+    signature: Option<(usize, bool)>,
 }
 
 impl<'a> Formatter<'a> {
@@ -393,6 +406,7 @@ impl<'a> Formatter<'a> {
             next_sig,
             last_sig: None,
             in_invariant: false,
+            signature: None,
         }
     }
 
@@ -408,16 +422,20 @@ impl<'a> Formatter<'a> {
             if i > 0 && self.should_preserve_blank_line(i) {
                 self.blank_line();
             }
+            let extra = self.signature_layout(i);
+            self.indent += extra;
             if let TokenKind::Comment(text) = self.tokens[i].kind.clone() {
                 if self.is_trailing_line_comment(i, &text) {
                     self.emit_trailing_comment(&text);
                 } else {
                     self.emit_comment(&text);
                 }
+                self.indent = self.indent.saturating_sub(extra);
                 i += 1;
                 continue;
             }
             let next = self.emit_token(i);
+            self.indent = self.indent.saturating_sub(extra);
             if next <= i {
                 // Defensive: never loop on the same token.
                 i += 1;
@@ -427,6 +445,59 @@ impl<'a> Formatter<'a> {
             }
         }
         self.finish_output()
+    }
+
+    /// Tracks `fn` signatures: keeps the author's line breaks at the clean
+    /// break points (there is no line-width rule to wrap them again) and
+    /// returns the extra indentation of a continuation line.
+    fn signature_layout(&mut self, i: usize) -> usize {
+        let Some((base, mut broken_clause)) = self.signature else {
+            if matches!(self.tokens[i].kind, TokenKind::Kw(crate::token::Kw::Fn)) {
+                self.signature = Some((self.stack.len(), false));
+            }
+            return 0;
+        };
+        let depth = self.stack.len().saturating_sub(base);
+        let kind = &self.tokens[i].kind;
+        if depth == 0 && matches!(kind, TokenKind::Punct(Punct::LBrace | Punct::Semi)) {
+            self.signature = None;
+            return 0;
+        }
+        let closing = matches!(kind, TokenKind::Punct(Punct::RParen | Punct::RBracket));
+        let clause = match kind {
+            TokenKind::Punct(Punct::Arrow) => true,
+            TokenKind::Kw(crate::token::Kw::Where | crate::token::Kw::Effects) => true,
+            TokenKind::Ident(word) => word == "requires" || word == "ensures",
+            _ => false,
+        };
+        let after_opener = self.last_sig.is_some_and(|p| {
+            matches!(
+                self.tokens[p].kind,
+                TokenKind::Punct(Punct::LParen | Punct::LBracket | Punct::Comma)
+            )
+        });
+        if !is_comment(&self.tokens[i])
+            && (closing || clause || after_opener)
+            && self.source_breaks_before(i)
+        {
+            self.newline();
+            if clause && depth == 0 {
+                broken_clause = true;
+                self.signature = Some((base, true));
+            }
+        }
+        match depth {
+            0 => 1,
+            _ => depth - usize::from(closing) + usize::from(broken_clause),
+        }
+    }
+
+    fn source_breaks_before(&self, i: usize) -> bool {
+        i > 0
+            && self
+                .src
+                .get(self.tokens[i - 1].span.end as usize..self.tokens[i].span.start as usize)
+                .is_some_and(|gap| gap.contains('\n'))
     }
 
     /// RFC-INVARIANTS-1: `invariant` right after a struct's `}` starts an
@@ -586,6 +657,12 @@ impl<'a> Formatter<'a> {
             (TokenKind::Punct(Punct::Amp), TokenKind::Punct(Punct::Amp))
                 | (TokenKind::Punct(Punct::Pipe), TokenKind::Punct(Punct::Pipe))
         ) {
+            return true;
+        }
+        // `.. =` must not merge into `..=`.
+        if matches!(self.tokens[p].kind, TokenKind::Punct(Punct::DotDot))
+            && self.text(c).starts_with('=')
+        {
             return true;
         }
         // Rule 1: a previous token that glues to what follows.
@@ -1242,6 +1319,48 @@ fn f() {
     }
 
     #[test]
+    fn generic_return_types_stay_glued_before_clauses() {
+        for clause in ["effects(io)", "requires a > 0", "ensures a > 0"] {
+            let src = format!("fn f(a:i32)->Result<(),Error> {clause}{{g()}}");
+            let out = assert_idempotent(&src);
+            assert!(
+                out.starts_with(&format!("fn f(a: i32) -> Result<(), Error> {clause} {{\n")),
+                "{out}"
+            );
+        }
+        // A comparison followed by an identifier is not a generic list.
+        let out = fmt("fn f(){let x=a<b;requires_it(x);}");
+        assert!(out.contains("let x = a < b;"), "{out}");
+    }
+
+    #[test]
+    fn signature_line_breaks_and_comments_are_preserved() {
+        let src = "pub fn   copy(\n  from: &str, // source\nto: &str,\n// buffer\n  buf: &mut Vec<u8>\n)\n-> Result<(),Error>\n      effects(io,\n alloc)\n requires from.len()>0\n ensures true\n{\nOk(())\n}\n";
+        let expected = "\
+pub fn copy(
+    from: &str, // source
+    to: &str,
+    // buffer
+    buf: &mut Vec<u8>
+)
+    -> Result<(), Error>
+    effects(io,
+        alloc)
+    requires from.len() > 0
+    ensures true {
+    Ok(())
+}
+";
+        assert_eq!(assert_idempotent(src), expected);
+    }
+
+    #[test]
+    fn line_breaks_at_other_points_of_a_signature_are_joined() {
+        let out = assert_idempotent("fn\nf\n(a:\ni32)\n{}\nfn g() {\nh(1,\n2);\n}\n");
+        assert_eq!(out, "fn f(a: i32) {}\nfn g() {\n    h(1, 2);\n}\n");
+    }
+
+    #[test]
     fn literals_are_preserved_verbatim() {
         let out = fmt("fn f(){let s=\"a  b\";let c='\\n';let n=0xFFu8;let f2=1.50e3;}");
         assert!(out.contains("\"a  b\""), "{out}");
@@ -1317,29 +1436,32 @@ fn f() {
         );
     }
 
+    /// Every `.rv` of the examples and of the conformance corpus, including
+    /// the deliberately invalid ones: same diagnostics, same AST, idempotent.
     #[test]
-    fn examples_are_idempotent_and_meaning_preserving() {
-        let root = examples_root();
+    fn corpus_is_idempotent_and_meaning_preserving() {
+        let examples = examples_root();
         let mut files = Vec::new();
-        all_rv_files(&root, &mut files);
-        assert!(!files.is_empty(), "no .rv example under {}", root.display());
+        all_rv_files(&examples, &mut files);
+        assert!(!files.is_empty(), "no .rv example");
+        all_rv_files(&examples.join("../conformance/cases"), &mut files);
+        let codes = |src: &str| -> Vec<String> {
+            let parsed = parse_file(0, src);
+            parsed.diags.iter().map(|d| d.code.to_string()).collect()
+        };
         for file in files {
-            let src = std::fs::read_to_string(&file).expect("read example");
-            let formatted = assert_idempotent(&src);
-            // The formatted example must still be a valid example (no parse
-            // diagnostics introduced by formatting).
-            let reparsed = parse_file(0, &formatted);
-            let errors: Vec<String> = reparsed
-                .diags
-                .iter()
-                .map(|d| format!("{}: {}", d.code, d.message))
-                .collect();
-            assert!(
-                errors.is_empty(),
-                "formatted {} does not parse cleanly:\n{}\n--- formatted ---\n{formatted}",
-                file.display(),
-                errors.join("\n")
-            );
+            // Skips what `fmt` refuses: non UTF-8 and lexing errors.
+            let Ok(src) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let Ok(once) = format_source(0, &src) else {
+                continue;
+            };
+            assert_eq!(fmt(&once), once, "not idempotent: {}", file.display());
+            assert_eq!(codes(&src), codes(&once), "{}", file.display());
+            if codes(&src).is_empty() {
+                assert_meaning_preserved(&src, &once);
+            }
         }
     }
 }

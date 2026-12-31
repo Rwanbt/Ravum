@@ -203,6 +203,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
+- `fmt`: a generic return type stays glued before `effects`, `requires` or
+  `ensures` (`Result<(), Error>`); line breaks written inside a `fn` signature
+  are kept (layout choice, no new normative rule); `.. =` is no longer merged
+  into `..=`.
 - Profile `rt` accepted programs that panic with `index out of bounds`. The
   bounded-loop rule compared names, so a `match` arm binding named like the
   loop variable (or like the measured slice), and a `for mut i` variable
