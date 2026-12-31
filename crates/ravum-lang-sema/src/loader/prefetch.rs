@@ -6,59 +6,16 @@
 //! when the loader asks for exactly that id and that text; `parse_file` is a
 //! pure function of the two, so a wrong or missing guess only means that the
 //! file is parsed by the loader, as before. Nothing here reports anything.
-//!
-//! No thread is started under a memory limit (`ulimit -v` or `-d`): each one
-//! reserves a stack and an allocator arena, and running out there aborts.
-//! `RAVUM_JOBS` bounds the number of threads; `1` starts none.
+//! Thread bounds: [`crate::threads`].
 
 use super::*;
+#[cfg(test)]
+use crate::threads::TEST_WORKERS;
+use crate::threads::{workers, STACK_BYTES};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Upper bound on parser threads.
-const MAX_WORKERS: usize = 8;
 /// Below this much source, threads cost more than they save.
 const MIN_BYTES: usize = 64 * 1024;
-/// Same stack as the thread the CLI runs on: `MAX_DEPTH` nested levels must fit.
-const STACK_BYTES: usize = 64 * 1024 * 1024;
-
-#[cfg(test)]
-thread_local! {
-    pub(super) static TEST_WORKERS: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
-fn workers() -> usize {
-    #[cfg(test)]
-    if let Some(workers) = TEST_WORKERS.with(std::cell::Cell::get) {
-        return workers;
-    }
-    // Linux only: elsewhere the file does not exist and nothing is assumed.
-    if fs::read_to_string("/proc/self/limits").is_ok_and(|limits| memory_limited(&limits)) {
-        return 1;
-    }
-    let available = std::thread::available_parallelism().map_or(1, |n| n.get());
-    bounded(available, std::env::var("RAVUM_JOBS").ok().as_deref())
-}
-
-/// Threads for `available` processors; a `jobs` that is not a positive number
-/// is ignored.
-pub(super) fn bounded(available: usize, jobs: Option<&str>) -> usize {
-    let jobs = jobs
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|jobs| *jobs > 0);
-    available.min(jobs.unwrap_or(MAX_WORKERS)).min(MAX_WORKERS)
-}
-
-/// Whether `/proc/self/limits` bounds the address space or the data segment.
-pub(super) fn memory_limited(limits: &str) -> bool {
-    limits.lines().any(|line| {
-        ["Max address space", "Max data size"]
-            .iter()
-            .filter_map(|name| line.strip_prefix(name))
-            .any(|values| values.split_whitespace().next() != Some("unlimited"))
-    })
-}
-
 fn min_bytes() -> usize {
     #[cfg(test)]
     if TEST_WORKERS.with(std::cell::Cell::get).is_some() {
