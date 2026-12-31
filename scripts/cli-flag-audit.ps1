@@ -63,6 +63,10 @@ $companions = @{
     '--rt-entry' = @{
         'check' = @('--profile', 'rt')
     }
+    # `cache` requires an action; `status` reads without removing anything.
+    '--user' = @{
+        'cache' = @('status')
+    }
 }
 
 $work = Join-Path $root (Join-Path 'target' 'flag-audit')
