@@ -27,6 +27,9 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   others also had. Standard host table `ravum-std-host-8`.
 
 ### Changed
+- The files of a package are parsed on up to 8 threads when there is at least
+  64 KiB of source. File ids, node ids, diagnostics and limits are unchanged.
+  Reference package: `benchmarks/check-100k/`.
 - `build`, `run` and `test` give `rustc` one file per module instead of one
   large file: about half the time on a 260-module, 98,000-line project, no
   measured change on small ones. `.ravum/gen/main.rs` and `--emit-rust` are

@@ -206,6 +206,7 @@ pub(super) fn load_crate_root(ctx: &mut CrateCtx<'_>, root_file: &Path) -> Optio
         return None;
     }
     check_path_no_symlinks(&ctx.src_root, &canonical, ctx.diags)?;
+    prefetch(ctx, &canonical);
     ctx.loaded.insert(canonical.clone());
     load_file_module(ctx, &canonical, None)
 }
@@ -220,13 +221,18 @@ pub(super) fn load_file_module(
     let (program, parsed_diags) = match ctx.parse_cache.get(file_id, text) {
         Some((program, diags)) => (program, diags),
         None => {
-            let parse_started = Instant::now();
-            let parsed = parse_file(file_id, text);
-            *ctx.parse_time += parse_started.elapsed();
-            let diags = parsed.diags.into_vec();
+            let (program, diags) = ctx
+                .parse_cache
+                .take_prefetched(file_id, text)
+                .unwrap_or_else(|| {
+                    let parse_started = Instant::now();
+                    let parsed = parse_file(file_id, text);
+                    *ctx.parse_time += parse_started.elapsed();
+                    (parsed.program, parsed.diags.into_vec())
+                });
             ctx.parse_cache
-                .insert(file_id, text.clone(), parsed.program.clone(), diags.clone());
-            (parsed.program, diags)
+                .insert(file_id, text.clone(), program.clone(), diags.clone());
+            (program, diags)
         }
     };
     for diagnostic in parsed_diags {
