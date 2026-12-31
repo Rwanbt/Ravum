@@ -273,6 +273,10 @@ pub struct ParseCache {
     entries: BTreeMap<FileId, CachedParse>,
     hits: u64,
     misses: u64,
+    /// Parsed ahead of the current load ([`prefetch`]), emptied by it.
+    prefetched: BTreeMap<FileId, (String, Program, Vec<Diagnostic>)>,
+    #[cfg(test)]
+    prefetch_used: u64,
 }
 
 #[derive(Debug)]
@@ -317,6 +321,22 @@ impl ParseCache {
         }
         self.misses += 1;
         None
+    }
+
+    fn holds(&self, file: FileId, text: &str) -> bool {
+        self.entries.get(&file).is_some_and(|e| e.text == text)
+    }
+
+    fn take_prefetched(&mut self, file: FileId, text: &str) -> Option<(Program, Vec<Diagnostic>)> {
+        let (source, program, diags) = self.prefetched.remove(&file)?;
+        if source != text {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            self.prefetch_used += 1;
+        }
+        Some((program, diags))
     }
 
     fn insert(&mut self, file: FileId, text: String, program: Program, diags: Vec<Diagnostic>) {
@@ -411,6 +431,7 @@ pub fn load_package_with_parse_cache(
     cache: &mut ParseCache,
 ) -> LoadedPackage {
     let mut out = load_unrelativized(path, options, cache);
+    cache.prefetched.clear();
     // A directory is its own base; a file, or a path that cannot be read, is
     // shown relative to its parent so that its own name stays in the message.
     let base = match fs::metadata(path) {
@@ -484,6 +505,7 @@ mod graph;
 mod lockfile;
 mod native;
 mod paths;
+mod prefetch;
 mod sha256;
 mod toml;
 mod validate;
@@ -496,10 +518,13 @@ pub use fsutil::{atomic_write, atomic_write_derived};
 use graph::*;
 use lockfile::*;
 use native::*;
+use prefetch::prefetch;
 pub use sha256::sha256_hex;
 use sha256::Sha256;
 use toml::*;
 use validate::*;
 
+#[cfg(test)]
+mod prefetch_tests;
 #[cfg(test)]
 mod tests;
