@@ -97,23 +97,33 @@ fn merge(chunks: Vec<Chunk>, diags: &mut DiagnosticBag, own: &mut OwnFacts) {
         for diag in chunk.diags {
             diags.push(diag);
         }
-        let part = chunk.own;
-        let mut bindings: Vec<_> = part.bindings.into_iter().collect();
+        // No `..`: a new table must be merged here before this compiles.
+        let OwnFacts {
+            use_kind: part_use_kind,
+            place: part_place,
+            element_reinit: part_element_reinit,
+            copy_type: _, // published once for the whole program, not by a chunk
+            owned_position: part_owned_position,
+            consumed: part_consumed,
+            binding_identity: part_binding_identity,
+            bindings: part_bindings,
+        } = chunk.own;
+        let mut bindings: Vec<_> = part_bindings.into_iter().collect();
         bindings.sort_unstable_by_key(|(_, id)| *id);
         let ids: Vec<BindingId> = bindings
             .into_iter()
             .map(|((decl, name), _)| own.intern_binding(decl, &name))
             .collect();
         binding_identity.extend(
-            part.binding_identity
+            part_binding_identity
                 .into_iter()
                 .map(|(node, id)| (node, ids[id.0 as usize])),
         );
-        use_kind.extend(part.use_kind);
-        place.extend(part.place);
-        element_reinit.extend(part.element_reinit);
-        owned_position.extend(part.owned_position);
-        consumed.extend(part.consumed);
+        use_kind.extend(part_use_kind);
+        place.extend(part_place);
+        element_reinit.extend(part_element_reinit);
+        owned_position.extend(part_owned_position);
+        consumed.extend(part_consumed);
     }
     own.use_kind = use_kind.into_iter().collect();
     own.place = place.into_iter().collect();
