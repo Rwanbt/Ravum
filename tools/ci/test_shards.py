@@ -53,13 +53,13 @@ MACOS_DEDICATED = {
 MACOS_SHARDS = (*MACOS_DEDICATED, REST)
 
 # What Miri leaves out: two <2 s timing assertions, the 300k-token hostile input
-# (hours under Miri), the example-tree walk, the filesystem loader and the
+# (hours under Miri), the corpus-tree walk, the filesystem loader and the
 # OwnFacts equivalence over 207 packages. The workspace job runs them natively.
 MIRI_SYNTAX_SKIPS = (
     "hostile_100k_tokens",
     "hostile_deep_nesting",
     "too_large_token_stream",
-    "examples_are_idempotent_and_meaning_preserving",
+    "corpus_is_idempotent_and_meaning_preserving",
 )
 MIRI_SEMA_SKIPS = ("loader::", "own::tests::own_facts_are_identical_to_the_append_accumulation")
 # About half of the sema Miri time.

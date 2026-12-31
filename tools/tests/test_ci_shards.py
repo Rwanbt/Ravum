@@ -117,7 +117,7 @@ class CiShardTests(unittest.TestCase):
         self.assertEqual(syntax[0][-8:], [
             "--skip", "hostile_100k_tokens", "--skip", "hostile_deep_nesting",
             "--skip", "too_large_token_stream",
-            "--skip", "examples_are_idempotent_and_meaning_preserving"])
+            "--skip", "corpus_is_idempotent_and_meaning_preserving"])
         self.assertEqual(fuzz[0][-3:], ["ravum-lang-sema", "--test", "fuzz_check"])
         self.assertEqual(fuzz[1], {"RAVUM_FUZZ_ITERS": "3"})
 
