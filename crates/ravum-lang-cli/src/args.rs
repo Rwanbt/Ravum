@@ -106,6 +106,8 @@ pub enum Command {
     Cache {
         action: CacheAction,
         path: PathBuf,
+        /// `--user`: the per-user incremental cache instead of `.ravum/`.
+        user: bool,
     },
     Doctor {
         json: bool,
@@ -678,8 +680,10 @@ fn parse_doc(rest: &[String]) -> Result<Command, String> {
 fn parse_cache(rest: &[String]) -> Result<Command, String> {
     let mut action: Option<CacheAction> = None;
     let mut path: Option<PathBuf> = None;
+    let mut user = false;
     for arg in rest {
         match arg.as_str() {
+            "--user" => user = true,
             "status" if action.is_none() => action = Some(CacheAction::Status),
             "clean" if action.is_none() => action = Some(CacheAction::Clean),
             other if other.starts_with('-') && other != "-" => {
@@ -692,7 +696,11 @@ fn parse_cache(rest: &[String]) -> Result<Command, String> {
         "`cache` requires an action: `ravum-lang cache status` or `ravum-lang cache clean`"
             .to_string()
     })?;
+    if user && path.is_some() {
+        return Err("`cache --user` takes no path".to_string());
+    }
     Ok(Command::Cache {
+        user,
         action,
         path: path.unwrap_or_else(default_path),
     })
@@ -856,10 +864,12 @@ pub fn help_for(topic: &str) -> Option<String> {
         "doc" => "USAGE: ravum-lang doc [PATH] [--out DIR]\n\n\
                   Generates `index.md` documenting public functions, types, constants, modules\n\
                   and effects from the AST. Default output: `<package>/.ravum/doc/`. No HTML.\n",
-        "cache" => "USAGE: ravum-lang cache status|clean [PATH]\n\n\
+        "cache" => "USAGE: ravum-lang cache status|clean [PATH | --user]\n\n\
                     status: size, entries and GC policy of `<package>/.ravum/`.\n\
                     Only `watch` evicts: old build directories of its own session.\n\
-                    clean: safely removes only `<package>/.ravum/` (never a symlink).\n",
+                    clean: safely removes only `<package>/.ravum/` (never a symlink).\n\
+                    --user: the per-user rustc incremental cache of debug builds\n\
+                    (Unix; RAVUM_CACHE_DIR, RAVUM_INCREMENTAL=0, RAVUM_INCREMENTAL_MAX_MB).\n",
         "doctor" => "USAGE: ravum-lang doctor [--json]\n\n\
                      Reports rustc presence/version, edition, paths, cache and whether the\n\
                      parser/checker/codegen stages are ready or still stubs. Exit 3 if rustc\n\

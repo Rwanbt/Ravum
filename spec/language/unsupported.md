@@ -114,11 +114,11 @@ fn f(v: Vec<i32>) {
 
 | Fonctionnalité | Forme refusée | Code | Phase | Alternative Core 1.0 |
 |---|---|---|---|---|
-| Réseau hors TCP texte | UDP, TLS (`https://`), HTTP/2, keep-alive, octets bruts, timeouts | `E-RES-UNKNOWN` (ou `Err` à l'exécution pour `https://`) | resolve | `std::net` TCP texte bloquant et `std::http` HTTP/1.1 en clair ([`stdlib.md`](stdlib.md) §17, §19) |
+| Réseau hors TCP texte | UDP, TLS (`https://`), HTTP/2, keep-alive, octets bruts | `E-RES-UNKNOWN` (ou `Err` à l'exécution pour `https://`) | resolve | `std::net` TCP texte bloquant et `std::http` HTTP/1.1 en clair ([`stdlib.md`](stdlib.md) §17, §19) ; délais : `net::connect_timeout`, `net::set_timeout`, `task::timeout` (STD-17.10) |
 | Atomiques | `AtomicUsize`, `Ordering::*` | `E-RES-UNKNOWN` | resolve | canaux `std::sync` ([`stdlib.md`](stdlib.md) §18) |
 | Synchronisation | `Mutex`, `RwLock`, `Condvar`, `Arc` | `E-RES-UNKNOWN` | resolve | canaux `std::sync` ([`stdlib.md`](stdlib.md) §18) |
 | Closure dans `spawn` | `thread::spawn(\|\| ...)` | `E-UNSUPPORTED-CLOSURE` | parse | `thread::spawn(fonction, argument)` |
-| Annulation / timeout | `select`, `recv_timeout` | `E-RES-UNKNOWN` | resolve | aucune |
+| Annulation / attente bornée d'un canal | `select`, `recv_timeout` | `E-RES-UNKNOWN` | resolve | `task::timeout` pour les opérations asynchrones ; aucune pour `sync::recv` |
 | Hard-RT certifié | profil `hard_rt`, WCET | `E-PARSE-EXPECTED` (profil inconnu → exit `2`) | CLI | `rt` **expérimental**, non certifié |
 | Thread audio / callback | API hôte, `process` audio | `E-RES-UNKNOWN` | resolve | hors périmètre |
 | Remplacement à chaud pendant une exécution | adoption d'une édition tant que le programme ne rend pas la main (boucle sans fin) | l'ancienne version continue (DEC-1223-7) | outil (`watch --backend jit`) | `watch --reload` ([`reload.md`](reload.md)) pour les programmes à `State`/`step` |

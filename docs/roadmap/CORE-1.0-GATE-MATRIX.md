@@ -89,8 +89,8 @@ commandes.
 
 | Élément | Valeur |
 |---|---|
-| `main` (référence documentaire, pas une preuve de maturité) | `732270d8` (25 décembre) ; aucun tag ni release |
-| `dev` (branche d'intégration) | `592b4b8` (25 décembre) |
+| `main` (référence documentaire, pas une preuve de maturité) | `4bf71deb` (27 décembre) ; aucun tag ni release |
+| `dev` (branche d'intégration) | `462a7fe2` (30 décembre) ; les preuves ci-dessous restent liées à leur propre SHA |
 | Toolchain testée | `rustc 1.95.0`, `cargo 1.95.0` ; `rust-version = "1.95.0"` |
 | Licence | `MIT OR Apache-2.0`, 23/23 membres du workspace |
 | CI `dev` | 9 workflows verts sur `592b4b8` (Linux, macOS, Windows, MVP, couverture, contrats, docs, TSan, VS Code) |

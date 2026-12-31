@@ -21,6 +21,11 @@
 > sorties sont réelles et tronquées quand elles sont longues ; les mesures ne
 > valent que pour cette machine et ce commit.
 >
+> **Ce guide est un relevé daté.** Pour écrire et exploiter une application
+> aujourd'hui, suivre [`WRITE-A-SERVICE.md`](WRITE-A-SERVICE.md), vérifié en CI,
+> et lire [`KNOWN-LIMITATIONS.md`](../../KNOWN-LIMITATIONS.md). Les mesures
+> (§10.4, §10.5) sont historiques.
+>
 > **Aucune release n'existe** : aucun tag, aucun artefact signé, aucune
 > publication. Ce guide n'est **ni** une déclaration de disponibilité **ni** une
 > revendication de maturité : « production ready » est un **objectif décidé**
@@ -294,8 +299,9 @@ exit 0
 `build` publie un artefact **atomique** dans `.ravum/bin/<nom>` avec un manifeste,
 et l'identité `sha256:` déterministe. `--emit-rust <FILE>` conserve le Rust généré
 pour audit ; `--timings` ajoute `codegen` et `rustc` (voir §5). La chaîne est la
-voie B : `ravum-lang` génère du Rust sûr, puis appelle `rustc`. Aucun backend
-natif direct n'existe (voie C `NOT_IMPLEMENTED`, T1 `PARTIAL`).
+voie B : `ravum-lang` génère du Rust sûr, puis appelle `rustc`. Il existe aussi
+un backend natif en processus, réservé au développement
+(`watch --backend jit`, §4.5) ; `build` ne l'utilise pas.
 
 À côté du manifeste, `build` publie (même écriture atomique) un **verdict de
 build** `<artefact>.verdict.json` : la base de confiance de l'artefact
@@ -766,8 +772,8 @@ petits paquets, `check` reste à l'échelle de la milliseconde
   et D9 (custody de clé) est **différée** — le mécanisme de signature OpenSSH
   est qualifié, mais **aucune clé** n'existe
   ([`../qualification/SIGNATURES.md`](../qualification/SIGNATURES.md)) ;
-- **aucun backend natif direct** : voie C `NOT_IMPLEMENTED`, décision M5 non
-  ratifiée ;
+- **aucun backend natif pour `build`** : la publication passe par `rustc` ; le
+  backend natif `jit` sert au développement (§4.5) ;
 - **aucun moteur de preuves Ravum**, **aucun prouveur externe installé**, **aucun
   audit externe** ;
 - **aucune préservation d'état** hors `watch --reload` et le backend `jit` (§4.5) ;
