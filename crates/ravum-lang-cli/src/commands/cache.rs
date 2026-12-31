@@ -11,7 +11,23 @@ use std::path::{Path, PathBuf};
 use crate::args::CacheAction;
 use crate::util;
 
-pub fn run(action: CacheAction, path: &Path) -> i32 {
+pub fn run(action: CacheAction, path: &Path, user: bool) -> i32 {
+    if user {
+        let done = match action {
+            CacheAction::Status => crate::user_cache::status(),
+            CacheAction::Clean => crate::user_cache::clean(),
+        };
+        return match done {
+            Ok(text) => {
+                println!("{text}");
+                util::EXIT_OK
+            }
+            Err(message) => {
+                util::err(message);
+                util::EXIT_FAIL
+            }
+        };
+    }
     let root = match locate_root(path) {
         Ok(root) => root,
         Err(message) => {
