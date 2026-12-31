@@ -1,13 +1,14 @@
 //! The parallel pre-parse never changes what a load returns: every case is
 //! loaded with one thread (the loader alone) and with several.
 
-use super::prefetch::{bounded, declared_modules, memory_limited, TEST_WORKERS};
+use super::prefetch::declared_modules;
 use super::*;
+use crate::threads::{bounded, memory_limited, TEST_WORKERS};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-struct Temp(PathBuf);
+pub(crate) struct Temp(PathBuf);
 
 impl Temp {
     fn new() -> Self {
@@ -90,8 +91,9 @@ fn copy_tree(from: &Path, to: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn repository_corpus_loads_identically() {
+/// A copy of the packages and files of the repository (loading writes
+/// lockfiles).
+pub(crate) fn corpus() -> (Temp, Vec<PathBuf>) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let temp = Temp::new();
     let mut targets = Vec::new();
@@ -99,6 +101,12 @@ fn repository_corpus_loads_identically() {
         copy_tree(&repository.join(dir), &temp.0.join(dir), &mut targets);
     }
     assert!(targets.len() > 500, "{}", targets.len());
+    (temp, targets)
+}
+
+#[test]
+fn repository_corpus_loads_identically() {
+    let (_temp, targets) = corpus();
     let used: u64 = targets
         .iter()
         .map(|target| same(target, &LoadOptions::default()))

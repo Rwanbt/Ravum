@@ -126,16 +126,34 @@ pub fn check_ownership(checked: &CheckedProgram, diags: &mut DiagnosticBag) -> O
     // RFC-OWN-FACTS-2 step C1: the checker publishes its copy-ness decision once,
     // for every resolved type node, so the backend never re-derives it.
     publish_copy_type(&checked.facts, &mut own);
-    let user_clones = std::rc::Rc::new(user_clones(&checked.facts, &fns));
-    for (item, f) in fns {
-        if checked.facts.reuse_bodies.contains_key(&item.id) {
-            continue; // T13 step 2: reused body
+    let user_clones = std::sync::Arc::new(user_clones(&checked.facts, &fns));
+    // T13 step 2: reused bodies are not checked again.
+    fns.retain(|(item, _)| !checked.facts.reuse_bodies.contains_key(&item.id));
+    let workers = crate::threads::workers();
+    if workers >= 2 && fns.len() >= min_parallel_fns() {
+        parallel::check(&checked.facts, &fns, &user_clones, workers, diags, &mut own);
+    } else {
+        for (item, f) in fns {
+            let mut checker = OwnChecker::new(&checked.facts, diags, &mut own);
+            checker.user_clones = user_clones.clone();
+            checker.check_fn(item, f);
         }
-        let mut checker = OwnChecker::new(&checked.facts, diags, &mut own);
-        checker.user_clones = user_clones.clone();
-        checker.check_fn(item, f);
     }
     own
+}
+
+/// Below this many functions, threads cost more than they save.
+const MIN_PARALLEL_FNS: usize = 256;
+
+fn min_parallel_fns() -> usize {
+    #[cfg(test)]
+    if crate::threads::TEST_WORKERS
+        .with(std::cell::Cell::get)
+        .is_some()
+    {
+        return 0;
+    }
+    MIN_PARALLEL_FNS
 }
 
 /// RFC-OWN-FACTS-2 step C1: publish, for every resolved type node, whether the
@@ -474,7 +492,7 @@ pub(super) struct OwnChecker<'a> {
     /// The function under analysis.
     pub(super) current_fn: NodeId,
     /// Types that declare their own `clone` method.
-    pub(super) user_clones: std::rc::Rc<std::collections::BTreeSet<NodeId>>,
+    pub(super) user_clones: std::sync::Arc<std::collections::BTreeSet<NodeId>>,
     /// Spans of the values written by a field shorthand (`S { name }`).
     pub(super) shorthand_fields: std::collections::BTreeSet<(u32, u32)>,
     /// What the current body writes and where its moves go.
@@ -488,6 +506,9 @@ pub(super) struct OwnChecker<'a> {
 mod advice;
 mod checker_a;
 mod checker_b;
+mod parallel;
+#[cfg(test)]
+mod parallel_tests;
 mod state;
 pub(crate) use state::mentions_def;
 use state::*;

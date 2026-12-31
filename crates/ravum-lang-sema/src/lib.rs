@@ -80,6 +80,7 @@ pub use own::{check_ownership, copy_types, held_params, holds_resource, is_copy_
 pub mod resolve;
 mod rtstack;
 mod suggest;
+mod threads;
 mod traps;
 pub mod typeck;
 pub mod types;

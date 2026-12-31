@@ -27,6 +27,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   others also had. Standard host table `ravum-std-host-8`.
 
 ### Changed
+- Ownership is checked on up to 8 threads from 256 functions on, with the same
+  diagnostics and facts; `RAVUM_JOBS` and memory limits apply.
 - The files of a package are parsed on up to 8 threads when there is at least
   64 KiB of source. File ids, node ids, diagnostics and limits are unchanged.
   `RAVUM_JOBS` bounds the threads (`1` starts none); none is started under a

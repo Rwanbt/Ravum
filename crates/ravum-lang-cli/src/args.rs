@@ -802,8 +802,8 @@ pub fn help_for(topic: &str) -> Option<String> {
                     Loads the package (manifest, dependency graph, modules), validates the\n\
                     lockfile and runs the checker. Exit 0 when there is no error; warnings do\n\
                     not fail unless a later lint --deny turns them into errors.\n\
-                    Source files are parsed on up to 8 threads; RAVUM_JOBS=1 (any command)\n\
-                    starts none, as does a memory limit (`ulimit -v` or `-d`, Linux).\n\
+                    Parsing and ownership checks use up to 8 threads; RAVUM_JOBS=1 (any\n\
+                    command) starts none, as does a memory limit (`ulimit -v` or `-d`, Linux).\n\
                     `--rt-entry <module::function>` (with `--profile rt`) applies the `rt`\n\
                     rules (forbidden effects and traps) only to the functions reachable from\n\
                     that entry (T6, RFC-RT-TRAPS-1, PENDING_HUMAN_APPROVAL); without it the\n\
