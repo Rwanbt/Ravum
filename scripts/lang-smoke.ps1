@@ -12,6 +12,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Every case must really run.
+$env:RAVUM_TEST_CACHE = "0"
 $root = Split-Path -Parent $PSScriptRoot
 $binPath = if ($Bin) { $Bin } else { Join-Path $root "target\debug\ravum-lang.exe" }
 if (-not (Test-Path $binPath) -and -not $SkipBuild) {

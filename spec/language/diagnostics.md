@@ -442,6 +442,7 @@ error[E-OWN-USE-AFTER-MOVE]: use of moved value: `s`
 | DIAG-8.1 | `run` **propage** le code de sortie du programme exécuté ; `0`, `1`, `2`, `3` n'ont alors **pas** la signification ci-dessus. Un script qui a besoin de distinguer doit utiliser `--json` (`status`, `exit_code`). | MUST |
 | DIAG-8.2 | Un panic (message `panic: ...`) donne `1`, comme une erreur de compilation : la distinction se fait par le texte (`panic:` vs `error[...]`) ou par `--json` (`status`). | MUST |
 | DIAG-8.3 | `test` rend `1` si **au moins un** test échoue (assertion, `Err`, panic), `0` sinon. Le JSON contient la liste des tests. | MUST |
+| DIAG-8.4 | Un test repris d'un succès antérieur sur des entrées identiques (tests purs seulement, jamais en CI) n'est **pas** exécuté : statut `cached`, compté dans `summary.cached` et jamais dans `total` ni `passed`. `--all` l'exécute. | MUST |
 | DIAG-8.4 | `--json` n'altère **jamais** le code de sortie : il reste celui de la commande. | MUST |
 | DIAG-8.5 | Une erreur d'usage (code `2`) produit un message court sur stderr et **aucun** binaire, quel que soit `--json`. | MUST |
 

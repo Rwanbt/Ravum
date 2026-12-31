@@ -15,6 +15,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SKIP_BUILD=0
+# Every case must really run.
+export RAVUM_TEST_CACHE=0
 BIN="${RAVUM_LANG_BIN:-}"
 
 usage() {
