@@ -103,8 +103,20 @@ pub fn run(
     } else {
         Profile::Core
     };
+    // Only a plain run of everything is replaced or recorded. Any other one
+    // drops the earlier success first: it may fail or be killed at any point.
+    let whole = filter.is_none() && det_seeds.is_none();
+    let reuse = whole && !all && test_reuse::enabled();
+    let stale = if reuse {
+        Ok(())
+    } else {
+        test_reuse::forget(path)
+    };
     let frontend = pipeline::analyze(path, profile, false);
     if !frontend.success() {
+        if let Err(message) = stale.and_then(|()| test_reuse::forget(path)) {
+            util::err(message);
+        }
         let declared = declared_tests(&frontend);
         let report = RunReport::not_run(declared.total, util::EXIT_FAIL, "analysis failed");
         if json_output {
@@ -125,12 +137,28 @@ pub fn run(
         ..BuildOptions::default()
     };
     let entry = test_reuse::Entry::open(&frontend, &options);
-    // Only a plain run of everything is replaced or recorded.
-    let whole = filter.is_none() && det_seeds.is_none();
-    if whole && !all {
+    if reuse {
         if let Some(names) = entry.as_ref().and_then(test_reuse::Entry::passed) {
             return report_cached(&frontend, path, names, json_output);
         }
+    }
+    if let Err(message) = stale.and_then(|()| test_reuse::forget(path)) {
+        // A failure of this run could not be remembered: do not run it.
+        let message = format!("{message}; nothing was run (`ravum-lang cache clean --user`)");
+        util::err(&message);
+        if json_output {
+            let declared = declared_tests(&frontend);
+            let report = RunReport::not_run(declared.total, util::EXIT_TOOL, &message);
+            let diagnostic = json::synthetic("E-TOOL", "error", message);
+            json::print(&report_envelope(
+                &frontend,
+                path,
+                &report,
+                vec![diagnostic],
+                &[],
+            ));
+        }
+        return util::EXIT_TOOL;
     }
     let artifacts = match pipeline::compile_program(&frontend, &options) {
         Ok(artifacts) => artifacts,
@@ -240,10 +268,13 @@ pub fn run(
     let report = validate_run(&declared, filter, &parsed, output.status.code());
 
     if let Some(entry) = &entry {
-        if !report.success {
-            entry.forget();
-        } else if whole && report.ignored == 0 {
+        if whole && report.success && report.ignored == 0 {
             entry.store();
+        } else if !report.success {
+            // A concurrent run may have recorded one meanwhile.
+            if let Err(message) = test_reuse::forget(path) {
+                util::err(message);
+            }
         }
     }
 

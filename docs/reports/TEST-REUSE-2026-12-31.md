@@ -13,7 +13,11 @@ tout.
   `extern` ni bibliothèque native. Un seul test impur : rien n'est repris.
 - Clé : identité de build (toutes les sources, dépendances, cible, `rustc`,
   générateur) et exécutable `ravum-lang` (chemin, taille, date).
-- Succès complet sans `--filter` ni `det` ; un échec efface l'entrée.
+- Enregistré après un succès complet sans `--filter` ni `det`. L'entrée est
+  effacée **avant** toute exécution réelle (`--all`, `--filter`, `det`, cache
+  désactivé, CI) : une exécution qui échoue ou est tuée ne laisse rien à
+  reprendre. Effacement impossible : rien n'est exécuté (code 3).
+- Au plus 256 entrées ; la plus ancienne part.
 - Une entrée par projet dans `<cache utilisateur>/tests/`, mêmes contrôles
   d'accès que DEC-1230-4 ; jamais en CI ; `--all`, `RAVUM_TEST_CACHE=0`,
   `RAVUM_INCREMENTAL=0`, `cache clean --user`. Windows : aucun cache.
@@ -22,7 +26,8 @@ tout.
 
 ## Limites
 
-Un programme lancé sous le même compte peut écrire une entrée et produire un faux
+Une exécution faite avec un autre `RAVUM_CACHE_DIR`, `XDG_CACHE_HOME` ou `HOME`
+n'efface pas l'entrée du cache habituel. Un programme lancé sous le même compte peut écrire une entrée et produire un faux
 vert (même risque accepté que H-9). Ne sont pas dans la clé : l'éditeur de liens,
 les bibliothèques système et la taille de pile (`RUST_MIN_STACK`).
 

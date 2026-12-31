@@ -72,6 +72,12 @@ fn limit() -> u64 {
 #[cfg(unix)]
 pub use unix::{acquire, clean, status, verdicts_dir, Slot};
 
+/// Where test results are, without the checks: only to remove one.
+#[cfg(unix)]
+pub fn verdicts_path() -> Option<PathBuf> {
+    location().map(|location| location.join("tests"))
+}
+
 #[cfg(unix)]
 mod unix {
     use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
@@ -421,6 +427,11 @@ impl Slot {
 
 #[cfg(not(unix))]
 pub fn acquire(_project: &Path, _key: &str) -> Option<Slot> {
+    None
+}
+
+#[cfg(not(unix))]
+pub fn verdicts_path() -> Option<PathBuf> {
     None
 }
 

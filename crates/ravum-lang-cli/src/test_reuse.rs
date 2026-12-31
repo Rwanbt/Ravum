@@ -5,11 +5,13 @@
 //! `unsafe`, `extern` or native library. The key is the whole program (every
 //! source, dependency and option), the toolchain and this executable: there is
 //! no per-test selection, any change runs everything again. One entry per
-//! project, in the per-user cache; a failure removes it. A reused test is never
-//! reported as executed. Any doubt means a normal run.
+//! project, in the per-user cache. It is removed before any real execution (the
+//! cache switched off included), so that a run that fails or is killed leaves
+//! nothing to reuse; if it cannot be removed, nothing is executed. A reused test
+//! is never reported as executed. Any doubt means a normal run.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ravum_lang_sema::facts::Effect;
@@ -52,6 +54,65 @@ fn pure_tests(frontend: &Frontend) -> Option<Vec<String>> {
     (!names.is_empty() && names.len() == pipeline::counts_for(frontend).tests).then_some(names)
 }
 
+/// Projects kept: one small file each.
+const MAX_ENTRIES: usize = 256;
+
+/// Whether an earlier success may be reused and recorded.
+pub fn enabled() -> bool {
+    let off = std::env::var("RAVUM_TEST_CACHE").is_ok_and(|value| value == "0");
+    !off && user_cache::enabled()
+}
+
+/// The entry of the project of `path`: a directory, or a single file's parent.
+fn name(path: &Path) -> Option<String> {
+    let mut root = fs::canonicalize(path).ok()?;
+    if root.is_file() {
+        root.pop();
+    }
+    let hash = ravum_lang_sema::loader::sha256_hex(root.display().to_string().as_bytes());
+    Some(hash[..16].to_string())
+}
+
+/// Remove the entry of the project of `path`, whether or not the cache is on.
+pub fn forget(path: &Path) -> Result<(), String> {
+    let (Some(dir), Some(name)) = (user_cache::verdicts_path(), name(path)) else {
+        return Ok(());
+    };
+    let file = dir.join(name);
+    let Err(error) = fs::remove_file(&file) else {
+        return Ok(());
+    };
+    let absent = |error: &std::io::Error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    };
+    match fs::symlink_metadata(&file) {
+        Err(stat) if absent(&stat) => Ok(()),
+        _ => Err(format!(
+            "cannot remove the cached test result `{}`: {error}",
+            file.display()
+        )),
+    }
+}
+
+/// Drop the oldest entries beyond [`MAX_ENTRIES`].
+fn prune(dir: &Path) {
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = read
+        .filter_map(Result::ok)
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    entries.sort();
+    let excess = entries.len().saturating_sub(MAX_ENTRIES);
+    for (_, path) in entries.into_iter().take(excess) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// A rebuilt compiler must not trust the verdicts of another one.
 fn executable() -> Option<String> {
     let path = std::env::current_exe().ok()?;
@@ -68,8 +129,7 @@ fn executable() -> Option<String> {
 impl Entry {
     /// `None`: no cache (CI, switched off, refused location, unknown toolchain).
     pub fn open(frontend: &Frontend, options: &BuildOptions) -> Option<Entry> {
-        let off = std::env::var("RAVUM_TEST_CACHE").is_ok_and(|value| value == "0");
-        if off || options.release || !user_cache::enabled() {
+        if options.release || !enabled() {
             return None;
         }
         let identity = pipeline::build_identity(frontend, options);
@@ -80,11 +140,11 @@ impl Entry {
         let dir = user_cache::verdicts_dir(&root)?;
         let project = fs::canonicalize(&root).ok()?;
         let hash = |text: String| ravum_lang_sema::loader::sha256_hex(text.as_bytes());
-        let name = hash(format!("{}\n{}", project.display(), identity.target));
         Some(Entry {
-            file: dir.join(&name[..16]),
+            file: dir.join(name(&root)?),
             key: hash(format!(
-                "1\n{}\n{}\n{}",
+                "1\n{}\n{}\n{}\n{}",
+                project.display(),
                 identity.digest,
                 pipeline::rustc_command(),
                 executable()?
@@ -115,10 +175,9 @@ impl Entry {
             if let Err(message) = util::write_bytes_atomic(&self.file, text.as_bytes()) {
                 util::diag(format_args!("warning: test result not cached: {message}\n"));
             }
+            if let Some(dir) = self.file.parent() {
+                prune(dir);
+            }
         }
-    }
-
-    pub fn forget(&self) {
-        let _ = fs::remove_file(&self.file);
     }
 }

@@ -77,6 +77,8 @@ impl Space {
         let fresh = outcome(
             self.command(&["test"])
                 .env("RAVUM_TEST_CACHE", "0")
+                // Its own cache: running removes the entry of the one it uses.
+                .env("RAVUM_CACHE_DIR", self.0.join("fresh"))
                 .output()
                 .expect("run ravum-lang"),
         );
@@ -127,6 +129,7 @@ fn pure_tests_are_reused_until_anything_they_reach_changes() {
         assert_eq!(code, Some(0), "{text}");
         assert!(!text.contains("cached"), "{text}");
     }
+    assert!(!space.reused());
     let (code, json) = space.run(&["test", "--json"]);
     assert_eq!(code, Some(0), "{json}");
     for part in ["\"cached\"", "\"total\": 0", "\"passed\": 0"] {
@@ -234,6 +237,74 @@ fn foreign_or_unsafe_code_anywhere_disables_the_reuse() {
     let (code, text) = space.run(&["test"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(!space.reused());
+}
+
+/// A `rustc` whose compilations do `action`; `--version` stays the real one.
+fn fake_rustc(space: &Space, action: &str) -> PathBuf {
+    let path = space.0.join("rustc.sh");
+    space.write(
+        "rustc.sh",
+        &format!("#!/bin/sh\n[ \"$1\" = --version ] && exec rustc --version\n{action}\n"),
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("set mode");
+    path
+}
+
+#[test]
+fn a_run_that_fails_or_is_killed_leaves_nothing_to_reuse() {
+    let space = Space::new("forget", PURE);
+    let not_executable = "rustc \"$@\" || exit 1\n\
+        while [ $# -gt 0 ]; do [ \"$1\" = -o ] && chmod -x \"$2\"; shift; done";
+    // Killed (SIGINT from its compiler), build failure, binary that cannot start.
+    let actions = ["kill -INT $PPID", "exit 1", not_executable];
+    let modes = [
+        ("RAVUM_UNUSED", "", &["test", "--all"][..]),
+        ("RAVUM_TEST_CACHE", "0", &["test"]),
+        ("RAVUM_INCREMENTAL", "0", &["test"]),
+        ("CI", "true", &["test"]),
+        ("RAVUM_UNUSED", "", &["test", "--filter", "two"]),
+    ];
+    for action in actions {
+        let rustc = fake_rustc(&space, action);
+        for (name, value, args) in modes {
+            space.same_as_fresh();
+            assert!(space.run(&["test"]).1.contains("cached"));
+            let failed = space
+                .command(args)
+                .env("RAVUM_RUSTC", &rustc)
+                .env(name, value)
+                .output()
+                .unwrap();
+            assert!(!failed.status.success(), "{action} {name} {args:?}");
+            assert!(!space.reused(), "{action} {name} {args:?}");
+        }
+    }
+    // The project cannot be written.
+    assert!(space.reused());
+    fs::remove_dir_all(space.0.join("project/.ravum")).unwrap();
+    space.write("project/.ravum", "not a directory");
+    let (code, text) = space.run(&["test", "--all"]);
+    assert_ne!(code, Some(0), "{text}");
+    fs::remove_file(space.0.join("project/.ravum")).unwrap();
+    assert!(!space.reused());
+}
+
+#[test]
+fn an_entry_that_cannot_be_removed_stops_the_run() {
+    let space = Space::new("stuck", PURE);
+    assert!(!space.reused());
+    let dir = space.0.join("cache/tests");
+    let locked = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    locked(0o500);
+    let (code, text) = space.run(&["test", "--all"]);
+    space.write("project/src/main.rv", &format!("{PURE}// edited\n"));
+    let changed = space.run(&["test"]);
+    locked(0o700);
+    for (code, text) in [(code, text), changed] {
+        assert_eq!(code, Some(3), "{text}");
+        assert!(text.contains("nothing was run"), "{text}");
+        assert!(!text.contains(" ... "), "{text}");
+    }
 }
 
 #[test]
