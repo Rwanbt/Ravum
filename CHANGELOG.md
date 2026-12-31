@@ -29,6 +29,8 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ### Changed
 - The files of a package are parsed on up to 8 threads when there is at least
   64 KiB of source. File ids, node ids, diagnostics and limits are unchanged.
+  `RAVUM_JOBS` bounds the threads (`1` starts none); none is started under a
+  memory limit (`ulimit -v` or `-d`, Linux), where they made `check` abort.
   Reference package: `benchmarks/check-100k/`.
 - `build`, `run` and `test` give `rustc` one file per module instead of one
   large file: about half the time on a 260-module, 98,000-line project, no

@@ -1,7 +1,7 @@
 //! The parallel pre-parse never changes what a load returns: every case is
 //! loaded with one thread (the loader alone) and with several.
 
-use super::prefetch::{declared_modules, TEST_WORKERS};
+use super::prefetch::{bounded, declared_modules, memory_limited, TEST_WORKERS};
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -192,4 +192,29 @@ fn declarations_are_read_outside_comments_and_literals() {
     let text = "mod a; pub mod b ; // mod c;\n/* mod d; */ \"mod e; \\\" mod f;\" '\"' \
                 mod g; mod h { } modx i; a_mod j; mod";
     assert_eq!(declared_modules(text), ["a", "b", "g"]);
+}
+
+#[test]
+fn threads_are_bounded_by_the_machine_and_the_user() {
+    assert_eq!(bounded(16, None), 8);
+    assert_eq!(bounded(4, None), 4);
+    assert_eq!(bounded(16, Some("1")), 1);
+    assert_eq!(bounded(4, Some("64")), 4);
+    assert_eq!(bounded(16, Some("0")), 8);
+    assert_eq!(bounded(16, Some("many")), 8);
+}
+
+#[test]
+fn a_memory_limit_is_recognised() {
+    let limits = |data: &str, address: &str| {
+        format!(
+            "Limit                     Soft Limit           Hard Limit           Units\n\
+             Max data size             {data:<21}unlimited            bytes\n\
+             Max stack size            8388608              unlimited            bytes\n\
+             Max address space         {address:<21}unlimited            bytes\n"
+        )
+    };
+    assert!(!memory_limited(&limits("unlimited", "unlimited")));
+    assert!(memory_limited(&limits("unlimited", "409600000")));
+    assert!(memory_limited(&limits("409600000", "unlimited")));
 }
