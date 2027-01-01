@@ -91,6 +91,8 @@ un utilisateur ; les plateformes sont dans la
 
 | Quoi | Résultat | Où |
 |---|---|---|
+| Tests du dépôt | 3 089 réussis, 0 échec, 33 ignorés | `110d5802`, Linux |
+| Corpus de conformité, avec compilation native | 956 réussis, 0 échec, 2 sautés (propres à Windows) | `110d5802`, Linux |
 | Accord des trois moteurs | 205 programmes sur 205 ; 3 autres refusés par l'IR | `c08800e` |
 | De l'enregistrement à l'activation, JIT, application d'essai | p95 de 71 ms pour un corps de fonction | [rapport](docs/archive/reports/G5-1-GC-PAUSES-AND-WATCH-LATENCY-2026-12-27.md) |
 | Petit modèle d'IA local, 8 tâches | 54/80 en Ravum (55/80 avec des notes sur le langage), **64/80 en Rust** | [rapport](benchmarks/agent-productivity/results/campaign-local-B.md) |

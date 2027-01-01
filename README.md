@@ -86,6 +86,8 @@ platform coverage is in the [matrix](docs/qualification/PLATFORMS-MATRIX.md).
 
 | What | Result | Where |
 |---|---|---|
+| Workspace tests | 3,089 passed, 0 failed, 33 ignored | `110d5802`, Linux |
+| Conformance corpus, with native builds | 956 passed, 0 failed, 2 skipped (Windows only) | `110d5802`, Linux |
 | Three-engine agreement | 205 of 205 programs; 3 more refused by the IR | `c08800e` |
 | Save to activation, JIT, sample application | p95 71 ms for a function body | [report](docs/archive/reports/G5-1-GC-PAUSES-AND-WATCH-LATENCY-2026-12-27.md) |
 | Small local AI model, 8 tasks | 54/80 in Ravum (55/80 with notes on the language), **64/80 in Rust** | [report](benchmarks/agent-productivity/results/campaign-local-B.md) |
