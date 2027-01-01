@@ -12,10 +12,9 @@ It is a statically typed, ownership-based language with declared effects and no
 mandatory garbage collector in native builds. The compiler, a JIT, an
 interpreter, a language server and a test runner live in this repository.
 
-> **Status: research project, experimental, development slowed down.** There is
-> no release, no stability promise and no external audit. Do not use it in
-> production. No large new feature is planned; the code, the tests and the
-> measurements are published so that others can reuse the ideas.
+> **Status: experimental research project.** There is no release, no stability
+> promise and no external audit. Do not use it in production. The code, the tests
+> and the measurements are published so that others can reuse the ideas.
 
 ## What is worth a look
 
@@ -131,8 +130,7 @@ The full list is in [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) and
 Bug reports with a small program are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md)
 and [SECURITY.md](SECURITY.md).
 
-Ravum was designed and directed by one person, and most of its code was written
-with AI coding agents. The Git history shows it.
+
 
 ## License
 
