@@ -13,9 +13,8 @@ des effets déclarés et sans ramasse-miettes imposé dans les programmes natifs
 compilateur, un JIT, un interpréteur, un serveur de langage et un lanceur de
 tests sont dans ce dépôt.
 
-> **Statut : projet de recherche, expérimental, développement ralenti.** Aucune
-> version publiée, aucune promesse de stabilité, aucun audit externe. Ne pas
-> l'utiliser en production. Aucune grande fonction nouvelle n'est prévue ; le
+> **Statut : projet de recherche expérimental.** Aucune version publiée, aucune
+> promesse de stabilité, aucun audit externe. Ne pas l'utiliser en production. Le
 > code, les tests et les mesures sont publiés pour que d'autres puissent
 > réutiliser les idées.
 
@@ -138,10 +137,6 @@ La liste complète est dans [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) et
 
 Les rapports de bugs avec un petit programme sont bienvenus. Voir
 [CONTRIBUTING.md](CONTRIBUTING.md) et [SECURITY.md](SECURITY.md).
-
-Ravum a été conçu et dirigé par une seule personne, et la plus grande partie de
-son code a été écrite avec des agents de programmation IA. L'historique Git le
-montre.
 
 ## Licence
 

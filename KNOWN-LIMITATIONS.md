@@ -48,4 +48,4 @@ exact language surface is in
 ## Not yet shown
 
 - No long-running service has been observed for days without loss or memory
-  growth. That trial was planned and is suspended.
+  growth.

@@ -35,7 +35,7 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 - Repository clean-up: short README in English and French, English
   contribution and security pages, dated reports, decisions and plans moved to
   `docs/archive/`, agent prompts removed. CI now checks every relative link in
-  Markdown files (`tools/check_links.py`). The 0.1 plan is suspended.
+  Markdown files (`tools/check_links.py`).
 - Ownership is checked on up to 8 threads from 256 functions on, with the same
   diagnostics and facts; `RAVUM_JOBS` and memory limits apply.
 - The files of a package are parsed on up to 8 threads when there is at least
