@@ -3,9 +3,9 @@
 Statut : **PROPOSED**. Aucune adoption d'ensemble, aucun ADR ratifié, aucune
 dépendance ajoutée. Les quatre choix de syntaxe, d'identité, d'effets et de
 moteur sont validés par le responsable (UI-D22 à UI-D25,
-[`DECISIONS-2026-11-29-UI.md`](../decision/DECISIONS-2026-11-29-UI.md)) ;
+[`DECISIONS-2026-11-29-UI.md`](../archive/decision/DECISIONS-2026-11-29-UI.md)) ;
 l'intégration normative dans la spec reste à valider.
-Références : [`PLAN.md`](../ui/PLAN.md) U2/U3,
+Références : [`PLAN.md`](../archive/ui/PLAN.md) U2/U3,
 [`RFC-UI-LANG-1`](RFC-UI-LANG-1.md) (emprunts bornés, `Map`, texte),
 [`RFC-UI-LANG-2`](RFC-UI-LANG-2.md) (handles), `ui-core` et `ui-shell` dans
 `bench/ui-candidates` (hors du cœur du langage).

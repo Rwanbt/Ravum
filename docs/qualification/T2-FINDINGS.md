@@ -117,7 +117,7 @@ C'est un défaut de spécification **dans les deux sens** : soit le code émis e
 le bon et il doit être enregistré dans `diagnostics.md` §3, soit le code de la
 table est le bon et le compilateur doit être aligné. Trancher est une décision de
 nommage qui appartient au responsable du projet : elle est inscrite comme **D8**
-dans `DECISIONS_REQUIRED.md`. Tant qu'elle n'est pas prise, le corpus reste
+dans `docs/archive/DECISIONS_REQUIRED.md`. Tant qu'elle n'est pas prise, le corpus reste
 rouge — c'est le signal exact, pas un artefact.
 
 ### 4.2 Divergences qui ne sont pas des noms de codes

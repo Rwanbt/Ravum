@@ -7,7 +7,7 @@
 | Date | 2026-11-20 |
 | Auteur | agent de développement |
 | Gate | T17 (« le profil déterministe du langage (horloge, aléa, ordonnancement virtualisés, replay par seed) n'est pas fait ») |
-| Reprend | `spec/language/effects.md` §4 (profils), effet réservé `nondet` (Q-EFF-3), `docs/reports/T17-STEP1-HOT-SESSION-REPLAY.md` |
+| Reprend | `spec/language/effects.md` §4 (profils), effet réservé `nondet` (Q-EFF-3), `docs/archive/reports/T17-STEP1-HOT-SESSION-REPLAY.md` |
 | Portée | `ravum-lang-sema` (profil), runtime stdlib (voie `rustc`), `std::task`, `std::thread`, CLI (`run`/`test --profile det --seed`) |
 
 > **Statut de preuve.** Implémentée après ratification (`TESTED`, voir la
@@ -78,7 +78,7 @@ ravum-lang run --profile det --replay session.rvlog            # E/S servies par
 
 Décision du responsable : sous `--record`, un appel réseau bloquant gardait le
 tour et le programme ne terminait jamais
-(`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`). Les règles suivantes
+(`docs/archive/reports/DET-RECORD-NET-HANG-2026-12-22.md`). Les règles suivantes
 amendent DET-4, DET-13 et DET-15 ; le reste est inchangé.
 
 | ID | Amendement | Niveau |

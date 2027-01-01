@@ -3,10 +3,10 @@
 | Champ | Valeur |
 |---|---|
 | Identifiant | `RFC-E11-HOT-RELOAD` |
-| Statut | **`PROPOSED`** — modèle fixé par [D-19-5](../decision/DECISIONS-2026-11-19.md) : `init`/`step` avec `migrate` |
+| Statut | **`PROPOSED`** — modèle fixé par [D-19-5](../archive/decision/DECISIONS-2026-11-19.md) : `init`/`step` avec `migrate` |
 | Date | 2026-11-19 |
 | Auteur | agent de développement |
-| Origine | [D-18-2](../decision/DECISIONS-2026-11-18.md) ; ferme T8 avec RFC-E11-DSP-BLOCK |
+| Origine | [D-18-2](../archive/decision/DECISIONS-2026-11-18.md) ; ferme T8 avec RFC-E11-DSP-BLOCK |
 | S'appuie sur | [`RFC-P2-CONTINUOUS-COMPILATION`](RFC-P2-CONTINUOUS-COMPILATION.md), [`RFC-RV-DSP-BLOCK`](RFC-RV-DSP-BLOCK.md), `crates/ravum-patch-host` |
 | Portée | `crates/ravum-lang-cli` (`watch`, `--emit reloadable`), `crates/ravum-lang-codegen` (point d'entrée de module), `crates/ravum-patch-host` (hôte générique), `spec/language/` (nouveau `reload.md`) |
 

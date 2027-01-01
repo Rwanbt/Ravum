@@ -10,7 +10,7 @@ Sous le JIT à chaud, `process_sample` et `migrate` s'exécutent sur le fil
 audio. Le carburant (DEC-1225-10) arrête un travail sans fin, mais seulement à
 l'exécution, après l'avoir consommé. Au budget par défaut, une faute a coûté
 environ 240 µs (p50) et jusqu'à 670 µs sur la machine mesurée
-([mesures](../reports/DSP-REALTIME-MEASURES-2026-12-27.md)), plus qu'une
+([mesures](../archive/reports/DSP-REALTIME-MEASURES-2026-12-27.md)), plus qu'une
 période de 32 ou 64 trames à 192 kHz. Les blocs natifs n'ont aucune borne.
 
 ## Proposition

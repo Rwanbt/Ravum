@@ -8,7 +8,7 @@
 //!
 //! Machine load: the reference machine runs other agents in parallel; every
 //! test that spawns `rustc` must be executed with `cargo test -p ravum-cli --
-//! --test-threads=1` (documented in `docs/mvp/MVP-0b-collab-4.md`).
+//! --test-threads=1` (documented in `docs/archive/mvp/MVP-0b-collab-4.md`).
 
 use ravum_snapshot::SourceSnapshot;
 use serde_json::Value;

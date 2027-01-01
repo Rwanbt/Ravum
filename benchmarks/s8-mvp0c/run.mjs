@@ -16,7 +16,7 @@
 //!   node benchmarks/s8-mvp0c/run.mjs --mode pilot --reps 3
 //!   node benchmarks/s8-mvp0c/run.mjs --mode pilot --reps 3 --keep
 //!
-//! Usage campagne réelle (détails dans docs/mvp/MVP-0c-s8.md) :
+//! Usage campagne réelle (détails dans docs/archive/mvp/MVP-0c-s8.md) :
 //!   node benchmarks/s8-mvp0c/run.mjs --mode live --phase prepare --scenario A --rep 1 --campaign <dir>
 //!   … Lead spawne les 3 subagents avec les prompts générés …
 //!   node benchmarks/s8-mvp0c/run.mjs --mode live --phase collect --campaign <dir> --out <evidence.json>
@@ -40,7 +40,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const FIXTURE = path.join(HERE, 'fixture');
 const SAMPLER = path.join(HERE, 'lib', 'sampler.ps1');
-const DOC_PATH = path.join(ROOT, 'docs', 'mvp', 'MVP-0c-s8.md');
+const DOC_PATH = path.join(ROOT, 'docs', 'archive', 'mvp', 'MVP-0c-s8.md');
 const RESULTS_MD = path.join(HERE, 'results', 'latest.md');
 const AGENT_SCRIPT = path.join(HERE, 'lib', 'agent-scripted.mjs');
 const WRITE_RECEIPT = path.join(HERE, 'lib', 'write-receipt.mjs');

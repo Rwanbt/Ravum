@@ -22,7 +22,7 @@
 //! Not covered here (stated honestly): the Ctrl+C handler cannot be delivered
 //! portably to a spawned child in an integration test. `SIGKILL`/termination
 //! cannot run any cleanup by definition. Both are documented in
-//! `docs/CLI-WATCH-WASM.md`.
+//! `docs/guide/CLI-WATCH-WASM.md`.
 //!
 //! Every wait is event-based with a generous deadline; there is no
 //! `sleep`-then-assert. Temp dirs are removed on drop.

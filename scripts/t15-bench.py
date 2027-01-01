@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# T15 measurement (docs/reports/T15-QUALIFICATION-2026-12-23.md): cold start and
+# T15 measurement (docs/archive/reports/T15-QUALIFICATION-2026-12-23.md): cold start and
 # edit-to-output, rustc route vs Cranelift JIT. T15_CORPORA holds one package
 # per name in NAMES: synth100/synth800 (the program written by
 # `jit_build_time` in differential.rs, plus a ravum.toml), ledger (apps/ledger

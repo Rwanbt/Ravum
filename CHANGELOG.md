@@ -32,6 +32,10 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   others also had. Standard host table `ravum-std-host-8`.
 
 ### Changed
+- Repository clean-up: short README in English and French, English
+  contribution and security pages, dated reports, decisions and plans moved to
+  `docs/archive/`, agent prompts removed. CI now checks every relative link in
+  Markdown files (`tools/check_links.py`). The 0.1 plan is suspended.
 - Ownership is checked on up to 8 threads from 256 functions on, with the same
   diagnostics and facts; `RAVUM_JOBS` and memory limits apply.
 - The files of a package are parsed on up to 8 threads when there is at least
@@ -207,7 +211,7 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   network call that another thread must satisfy (for example the
   `http-loopback-server` conformance case): the blocking call keeps the
   deterministic turn. Not fixed: it needs an owner decision
-  (`docs/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
+  (`docs/archive/reports/DET-RECORD-NET-HANG-2026-12-22.md`).
 
 ### Fixed
 - `fmt`: a generic return type stays glued before `effects`, `requires` or
@@ -438,7 +442,7 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   membership by binary search over merged reused ranges instead of a linear
   scan per node (quadratic). 36k lines: `check_package` p50 653 → 71 ms,
   LSP `didChange` p95 753 → 167 ms; 5k: 75.6 → 46.2 ms. Equivalence oracles
-  unchanged and green. Report `docs/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
+  unchanged and green. Report `docs/archive/reports/P0A-INCR-OVERHEAD-2026-12-20.md`.
 
 ### Added
 - A deterministic, bounded random `.rv` multi-module pruning oracle for the
@@ -470,7 +474,7 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
   `scripts/lang-edit-latency.sh` measure p50/p95 of a function-body edit via
   the incremental session, a full re-check and the in-process LSP `didChange`
   on generated 1k/5k/36k-line packages, with the D8 load criterion. Report
-  `docs/reports/P0A-LANG-TIMINGS-2026-12-20.md`: P0-A (< 50 ms p95) is met at
+  `docs/archive/reports/P0A-LANG-TIMINGS-2026-12-20.md`: P0-A (< 50 ms p95) is met at
   1k lines only; the incremental checker is slower than a full re-check.
 - IR v1.17 lowers `assert(cond)` to a **located trap**
   (`TrapLocated`, UI-D29): the IR carries the Ravum `file:line:col` of the

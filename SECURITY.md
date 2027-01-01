@@ -1,16 +1,27 @@
-# Politique de sécurité — étape de cadrage
+# Security policy
 
-**Ravum est un projet expérimental.** Il contient un compilateur Core 1.0 (statut DRAFT), un daemon d'analyse Rust et une extension d'éditeur ; aucune version n'est publiée, aucun SLA ni support de production n'est annoncé, aucun audit externe n'a eu lieu.
+Ravum is experimental. There is no supported release, no response time promise
+and no external audit.
 
-Éviter de publier des exploits actifs, secrets, tokens, fichiers utilisateurs ou informations personnelles dans les issues publiques. Signaler de manière responsable un problème de sécurité au mainteneur du dépôt par les mécanismes privés GitHub lorsqu'ils sont disponibles.
+## Reporting a vulnerability
 
-Une vulnérabilité de l'outillage expérimental ne doit pas être « corrigée » en désactivant un test, une preuve, un refus d'ABI ou une vérification de contrat.
+Use [private vulnerability reporting](https://github.com/Rwanbt/Ravum/security/advisories/new)
+on GitHub. Do not put exploits, secrets or personal data in a public issue.
 
-## Ce qu'il faut savoir avant de s'en servir
+## Before you use it
 
-- **Ouvrir un projet inconnu n'est pas anodin.** Les commandes `ravum-lang` ne laissent pas les fichiers d'un projet choisir la toolchain ni rediriger leurs écritures, mais `run`, `test` et `watch` exécutent le programme du projet, et `[native]` lie son code natif.
-- **Le daemon d'analyse compile ce qu'on lui envoie.** `rustc` ne reçoit qu'une liste de variables d'environnement, et sous Linux avec Landlock il ne peut ouvrir que sa toolchain, les bibliothèques système et l'unité analysée. macOS, Windows et un noyau sans Landlock **n'isolent pas les fichiers** : lire le champ `sandbox` de la ligne de démarrage, ou imposer `--require-sandbox`. Ce n'est pas un bac à sable complet (réseau et ressources non restreints).
+- **Opening an unknown project is not harmless.** A project cannot choose the
+  toolchain or redirect the writes of `ravum-lang`, but `run`, `test` and `watch`
+  execute its program, and `[native]` links its native code.
+- **The Rust analysis daemon compiles what it receives.** On Linux with Landlock,
+  `rustc` can open only its toolchain, the system libraries, the
+  analysed unit and its dependencies. Older kernels may enforce this only partly. macOS, Windows and kernels without Landlock **do not isolate files**:
+  read the `sandbox` field of the start line, or pass `--require-sandbox`.
+  Network and resources are not restricted.
+- **The user build cache trusts your account.** Any program running under the
+  same account can alter later development builds or fake a cached test success. Release and CI builds do not
+  use it.
 
-Le détail est dans [`docs/security/THREAT_MODEL.md`](docs/security/THREAT_MODEL.md) §6.
+Details: [threat model](docs/security/THREAT_MODEL.md).
 
-Les frontières `unsafe`, FFI, compilateurs et solveurs tiers sont des bases de confiance explicitement auditables. Les obligations de preuve ne deviennent pas `PROVED` parce qu'un scan ou un test a réussi.
+A security fix must not disable a test, a check or a refusal.

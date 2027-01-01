@@ -6,7 +6,7 @@
 > évalué sur « **voies A et B comparées, B retenue pour 1.0** ». La voie B reste
 > le backend de Core 1.0 ; la voie C est reportée à un réexamen 1.x selon les
 > critères de réouverture du §4. Enregistrement :
-> [`docs/decision/DECISIONS-2026-11-14.md`](../decision/DECISIONS-2026-11-14.md).
+> [`docs/archive/decision/DECISIONS-2026-11-14.md`](../archive/decision/DECISIONS-2026-11-14.md).
 > **Ce document ne ratifie rien** : il documente un report décidé, pas une
 > ratification de backend.
 

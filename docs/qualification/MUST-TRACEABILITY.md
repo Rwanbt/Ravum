@@ -17,7 +17,7 @@
 > FeatureIds** (F-EFF-011 ajouté, profil `det`), couverture stricte
 > **245/245** ; **91** MUST non rattachés (95 avant L3 : G-6.9, LEX-11.5,
 > DIAG-6.4, STD-1.2 rattachés avec des cas réels ; EFF-4.11 ajouté et
-> rattaché). Classement des 91 : [`docs/reports/V2-L3.md`](../reports/V2-L3.md).
+> rattaché). Classement des 91 : [`docs/archive/reports/V2-L3.md`](../archive/reports/V2-L3.md).
 
 > **Mesure du 2026-11-18 (lots T2 `lexical.md` #167, `grammar.md` #168,
 > `diagnostics.md` #169, `compatibility.md` #172, `abi.md` #177, `modules.md` #178,

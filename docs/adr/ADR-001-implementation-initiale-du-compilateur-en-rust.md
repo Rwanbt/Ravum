@@ -1,6 +1,6 @@
 # ADR-001 — Implémentation initiale du compilateur en Rust
 
-- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-23 ([décision DEC-1223-9](../decision/DECISIONS-2026-12-23.md)).
+- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-23 ([décision DEC-1223-9](../archive/decision/DECISIONS-2026-12-23.md)).
 - **Date de proposition** : 2026-10-23.
 - **Décideur** : le responsable du projet.
 - **Dépendances** : ADR-000.
@@ -31,7 +31,7 @@ Parser fuzzé avec corpus hostile, Miri sur noyau, profiling pic RAM/CPU, cross-
 ## Preuves mesurées (avant ratification)
 
 Linux x86_64, `rustc 1.95.0` ; mesures liées au commit cité
-([rapport T10](../reports/T10-2026-12-23.md)).
+([rapport T10](../archive/reports/T10-2026-12-23.md)).
 
 | Preuve exigée | Résultat |
 |---|---|

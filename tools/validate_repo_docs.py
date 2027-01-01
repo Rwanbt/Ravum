@@ -24,7 +24,7 @@ for p in adrs:
         # records the ratification of this ADR by the owner.
         adr_id = p.name[:7]
         status = re.search(r"\*\*Statut\*\*\s*:\s*`ACCEPTED`[^\n]*", data).group(0)
-        link = re.search(r"\]\((\.\./decision/DECISIONS-\d{4}-\d{2}-\d{2}\.md)\)", status)
+        link = re.search(r"\]\((\.\./archive/decision/DECISIONS-\d{4}-\d{2}-\d{2}\.md)\)", status)
         record = (p.parent / link.group(1)).resolve() if link else None
         ratified = False
         if record and record.is_file():
@@ -34,9 +34,9 @@ for p in adrs:
         if not ratified:
             errors.append(f"Unexpected automatically accepted ADR: {p}")
 for path in [
-    "README.md","CONTRIBUTING.md","docs/roadmap/MVP.md",
+    "README.md","CONTRIBUTING.md","docs/archive/roadmap/MVP.md",
     "docs/architecture/PROJECT_INVARIANTS.md",
-    "docs/reviews/2026-11-08-consolidation.md",
+    "docs/archive/reviews/2026-11-08-consolidation.md",
 ]:
     if not (root / path).is_file():
         errors.append(f"Required document missing: {path}")

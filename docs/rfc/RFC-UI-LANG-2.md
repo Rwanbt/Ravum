@@ -3,10 +3,10 @@
 | Champ | Valeur |
 |---|---|
 | Identifiant | `RFC-UI-LANG-2` |
-| Statut | **ACCEPTED** par le responsable le 2026-11-26 (UI-D20, [`DECISIONS-2026-11-24-UI.md`](../decision/DECISIONS-2026-11-24-UI.md)) ; implémentation en cours |
+| Statut | **ACCEPTED** par le responsable le 2026-11-26 (UI-D20, [`DECISIONS-2026-11-24-UI.md`](../archive/decision/DECISIONS-2026-11-24-UI.md)) ; implémentation en cours |
 | Date | 2026-11-25 |
 | Auteur | agent de développement |
-| Cadre | étape U1 de [`docs/ui/PLAN.md`](../ui/PLAN.md) ; jalon fixé par [`RFC-UI-LANG-1`](RFC-UI-LANG-1.md) §4 (« avant U5 ») |
+| Cadre | étape U1 de [`docs/archive/ui/PLAN.md`](../archive/ui/PLAN.md) ; jalon fixé par [`RFC-UI-LANG-1`](RFC-UI-LANG-1.md) §4 (« avant U5 ») |
 | Portée | `spec/language/stdlib.md` (nouveau §21), `ravum-lang-sema`, `ravum-lang-codegen`, `ravum-lang-ir`/`ravum-lang-jit`, conformance |
 
 ## 1. Problème

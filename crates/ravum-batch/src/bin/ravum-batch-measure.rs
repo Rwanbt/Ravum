@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-/// Coût mesuré phase 1 (docs/mvp/MVP-0c-build-performance.md).
+/// Coût mesuré phase 1 (docs/archive/mvp/MVP-0c-build-performance.md).
 const CYCLE_MS: u64 = 191;
 /// Coût mesuré d'un lot refusé + reprise individuelle (phase 1, N=6).
 const RECOVERY_MS: u64 = 1596;
@@ -366,7 +366,7 @@ fn main() {
             "timestamps": "injectés (ms); aucun sleep",
             "analyzer": "déterministe: rejette un lot si l'un de ses ids est marqué; rejette l'item marqué en analyse individuelle",
             "config": { "window_ms": WINDOW_MS, "max_batch": 6, "max_pending": ravum_batch::DEFAULT_MAX_PENDING },
-            "calibrated_costs_source": "docs/mvp/MVP-0c-build-performance.md (phase 1) + evidence/mvp0c-grouping-2026-11-09.json",
+            "calibrated_costs_source": "docs/archive/mvp/MVP-0c-build-performance.md (phase 1) + evidence/mvp0c-grouping-2026-11-09.json",
             "calibrated_costs": { "cycle_ms": CYCLE_MS, "recovery_ms": RECOVERY_MS },
             "model_label": "MODÈLE CALIBRÉ: le collecteur réduit le nombre d'analyses; la conversion en ms n'est pas une mesure bout en bout",
         },

@@ -2,7 +2,7 @@
 //!
 //! Ce banc ne revendique ni un chiffre de performance produit, ni un seuil :
 //! il établit la **baseline** (machine, SHA, commande cités) à partir de
-//! laquelle les seuils de `docs/ui/PLAN.md` §7 se fixent, et il compare deux
+//! laquelle les seuils de `docs/archive/ui/PLAN.md` §7 se fixent, et il compare deux
 //! chemins pour le **même** flux `std::ui` :
 //!
 //! - `ui_core::Ui::patch` : l'ancien chemin, qui revalide la forme, remesure

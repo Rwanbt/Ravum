@@ -4,13 +4,13 @@
 > fichier est le mandat du responsable. Cette révision corrige des **faits
 > périmés** (le langage existe et est fusionné dans `main`) ; elle ne change
 > aucune obligation de mission. Enregistrement :
-> [`docs/decision/DECISIONS-2026-11-14.md`](docs/decision/DECISIONS-2026-11-14.md)
+> [`docs/archive/decision/DECISIONS-2026-11-14.md`](docs/archive/decision/DECISIONS-2026-11-14.md)
 > (S1).
 
 > **Révision du 2026-12-25 — autorisée par le responsable (DEC-1225-4).** Seuls
 > des faits périmés sont corrigés (statuts des ADR, audit externe, liste des
 > gates) ; aucune obligation n'est changée. Enregistrement :
-> [`docs/decision/DECISIONS-2026-12-25.md`](docs/decision/DECISIONS-2026-12-25.md).
+> [`docs/archive/decision/DECISIONS-2026-12-25.md`](docs/archive/decision/DECISIONS-2026-12-25.md).
 
 > Lisez ce fichier **avant de modifier une ligne**. Il n'autorise aucune acceptation d'ADR, suppression de tests, publication ou déploiement sans instructions explicites du responsable.
 
@@ -34,12 +34,12 @@ compilateur fonctionnel » : elle était fausse depuis le 2026-11-12.
 Sources à lire, dans cet ordre :
 1. `README.md` et `docs/architecture/PROJECT_INVARIANTS.md` (P0-A à P0-I).
 2. `docs/architecture/STATUS.md` (réalité actuelle, deux lignes séparées).
-3. `DECISIONS_REQUIRED.md` §0 (décisions déjà prises par le responsable) puis
+3. `docs/archive/DECISIONS_REQUIRED.md` §0 (décisions déjà prises par le responsable) puis
    `docs/roadmap/CORE-1.0-GATE-MATRIX.md` (registre canonique des gates T0–T19)
-   et `docs/reports/GOAL-BASELINE.md` (chiffres de référence mesurés).
-4. `docs/roadmap/MVP.md`, `docs/roadmap/BACKLOG.md`, issue assignée.
+   et `docs/archive/reports/GOAL-BASELINE.md` (chiffres de référence mesurés).
+4. `docs/archive/roadmap/MVP.md`, `docs/archive/roadmap/BACKLOG.md`, issue assignée.
 5. ADR originaux touchés dans `docs/adr/` **texte intégral**.
-6. `docs/reviews/2026-11-08-consolidation.md` pour les alternatives et désaccords, **pas** comme source d'ADR déjà acceptés.
+6. `docs/archive/reviews/2026-11-08-consolidation.md` pour les alternatives et désaccords, **pas** comme source d'ADR déjà acceptés.
 
 Ne pas deviner à partir des titres. Quand un texte manque, indiquer `NOT_REVIEWED`.
 

@@ -84,7 +84,7 @@ temporaires et la racine ne reçoit que les fichiers de preuve.
   environnement, corpus, charge machine, commandes exécutées.
 - `evidence/mvp0b-s8-summary-<date>.json` : tableaux agrégés + validation.
 - `benchmarks/s8/results/latest.md` : rapport Markdown regénéré à chaque run.
-- `docs/mvp/MVP-0b-s8.md` : protocole pré-enregistré, résultats, verdict honnête,
+- `docs/archive/mvp/MVP-0b-s8.md` : protocole pré-enregistré, résultats, verdict honnête,
   limites.
 
 ## Limites déclarées

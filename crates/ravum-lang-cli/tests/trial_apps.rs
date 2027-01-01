@@ -1,4 +1,4 @@
-//! The trial applications of `apps/` (V2-G3, docs/reports/V2-TRIAL-APPS.md):
+//! The trial applications of `apps/` (V2-G3, docs/archive/reports/V2-TRIAL-APPS.md):
 //! their own `test fn`s pass, and their commands behave end to end, on a
 //! copy of each package in a temporary directory.
 

@@ -18,8 +18,8 @@
 >
 > **Mise à jour du 2026-11-15 (E1, fermeture de la divergence `check → build`,
 > branche `goal/production-plan-2026-11-15`, fusionnée dans `dev`)** : voir
-> [`PRODUCTION-PLAN-2026-11-15.md`](PRODUCTION-PLAN-2026-11-15.md) et
-> [`CORE-1.0-FINAL-REPORT.md`](../reports/CORE-1.0-FINAL-REPORT.md) §0 undecies.
+> [`PRODUCTION-PLAN-2026-11-15.md`](../archive/roadmap/PRODUCTION-PLAN-2026-11-15.md) et
+> [`CORE-1.0-FINAL-REPORT.md`](../archive/reports/CORE-1.0-FINAL-REPORT.md) §0 undecies.
 > Chiffres courants : conformance **503 (502 PASS)**, workspace **1 740** tests
 > (124 suites), `build_verified: true` (périmètre 222/222, vérifiés 124,
 > implicites 98), MUST **811 / 467 mappés / 344 non mappés**. Aucun gate promu :
@@ -27,7 +27,7 @@
 > restent ceux du §10 et de [`CORE-1.0-GATE-MATRIX.md`](CORE-1.0-GATE-MATRIX.md).
 
 > **Historique (2026-11-14, campagne de fermeture)** : voir §10 et
-> [`GOAL-CLOSING-CAMPAIGN-2026-11-14.md`](../reports/GOAL-CLOSING-CAMPAIGN-2026-11-14.md).
+> [`GOAL-CLOSING-CAMPAIGN-2026-11-14.md`](../archive/reports/GOAL-CLOSING-CAMPAIGN-2026-11-14.md).
 > Chiffres de cette passe : conformance **484 cas (483 PASS)**, workspace **1 660**
 > tests (102 groupes), couverture **90,44/89,88** (code produit **88,55 %**),
 > mutation ciblée **219/180/30/9** dont la première campagne `emit.rs`, digest
@@ -103,7 +103,7 @@ enforcés sur Windows et Linux. macOS x86-64, ARM Linux, Android, iOS restent
 | R10 | `PARTIAL` | CLI, JSON et LSP documentés et testés ; **politique de dépréciation écrite** ([`DEPRECATION-POLICY.md`](../release/DEPRECATION-POLICY.md), `PROPOSED`, 2026-11-14) ; restent : ratification humaine, canal d'avertissement outillé (aucun `W-*` de dépréciation, aucun CHANGELOG) |
 | R11 | `PARTIAL` | installateur Windows CI 16/16 ; **contrat Linux public écrit** ([`INSTALL-LINUX.md`](../release/INSTALL-LINUX.md), `PROPOSED`) et `scripts/install-contract.sh` exécuté par `linux-qual.yml` (manifeste, SHA-256, désinstallation, codes d'usage) ; restent : artefact distribuable (SBOM + manifeste attachés), signature D9 |
 | R12 | **différé** | mécanisme qualifié (refus d'un binaire altéré) ; **aucune clé** (D9 différée) |
-| R13 | `BLOCKED` | quatre revues LLM (Claude, ChatGPT, DeepSeek, + la revue interne) reçues et triées dans `docs/audit/2026-11-reviews/TRIAGE.md` (16 constats vérifiés, verdicts CONFIRMÉ/FAUX/HISTORIQUE) ; un audit humain indépendant reste requis |
+| R13 | `BLOCKED` | quatre revues LLM (Claude, ChatGPT, DeepSeek, + la revue interne) reçues et triées dans `docs/archive/audit/2026-11-reviews/TRIAGE.md` (16 constats vérifiés, verdicts CONFIRMÉ/FAUX/HISTORIQUE) ; un audit humain indépendant reste requis |
 | R14 | `PARTIAL` | guide utilisateur ([`GETTING-STARTED.md`](../guide/GETTING-STARTED.md)) et notes de version DRAFT créés le 2026-11-14 ; corrections de véracité (42 ADR, T9, brief d'audit) ; audit de véracité exhaustif non rejoué |
 
 ## 4. Plan de travail, par ordre de dépendance
@@ -215,11 +215,11 @@ triage, à condition de vérifier chaque constat au lieu de le croire.
 
 **Ce qu'elles ne remplacent pas** : un humain indépendant qui endosse la
 responsabilité de la revue (c'est la définition de T4/T12, et la raison d'être de
-`docs/audit/AUDIT-BRIEF.md`).
+`docs/archive/audit/AUDIT-BRIEF.md`).
 
 **Procédure appliquée aux trois revues** (la même qu'aux cinq revues de la passe 6) :
 
-1. verser le texte brut dans `docs/audit/2026-11-reviews/` (provenance : modèle,
+1. verser le texte brut dans `docs/archive/audit/2026-11-reviews/` (provenance : modèle,
    date, prompt) ;
 2. extraire chaque constat en une ligne vérifiable ;
 3. le vérifier indépendamment (programme minimal, commande, SHA) ;
@@ -446,7 +446,7 @@ dans ce lot.
 
 > Section **datée**. Elle ne change aucun verdict de gate ; elle met à jour les
 > preuves disponibles pour chaque critère et renvoie au rapport complet
-> [`GOAL-PRODUCTION-READINESS-REPORT.md`](../reports/GOAL-PRODUCTION-READINESS-REPORT.md)
+> [`GOAL-PRODUCTION-READINESS-REPORT.md`](../archive/reports/GOAL-PRODUCTION-READINESS-REPORT.md)
 > et au registre inchangé [`CORE-1.0-GATE-MATRIX.md`](CORE-1.0-GATE-MATRIX.md).
 
 | Critère | État au SHA final | Preuve ajoutée / manque |
@@ -490,7 +490,7 @@ entières explicites + **5 cas de conformance**, **10 tests unitaires** ; `5.4`
 ## 10. Passe 13 — campagne de fermeture des chantiers techniques (2026-11-14)
 
 > Section **datée**, branche `goal/consolidation-2`. Rapport détaillé :
-> [`GOAL-CLOSING-CAMPAIGN-2026-11-14.md`](../reports/GOAL-CLOSING-CAMPAIGN-2026-11-14.md).
+> [`GOAL-CLOSING-CAMPAIGN-2026-11-14.md`](../archive/reports/GOAL-CLOSING-CAMPAIGN-2026-11-14.md).
 > Elle met à jour les **preuves** ci-dessus ; elle ne promeut aucun gate et ne
 > remplace ni D4/R13 ni T12.
 
@@ -512,14 +512,14 @@ entières explicites + **5 cas de conformance**, **10 tests unitaires** ; `5.4`
 | R14 | `PARTIAL` | guide + notes de version DRAFT ; audit de véracité non exhaustif |
 
 **Décisions humaines** : le dossier unique est
-[`HUMAN-DECISIONS-REQUIRED.md`](../reports/HUMAN-DECISIONS-REQUIRED.md)
+[`HUMAN-DECISIONS-REQUIRED.md`](../archive/reports/HUMAN-DECISIONS-REQUIRED.md)
 (21 fiches, daté 2026-11-14). Aucune n'est tranchée par cette passe.
 
 ## 11. Décisions du responsable du 2026-11-14 — objectifs et cibles
 
 > Section **datée**. Elle enregistre les décisions S1–S8 et A1–A5 qui touchent
 > les critères de ce document ; texte intégral dans
-> [`DECISIONS-2026-11-14.md`](../decision/DECISIONS-2026-11-14.md).
+> [`DECISIONS-2026-11-14.md`](../archive/decision/DECISIONS-2026-11-14.md).
 > **Aucun état de critère n'est changé ici** : un `PARTIAL` reste `PARTIAL` tant
 > qu'une commande de la vague 3 ne prouve pas autre chose.
 

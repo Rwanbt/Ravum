@@ -2,7 +2,7 @@
 
 **Statut : `ACCEPTED`** · 2026-12-29 · tranchée par le responsable :
 des bits perdus sont un débordement, à toutes les largeurs
-([DEC-1229-1](../decision/DECISIONS-2026-12-29.md)). Appliqué (G-5.12).
+([DEC-1229-1](../archive/decision/DECISIONS-2026-12-29.md)). Appliqué (G-5.12).
 
 G-5.12 refuse un « débordement » dans un `const_expr`, sans dire si des bits
 perdus par `<<` en sont un. À l'exécution, seul un décalage d'au moins la

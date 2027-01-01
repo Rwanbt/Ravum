@@ -88,5 +88,5 @@
    Compiling parley v0.13.0
    Compiling wgpu-core-deps-windows-linux-android v30.0.2
    Compiling vello v0.12.0
-   Compiling r3-modular v0.0.0 (/mnt/Stockage/App/Ravum/bench/ui-candidates/round3/modular)
+   Compiling r3-modular v0.0.0 (<repo>/bench/ui-candidates/round3/modular)
     Finished `release` profile [optimized] target(s) in 32.87s

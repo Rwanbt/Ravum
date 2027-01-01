@@ -20,7 +20,7 @@ Deux voies chargent aujourd'hui un bloc DSP écrit en `.rv` :
 
 | Voie | Forme de l'état | Où |
 |---|---|---|
-| **JIT** (`ravum-lang-jit::hot`, T16) | `struct State` `.rv` **libre** (champs `Copy`), possédée par le runtime, digest HR-1.1, `migrate` (HR-1.7) | `docs/reports/T16-NATIVE-HOT-SWAP.md` §7, §9 |
+| **JIT** (`ravum-lang-jit::hot`, T16) | `struct State` `.rv` **libre** (champs `Copy`), possédée par le runtime, digest HR-1.1, `migrate` (HR-1.7) | `docs/archive/reports/T16-NATIVE-HOT-SWAP.md` §7, §9 |
 | **`cdylib` via `rustc`** (`build --emit dsp-block`, hôte `ravum-patch-host`) | `DspState { z1: f32, z2: f32 }` **fixe**, `#[repr(C)]` dans `ravum-protocol` ; tout autre schéma est refusé (`E-DSP-STATE-TYPE`) | `crates/ravum-protocol/src/dsp.rs`, `DSP_STATE_SCHEMA_V1_TEXT` |
 
 Un filtre d'ordre 4, un délai, un oscillateur à plusieurs phases ne tiennent

@@ -5,7 +5,7 @@
   version changes.
 - **Scope**: the JIT hot-swap engine, entry `run(&mut State, u64, u64, f32)`
   (`HostCall`, not real-time) only.
-- **Context**: `docs/design/HEAP-STATE-PROPOSAL-2026-11-29.md` (alternative A1,
+- **Context**: `docs/archive/design/HEAP-STATE-PROPOSAL-2026-11-29.md` (alternative A1,
   session heap), with the collector of RFC-IR-HEAP-RECLAIM (`PROPOSED`).
 
 ## Default behaviour

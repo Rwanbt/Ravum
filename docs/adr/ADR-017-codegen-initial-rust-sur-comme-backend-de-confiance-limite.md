@@ -1,6 +1,6 @@
 # ADR-017 — Codegen initial : Rust sûr comme backend de confiance limité
 
-- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-23 ([décision DEC-1223-9](../decision/DECISIONS-2026-12-23.md)).
+- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-23 ([décision DEC-1223-9](../archive/decision/DECISIONS-2026-12-23.md)).
 - **Date de proposition** : 2026-10-23.
 - **Décideur** : le responsable du projet.
 - **Dépendances** : ADR-010, ADR-012.
@@ -31,13 +31,13 @@ Différentiels oracle entre évaluateur de référence, Rust généré et règle
 ## Preuves mesurées (avant ratification)
 
 Linux x86_64, `rustc 1.95.0`, commit `dd90cfd`
-([rapport T10](../reports/T10-2026-12-23.md)).
+([rapport T10](../archive/reports/T10-2026-12-23.md)).
 
 | Preuve exigée | Résultat |
 |---|---|
 | Différentiel sur le Rust généré | 30 000 programmes aléatoires, 0 divergence |
 | Trois moteurs sur le corpus | 195/195, 4 refus explicites |
-| Temps de construction | comparaison avec le JIT dans [T14-T15](../reports/T14-T15-IR-AND-JIT.md) |
+| Temps de construction | comparaison avec le JIT dans [T14-T15](../archive/reports/T14-T15-IR-AND-JIT.md) |
 
 Limites acceptées : les appels C produisent du Rust `unsafe` ; la traduction est
 testée, pas prouvée.

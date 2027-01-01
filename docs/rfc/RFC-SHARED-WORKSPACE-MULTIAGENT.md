@@ -891,11 +891,11 @@ Si l'une manque, la réponse honnête est : garder les worktrees, améliorer l'o
 ## Annexe C — À lire avant de contester
 
 1. `docs/architecture/PROJECT_INVARIANTS.md` — P0 et INV qui bornent les choix.
-2. `docs/specs/03-compilation-continue-hot-swap.md` — états de patch et invariants d'activation.
+2. `docs/archive/specs/03-compilation-continue-hot-swap.md` — états de patch et invariants d'activation.
 3. `docs/adr/ADR-021` et `ADR-022` — activation atomique, limites du rollback.
 4. `docs/adr/ADR-012` — clés de requête et invalidation.
 5. `docs/adr/ADR-008` — concurrence, annulation, backpressure.
 6. `docs/adr/ADR-027` — l'API machine qui porterait ce protocole.
-7. `docs/reviews/2026-11-08-consolidation.md` §8.1 — la règle conservatrice actuelle, non abrogée.
+7. `docs/archive/reviews/2026-11-08-consolidation.md` §8.1 — la règle conservatrice actuelle, non abrogée.
 
 Un désaccord formulé sans avoir lu ces documents est `NOT_REVIEWED`, au sens de INV-13.

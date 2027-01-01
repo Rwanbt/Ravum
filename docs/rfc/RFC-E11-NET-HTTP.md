@@ -6,7 +6,7 @@
 | Statut | **`PROPOSED`** — aucune implémentation avant décision du responsable sur §7 |
 | Date | 2026-11-19 |
 | Auteur | agent de développement |
-| Origine | [D-18-2](../decision/DECISIONS-2026-11-18.md) ; ferme une partie de T6 et de T9 |
+| Origine | [D-18-2](../archive/decision/DECISIONS-2026-11-18.md) ; ferme une partie de T6 et de T9 |
 | S'appuie sur | [`RFC-P2-VERTICALS-BLOCKERS`](RFC-P2-VERTICALS-BLOCKERS.md) §4–§5 (BL-1, BL-2, BL-3, BL-11), [`RFC-PERIMETRE-UNIVERSEL-D6`](RFC-PERIMETRE-UNIVERSEL-D6.md) option 2 |
 | Portée | `spec/language/{effects,stdlib,unsupported}.md`, `crates/ravum-lang-sema/src/facts.rs`, table de builtins, prélude de `ravum-lang-codegen`, conformance |
 

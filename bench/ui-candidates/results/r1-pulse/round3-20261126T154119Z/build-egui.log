@@ -4,5 +4,5 @@
    Compiling egui-wgpu v0.37.0
    Compiling egui-winit v0.37.0
    Compiling eframe v0.37.0
-   Compiling r3-egui v0.0.0 (/mnt/Stockage/App/Ravum/bench/ui-candidates/round3/egui)
+   Compiling r3-egui v0.0.0 (<repo>/bench/ui-candidates/round3/egui)
     Finished `release` profile [optimized] target(s) in 7.79s

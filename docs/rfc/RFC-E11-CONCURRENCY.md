@@ -3,10 +3,10 @@
 | Champ | Valeur |
 |---|---|
 | Identifiant | `RFC-E11-CONCURRENCY` |
-| Statut | **`PROPOSED`** — périmètre fixé par [D-19-3](../decision/DECISIONS-2026-11-19.md) : phases 1 **et** 2 dans la 1.0 |
+| Statut | **`PROPOSED`** — périmètre fixé par [D-19-3](../archive/decision/DECISIONS-2026-11-19.md) : phases 1 **et** 2 dans la 1.0 |
 | Date | 2026-11-19 |
 | Auteur | agent de développement |
-| Origine | [D-18-2](../decision/DECISIONS-2026-11-18.md) (périmètre 1.0 élargi) ; ferme une partie de T6 |
+| Origine | [D-18-2](../archive/decision/DECISIONS-2026-11-18.md) (périmètre 1.0 élargi) ; ferme une partie de T6 |
 | Remplace | options 3 et 4 de [`RFC-PERIMETRE-UNIVERSEL-D6`](RFC-PERIMETRE-UNIVERSEL-D6.md) pour la 1.0 |
 | Portée | `spec/language/{effects,stdlib,ownership,unsupported}.md`, `crates/ravum-lang-sema` (résolution, types, effets, ownership), `crates/ravum-lang-codegen` (prélude), conformance |
 
@@ -100,7 +100,7 @@ de l'annotation `let c: sync::Channel<String>`. Aucune exception de grammaire.
 
 ## 4. Surface proposée — phase 2 : `async`
 
-> **Phase 2a implémentée** (2026-11-19, [D-19-9](../decision/DECISIONS-2026-11-19.md)) :
+> **Phase 2a implémentée** (2026-11-19, [D-19-9](../archive/decision/DECISIONS-2026-11-19.md)) :
 > [`concurrency.md`](../../spec/language/concurrency.md) §6 (CONC-6.1 à 6.6),
 > F-STD-039, `await` mot-clé, `async fn` libre, `Future<T>`, `std::task`
 > (`block_on`, `spawn`, `yield_now`), exécuteur FIFO dans le prélude (Rust sûr),

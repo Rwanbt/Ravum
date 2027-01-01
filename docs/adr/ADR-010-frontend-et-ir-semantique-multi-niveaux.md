@@ -1,6 +1,6 @@
 # ADR-010 — Frontend et IR sémantique multi-niveaux
 
-- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-06 ([décision D3](../decision/DECISIONS-2026-12-06.md)).
+- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-06 ([décision D3](../archive/decision/DECISIONS-2026-12-06.md)).
 - **Date de proposition** : 2026-10-23.
 - **Décideur** : le responsable du projet.
 - **Dépendances** : ADR-002, ADR-003, ADR-004.

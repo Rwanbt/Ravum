@@ -5,7 +5,7 @@
 //! 1. **Real-time lifecycle** — the audio path enters a non-owning [`ReadGuard`] on the
 //!    published program instead of taking an owning `Arc`; the callback can therefore
 //!    never be the last holder of a retired module (see `slot.rs` and
-//!    `docs/mvp/MVP-0b-rt-lifecycle.md`).
+//!    `docs/archive/mvp/MVP-0b-rt-lifecycle.md`).
 //! 2. **Optional swap crossfade** — with a non-zero crossfade length, a publication
 //!    keeps the previous module alive for a bounded number of frames and the host mixes
 //!    `old*(1-w) + new*w`, `w` ramping from 0 to 1. The measured clicks of MVP-0a

@@ -42,7 +42,7 @@ between the two generated corpora of **5 110** and **20 110 lines**:
 `e <= 1.3` is required. The ratio is machine-independent, so the check runs on
 the same shared runner as the alarm; it is an **algorithmic-growth alarm**
 (quadratic accumulation, accidental O(n²) copies), not a latency budget. The
-measured exponent is published in `docs/reports/LANG-TIMINGS.md`.
+measured exponent is published in `docs/archive/reports/LANG-TIMINGS.md`.
 
 LSP target gate (wave 3, S8)
 ----------------------------
