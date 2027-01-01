@@ -82,6 +82,14 @@ fn functions(count: usize, bad: bool) -> String {
     source
 }
 
+/// Small enough for Miri, which skips the larger comparisons here.
+#[test]
+fn a_small_program_checks_alike_on_two_threads() {
+    let (program, sources) = parsed(&functions(2, true));
+    let run = |workers| on(workers, || shown(&check(&program, &sources, &options())));
+    assert_eq!(run(2), run(1));
+}
+
 #[test]
 fn facts_and_binding_identities_are_the_same() {
     let (program, sources) = parsed(&functions(90, false));

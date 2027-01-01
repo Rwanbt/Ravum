@@ -109,7 +109,11 @@ class CiShardTests(unittest.TestCase):
         [(rest, _)] = test_shards.miri_commands("sema-rest")
         common = ui[: ui.index("--") + 1]
         skips = ["--skip", "loader::", "--skip",
-                 "own::tests::own_facts_are_identical_to_the_append_accumulation"]
+                 "own::tests::own_facts_are_identical_to_the_append_accumulation",
+                 "--skip", "own::parallel_tests::repository_corpus_checks_identically",
+                 "--skip", "own::parallel_tests::facts_and_binding_identities_are_the_same",
+                 "--skip", "own::parallel_tests::errors_keep_their_order_and_the_file_budget",
+                 "--skip", "own::parallel_tests::reused_bodies_are_skipped_alike"]
         self.assertEqual(common[-4:], ["-p", "ravum-lang-sema", "--lib", "--"])
         self.assertEqual(ui, [*common, "ui_runtime::", *skips])
         self.assertEqual(rest, [*common, "--skip", "ui_runtime::", *skips])

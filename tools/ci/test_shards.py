@@ -53,15 +53,24 @@ MACOS_DEDICATED = {
 MACOS_SHARDS = (*MACOS_DEDICATED, REST)
 
 # What Miri leaves out: two <2 s timing assertions, the 300k-token hostile input
-# (hours under Miri), the corpus-tree walk, the filesystem loader and the
-# OwnFacts equivalence over 207 packages. The workspace job runs them natively.
+# (hours under Miri), the corpus-tree walk, the filesystem loader, the OwnFacts
+# equivalence over 207 packages and the large thread-count comparisons. The
+# workspace job runs them natively.
 MIRI_SYNTAX_SKIPS = (
     "hostile_100k_tokens",
     "hostile_deep_nesting",
     "too_large_token_stream",
     "corpus_is_idempotent_and_meaning_preserving",
 )
-MIRI_SEMA_SKIPS = ("loader::", "own::tests::own_facts_are_identical_to_the_append_accumulation")
+MIRI_SEMA_SKIPS = (
+    "loader::",
+    "own::tests::own_facts_are_identical_to_the_append_accumulation",
+    # Thread-count comparisons: each takes over 25 minutes under Miri.
+    "own::parallel_tests::repository_corpus_checks_identically",
+    "own::parallel_tests::facts_and_binding_identities_are_the_same",
+    "own::parallel_tests::errors_keep_their_order_and_the_file_budget",
+    "own::parallel_tests::reused_bodies_are_skipped_alike",
+)
 # About half of the sema Miri time.
 MIRI_SEMA_FILTER = "ui_runtime::"
 MIRI_SHARDS = ("syntax", "sema-ui", "sema-rest")
