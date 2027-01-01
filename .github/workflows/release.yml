@@ -142,7 +142,7 @@ jobs:
           [ "$(wc -l < SHA256SUMS)" -eq 4 ]
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'dist/*'
 
