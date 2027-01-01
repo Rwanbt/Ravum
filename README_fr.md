@@ -4,21 +4,39 @@
 
 [English](README.md)
 
-Ravum est un langage de programmation de recherche autour d'une question :
-**jusqu'où peut-on modifier un programme en marche sans l'arrêter, sans perdre
-son état et sans activer du code non vérifié ?**
+**Ravum est un langage de programmation universel expérimental, conçu pour le
+développement continu.**
 
-C'est un langage à typage statique, fondé sur la possession (*ownership*), avec
-des effets déclarés et sans ramasse-miettes imposé dans les programmes natifs. Le
-compilateur, un JIT, un interpréteur, un serveur de langage et un lanceur de
-tests sont dans ce dépôt.
+Son ambition : réduire le temps total entre une idée et un logiciel vérifié qui
+fonctionne, que le code soit écrit par un humain ou par une IA. Le programme est
+analysé, compilé, vérifié et mis à jour pendant qu'on l'écrit, sans sacrifier les
+performances natives, la sûreté mémoire ni le temps réel.
 
 > **Statut : projet de recherche expérimental.** Aucune version publiée, aucune
-> promesse de stabilité, aucun audit externe. Ne pas l'utiliser en production. Le
-> code, les tests et les mesures sont publiés pour que d'autres puissent
-> réutiliser les idées.
+> promesse de stabilité, aucun audit externe. Ne pas l'utiliser en production.
 
-## Ce qui mérite un coup d'œil
+## La vision
+
+Aujourd'hui, écrire, compiler, tester, prouver et déployer sont des étapes
+séparées. Ravum cherche à en faire un seul flux continu, dans un seul langage, du
+service web au traitement audio.
+
+| Objectif | Où en est la recherche |
+|---|---|
+| **Développement continu** | Diagnostics pendant l'édition, compilation ciblée, rechargement à chaud avec migration de l'état |
+| **Performance native, sans ramasse-miettes imposé** | Binaires natifs par `rustc`, JIT pour le développement |
+| **Sûreté mémoire par défaut** | Possession et emprunts vérifiés, code non sûr isolé et inventorié |
+| **Contrats et preuves honnêtes** | Contrats vérifiés à l'exécution ; preuve générale à construire |
+| **Conçu pour les humains et les IA** | Diagnostics structurés, productivité des agents mesurée face à Rust |
+| **Temps réel** | Profil `rt` et banc d'essai audio ; pas de garantie stricte |
+| **Universalité** | Natif, WASI, HTTP, SQLite et audio explorés ; mobile, embarqué et GPU à venir |
+| **Sobriété** | Visée : rester fluide sur une machine de 16 Go ; à qualifier |
+| **Temps total jusqu'au logiciel vérifié** | L'objectif qui guide les autres ; gain pas encore démontré |
+
+Ces objectifs sont détaillés dans la
+[charte du projet](docs/architecture/PROJECT_INVARIANTS.md).
+
+## Résultats de la recherche
 
 - **Un rechargement à chaud qui ne perd pas de mise à jour.** Une nouvelle
   version est adoptée entre deux appels, jamais pendant. Si le type de l'état a
