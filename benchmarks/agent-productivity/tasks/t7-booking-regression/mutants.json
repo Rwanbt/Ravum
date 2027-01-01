@@ -1,0 +1,46 @@
+[
+ {
+  "rule": "touching bookings do not overlap",
+  "ravum": [
+   "start < b.end && b.start < end",
+   "start <= b.end && b.start <= end"
+  ],
+  "rust": [
+   "start < b.end && b.start < end",
+   "start <= b.end && b.start <= end"
+  ]
+ },
+ {
+  "rule": "START < END",
+  "ravum": [
+   "&& start < end",
+   "&& start <= end"
+  ],
+  "rust": [
+   "&& start < end",
+   "&& start <= end"
+  ]
+ },
+ {
+  "rule": "cancel needs the exact END",
+  "ravum": [
+   "&& list[i].end == end",
+   ""
+  ],
+  "rust": [
+   "&& b.end == end",
+   ""
+  ]
+ },
+ {
+  "rule": "cancelled booking frees its hours",
+  "ravum": [
+   "b.active && start",
+   "start"
+  ],
+  "rust": [
+   "b.active && start",
+   "start"
+  ]
+ }
+]

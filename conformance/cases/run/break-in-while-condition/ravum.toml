@@ -1,0 +1,4 @@
+[package]
+name = "break-in-while-condition"
+version = "0.1.0"
+edition = "core-1.0"

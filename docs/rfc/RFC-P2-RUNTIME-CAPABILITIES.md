@@ -186,7 +186,7 @@ Chaque écart est classé avec l'échelle imposée par le plan P2 :
 | RC-1 | Aucune distinction bloquant / non-bloquant dans les effets | pas de variante, pas d'analyse ; `io`/`fs` sont bloquants sans le dire | `AWAITING_HUMAN_DECISION` (changer le modèle d'effets est normatif — EFF-1.1) |
 | RC-2 | Aucun timeout, aucune annulation, aucune API de sélection | `unsupported.md` §5 | `AWAITING_HUMAN_DECISION` (ADR-008 non ratifié) |
 | RC-3 | `rt` ne vérifie pas toutes les fonctions du paquet | `effects.rs:119-142` vérifie l'entrée ; Q-EFF-6 ouverte | `AWAITING_HUMAN_DECISION` — le code est trivial (changer la racine de la BFS), mais cela **change l'ensemble des programmes refusés** : c'est normatif, pas une correction |
-| RC-4 | Aucune borne de pile / d'itérations pour `rt` | aucun code ; `docs/specs/04-temps-reel.md` §« Annotations candidates » = conceptuel | `NEEDS_EXPERIMENT` |
+| RC-4 | Aucune borne de pile / d'itérations pour `rt` | aucun code ; `docs/archive/specs/04-temps-reel.md` §« Annotations candidates » = conceptuel | `NEEDS_EXPERIMENT` |
 | RC-5 | `alloc` n'est pas mesuré à l'exécution par la chaîne d'outils du langage | pas d'allocateur compteur dans `ravum-lang-cli` ; l'instrument existe dans `ravum-dsp-harness` mais n'est pas branché sur les programmes `.rv` | `FIXABLE_NOW` (brancher le compteur est mécanique ; non fait ici) |
 | RC-6 | Aucune horloge, donc aucun budget de temps mesurable depuis `.rv` | `time` ABSENT | `AWAITING_HUMAN_DECISION` |
 | RC-7 | Le prélude n'expose pas la liste de ses capacités à l'outillage | liste implicite (code `rv_*` + table `builtins.rs`) ; aucun manifeste runtime | `FIXABLE_NOW` (dériver un manifeste de `BUILTIN_FNS`/`BUILTIN_METHODS`) |

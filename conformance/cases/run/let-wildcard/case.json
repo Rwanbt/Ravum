@@ -1,0 +1,6 @@
+{
+  "id": "run/let-wildcard",
+  "mode": "run-pass",
+  "stdout_contains": "kept\nfalse\n",
+  "notes": "F-EXPR-020 (EXPR-5.13): a place is not moved by `let _`; a value (here the Receiver) is dropped at once, so `send` returns false."
+}

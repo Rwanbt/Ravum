@@ -1,0 +1,3 @@
+fn main() effects(alloc) {
+    let _ = "x".to_string();
+}

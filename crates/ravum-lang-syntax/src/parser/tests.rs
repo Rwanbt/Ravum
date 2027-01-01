@@ -1203,7 +1203,7 @@ fn collect_expr(expr: &Expr, out: &mut Vec<NodeId>) {
                 collect_expr(end, out);
             }
         }
-        ExprKind::Try(inner) => collect_expr(inner, out),
+        ExprKind::Try(inner) | ExprKind::Await(inner) => collect_expr(inner, out),
         ExprKind::Return(value) => {
             if let Some(value) = value {
                 collect_expr(value, out);
@@ -1279,7 +1279,9 @@ fn errors_have_stable_codes_and_exact_spans() {
         ("struct S { x: }", "E-PARSE-EXPECTED", 14),
         ("trait T {}", "E-UNSUPPORTED-TRAIT", 0),
         ("unsafe fn f() {}", "E-UNSUPPORTED-UNSAFE", 0),
-        ("async fn f() {}", "E-UNSUPPORTED-ASYNC", 0),
+        // `async fn` is accepted since D-19-9; `async` before anything else is not.
+        ("async struct S;", "E-UNSUPPORTED-ASYNC", 0),
+        ("fn f() { async { 1 } }", "E-UNSUPPORTED-ASYNC", 9),
         ("extern \"C\" fn f() {}", "E-UNSUPPORTED-EXTERN", 0),
         ("#[derive(Clone)]\nstruct S;", "E-UNSUPPORTED-ATTR", 0),
         ("fn f<T>() where T: X {}", "E-UNSUPPORTED-WHERE", 10),
@@ -1549,4 +1551,62 @@ fn a_block_like_head_continues_with_a_method_call_or_inside_an_expression() {
             "{src}"
         );
     }
+}
+
+#[test]
+fn clause_text_is_normalized_whatever_the_spacing() {
+    // RFC-CONTRACTS-1 CON-5: the message text does not depend on spacing,
+    // so `fmt` never changes it.
+    let p = parse_ok("fn f(a: i64, ok: bool) -> i64 effects()\n    requires g( a,a )>-1&&!ok||a.abs()==x::y[0]\n{\n    return a;\n}\n");
+    let ItemKind::Fn(f) = &p.root.items[0].kind else {
+        panic!()
+    };
+    assert_eq!(
+        f.contracts[0].text,
+        "g(a, a) > -1 && !ok || a.abs() == x::y[0]"
+    );
+}
+
+#[test]
+fn struct_invariants_become_a_synthetic_pure_method() {
+    let p = parse_ok("struct R {\n    lo: i64,\n}\n    invariant self.lo>=0\n    invariant self.lo < 9\n\nfn main() -> () effects() {\n}\n");
+    let ItemKind::Struct(s) = &p.root.items[0].kind else {
+        panic!()
+    };
+    let texts: Vec<&str> = s.invariants.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(texts, ["self.lo >= 0", "self.lo < 9"]);
+    let ItemKind::Impl(imp) = &p.root.items[1].kind else {
+        panic!("the synthetic impl follows the struct")
+    };
+    let names: Vec<&str> = imp.methods().map(|(_, f)| f.name.name.as_str()).collect();
+    assert_eq!(names, ["__rv_invariant_0", "__rv_invariant_1"]);
+    let (_, m) = imp.methods().next().unwrap();
+    assert_eq!(m.effects, Some(Vec::new()), "pure");
+    assert!(matches!(p.root.items[2].kind, ItemKind::Fn(_)));
+}
+
+#[test]
+fn invariant_negative_cases() {
+    // A generic struct: refused. The synthetic name is unwritable (`_rv_`
+    // is reserved by the lexer). `invariant` as an
+    // ordinary identifier: unchanged.
+    let r = parse("struct G<T> {\n    v: T,\n}\n    invariant true\n");
+    assert!(r.diags.iter().any(|d| d.code == "E-CON-UNSUPPORTED"));
+    let r = parse("fn __rv_invariant_0() -> () effects() {\n}\n");
+    assert!(r.diags.iter().any(|d| d.code == "E-LEX-RESERVED-IDENT"));
+    parse_ok("fn f() -> () effects() {\n    let invariant = 1;\n}\n");
+}
+
+#[test]
+fn one_cause_is_not_reported_twice() {
+    let codes = |src: &str| -> Vec<(String, u32)> {
+        diags_of(src).into_iter().map(|d| (d.0, d.1)).collect()
+    };
+    let unclosed = codes("fn f(a: i64 -> i64 effects() {\n}\n");
+    let mut starts: Vec<u32> = unclosed.iter().map(|d| d.1).collect();
+    starts.dedup();
+    assert_eq!(starts.len(), unclosed.len(), "{unclosed:?}");
+    let string = codes("fn f() -> () effects() {\n    let s = \"abc;\n}\n");
+    assert_eq!(string.len(), 1, "{string:?}");
+    assert_eq!(string[0].0, "E-LEX-STRING");
 }

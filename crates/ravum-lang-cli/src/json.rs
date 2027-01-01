@@ -39,6 +39,16 @@ pub struct JsonEnvelope {
     /// flag is not passed; `schema_version` does not change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timings: Option<Value>,
+    /// Additive (`--facts`): operations that always fail when reached.
+    /// Information only: no effect on `status`, `exit_code` or `summary`.
+    /// Absent without `--facts` or when the check failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Vec<JsonFact>>,
+    /// Additive (T19, RFC-CONTRACTS-1): the package's contract clauses with
+    /// stable ids, locations and the tests reaching them. Absent when the
+    /// program has none or did not check; `schema_version` does not change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contracts: Option<Vec<JsonContract>>,
     pub summary: Value,
     pub diagnostics: Vec<JsonDiagnostic>,
 }
@@ -101,6 +111,134 @@ fn utf16_offset(text: &str, byte: u32) -> u32 {
     text[..offset].encode_utf16().count() as u32
 }
 
+/// One `--facts` entry: the structured form of a `W-TYP-CERTAIN-PANIC`, with
+/// the same span and message. `kind` is not a diagnostic code.
+#[derive(Debug, Serialize)]
+pub struct JsonFact {
+    pub kind: &'static str,
+    pub function: String,
+    pub message: String,
+    pub primary: JsonSpan,
+}
+
+/// The operations of a checked program that always fail when reached.
+pub fn facts(checked: &ravum_lang_sema::CheckedProgram, sources: &SourceMap) -> Vec<JsonFact> {
+    ravum_lang_sema::certain_faults::certain_faults(checked)
+        .into_iter()
+        .map(|f| JsonFact {
+            kind: f.kind.name(),
+            primary: span_object(sources, f.span),
+            function: f.function,
+            message: f.message,
+        })
+        .collect()
+}
+
+/// One contract clause (T19). `verification` is always `runtime-checked`:
+/// nothing here is a proof (ADR-040).
+#[derive(Debug, Serialize)]
+pub struct JsonContract {
+    pub id: String,
+    pub function: String,
+    pub kind: &'static str,
+    pub text: String,
+    pub span: JsonSpan,
+    pub exercised_by: Vec<String>,
+    pub verification: &'static str,
+}
+
+/// SARIF 2.1.0 log of a check (T19, ADR-027/040): one result per
+/// diagnostic (rule = stable code); the contract clauses with their stable
+/// ids, the tests reaching them and `runtime-checked` go in the run's
+/// property bag (they are facts, not findings).
+pub fn sarif(diagnostics: &[JsonDiagnostic], contracts: Option<&[JsonContract]>) -> String {
+    let mut rules: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+    rules.sort();
+    rules.dedup();
+    let results: Vec<Value> = diagnostics
+        .iter()
+        .map(|d| {
+            let level = match d.severity.as_str() {
+                "error" => "error",
+                "warning" => "warning",
+                _ => "note",
+            };
+            let mut r = serde_json::json!({
+                "ruleId": d.code,
+                "level": level,
+                // Notes as in the LSP message.
+                "message": { "text": std::iter::once(&d.message)
+                    .chain(&d.notes)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n") },
+            });
+            if let Some(file) = &d.file {
+                r["locations"] = serde_json::json!([{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": file },
+                        "region": {
+                            "startLine": d.line,
+                            "startColumn": d.column,
+                            "endLine": d.end_line,
+                            "endColumn": d.end_column,
+                        }
+                    }
+                }]);
+            }
+            r
+        })
+        .collect();
+    let mut run = serde_json::json!({
+        "tool": { "driver": {
+            "name": TOOL,
+            "version": env!("CARGO_PKG_VERSION"),
+            "rules": rules.iter().map(|r| serde_json::json!({ "id": r })).collect::<Vec<_>>(),
+        }},
+        "results": results,
+    });
+    if let Some(c) = contracts {
+        run["properties"] = serde_json::json!({ "ravum.contracts": c });
+    }
+    serde_json::json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [run],
+    })
+    .to_string()
+}
+
+/// The contracts of a checked program, for the JSON envelope.
+pub fn contracts(
+    checked: &ravum_lang_sema::CheckedProgram,
+    sources: &SourceMap,
+) -> Option<Vec<JsonContract>> {
+    let all = ravum_lang_sema::contracts::contract_facts(checked);
+    if all.is_empty() {
+        return None;
+    }
+    Some(
+        all.into_iter()
+            .map(|c| JsonContract {
+                span: span_object(
+                    sources,
+                    Span {
+                        file: c.file,
+                        start: c.start,
+                        end: c.end,
+                    },
+                ),
+                id: c.id,
+                function: c.function,
+                kind: c.kind,
+                text: c.text,
+                exercised_by: c.exercised_by,
+                verification: c.verification,
+            })
+            .collect(),
+    )
+}
+
 fn span_object(sources: &SourceMap, span: Span) -> JsonSpan {
     if span.is_dummy() {
         return JsonSpan {
@@ -158,9 +296,15 @@ pub fn phase_for_code(code: &str) -> &'static str {
         "E-UNSUPPORTED-DROP-IMPL" => "parse",
         // Declared-effect and FFI-safety checks run in the resolver.
         "E-UNSUPPORTED-EFFECT" | "E-FFI-TYPE" => "resolve",
+        "E-FFI-UNKNOWN-LIB" => "modules",
         "E-UNSAFE-CONTEXT" => "types",
+        // RFC-CONTRACTS-1 / RFC-INVARIANTS-1: where each is emitted.
+        "E-CON-EFFECT" => "effects",
+        "E-CON-NONCOPY" | "E-CON-FIELD-WRITE" => "types",
+        "E-CON-UNSUPPORTED" => "parse",
         // DIAG-1.10: reported where a builtin path is resolved.
         "W-DEPRECATED" => "resolve",
+        "W-TYP-CERTAIN-PANIC" | "W-CONC-DROPPED-HANDLE" => "types",
         // Resource limits are enforced by the loader before any analysis: the
         // registry files them under `parse` (§3, §4).
         "E-LIMIT-FILE-SIZE" | "E-LIMIT-FILES" => "parse",
@@ -172,6 +316,8 @@ pub fn phase_for_code(code: &str) -> &'static str {
         _ if code.starts_with("E-TYP") => "types",
         _ if code.starts_with("E-OWN") || code.starts_with("W-OWN") => "ownership",
         _ if code.starts_with("E-EFF") => "effects",
+        "E-RT-RECURSION" | "E-RT-STACK" => "effects",
+        _ if code.starts_with("E-CONC") => "types",
         _ if code.starts_with("E-CODEGEN") => "codegen",
         _ => "tool",
     }
@@ -277,6 +423,8 @@ pub fn envelope(
         dependencies_digest: meta.dependencies_digest,
         lockfile_stale: meta.lockfile_stale,
         timings: None,
+        facts: None,
+        contracts: None,
         summary,
         diagnostics,
     }

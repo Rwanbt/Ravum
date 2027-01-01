@@ -1,0 +1,14 @@
+struct Square {
+    side: i32,
+}
+
+impl Square {
+    fn area(&self) -> i32 {
+        self.side * self.side
+    }
+}
+
+fn main() {
+    let s = Square { side: 3 };
+    let _a = s.area();
+}

@@ -24,7 +24,7 @@
 //! 6. écrire un rapport JSON (identités, cache, timings, unités analysées/sautées)
 //!    et retourner un code de sortie fail-closed.
 //!
-//! Limites assumées (voir `docs/mvp/MVP-0b-collab-4.md`):
+//! Limites assumées (voir `docs/archive/mvp/MVP-0b-collab-4.md`):
 //! * le graphe ne lit que les dépendances `path` de `[dependencies]` (ni
 //!   `dev-dependencies`, ni `build-dependencies`, ni versions crates.io);
 //! * l'analyse daemon reste mono-unité (`--emit=metadata` d'une lib, sans lier les
@@ -64,7 +64,7 @@ pub fn collab_cycle(args: &[String]) -> u8 {
 // Errors with explicit exit codes
 // ---------------------------------------------------------------------------
 
-/// Exit codes of the command (documented in `docs/mvp/MVP-0b-collab-4.md`).
+/// Exit codes of the command (documented in `docs/archive/mvp/MVP-0b-collab-4.md`).
 const EXIT_OK: u8 = 0;
 const EXIT_UNEXPECTED_DECISION: u8 = 1;
 const EXIT_USAGE_OR_GRAPH: u8 = 2;

@@ -1,0 +1,26 @@
+use std::io;
+use std::string;
+use std::ui;
+
+fn show(label: &str, value: bool) -> () effects(io, alloc) {
+    let mut line: String = string::from(label);
+    line.push_str(" ");
+    line.push_str(&value.to_string());
+    io::println(&line);
+}
+
+fn main() -> () effects(io, ui, alloc) {
+    let first = ui::node(1);
+    let copy = first;
+    show("copy", copy == first);
+    show("same", ui::node(1) == first);
+    show("retired", ui::retire(copy));
+    show("stale", ui::retire(first));
+    let second = ui::node(1);
+    show("fresh", second != first);
+    show("other", ui::retire(second));
+    let taken = ui::node(2);
+    let third = ui::node(1);
+    show("again", third != first && third != second && third != taken);
+    show("revived", ui::retire(first) || ui::retire(second));
+}

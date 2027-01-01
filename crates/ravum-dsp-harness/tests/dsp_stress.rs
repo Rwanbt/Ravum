@@ -16,7 +16,7 @@
 //!   only invariants and generous duration bounds (each scenario < 60 s).
 //!
 //! Evidence: run with `RAVUM_STRESS_EVIDENCE=<absolute json path>` to execute the full
-//! campaign a second time and write durations/counters/RSS, see `docs/mvp/MVP-0c-dsp-stress.md`.
+//! campaign a second time and write durations/counters/RSS, see `docs/archive/mvp/MVP-0c-dsp-stress.md`.
 
 use ravum_dsp_harness::{
     allocations_on_this_thread, block_evidence, deallocations_on_this_thread, measure_from,

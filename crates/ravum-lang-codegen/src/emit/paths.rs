@@ -352,7 +352,7 @@ pub(super) fn collect_expr<'a>(
                 collect_expr(bound, out, receivers);
             }
         }
-        ExprKind::Try(inner) => collect_expr(inner, out, receivers),
+        ExprKind::Try(inner) | ExprKind::Await(inner) => collect_expr(inner, out, receivers),
         ExprKind::Return(Some(value)) => collect_expr(value, out, receivers),
         _ => {}
     }
@@ -606,7 +606,7 @@ impl<'e, 'a> PathPlanner<'e, 'a> {
             ExprKind::Unary { op, expr: inner } => {
                 self.walk_expr(inner, matches!(op, UnOp::RefMut));
             }
-            ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) => {
+            ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) | ExprKind::Await(inner) => {
                 self.walk_expr(inner, false);
             }
             ExprKind::Binary { lhs, rhs, .. } => {
@@ -843,6 +843,7 @@ impl<'a> Emitter<'a> {
                                 "let {index_name}: usize = {}; ",
                                 self.expr(index, indent)?
                             ));
+                            out.push_str(&self.line_change(expr.span, indent));
                             out.push_str(&format!(
                                 "let {selected} = match {current}.into_iter().nth({index_name}) {{ \
                                  Some(__rv_nth_{id}_{level}) => __rv_nth_{id}_{level}, \
@@ -922,9 +923,10 @@ impl<'a> Emitter<'a> {
         // evaluating the value, like the move it re-initialises.
         if let Some(PathStep::Index { base, index }) = path.rest().first() {
             if let (Some(len), Some(at)) = (self.indexed_array_len(base), constant_index(index)) {
+                let value = self.expr(value, indent)?;
+                let line = self.line_change(target.span, indent);
                 return Ok(format!(
-                    "{{ let _ = {}; panic!(\"index out of bounds: the len is {{}} but the index is {{}}\", {len}usize, {at}usize); }}",
-                    self.expr(value, indent)?
+                    "{{ let _ = {value}; {line}panic!(\"index out of bounds: the len is {{}} but the index is {{}}\", {len}usize, {at}usize); }}"
                 ));
             }
         }

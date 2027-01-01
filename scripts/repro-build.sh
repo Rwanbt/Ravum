@@ -108,19 +108,33 @@ case "$profile" in
     *) out_dir="$profile" ;;
 esac
 
-# Remap the machine-specific prefixes to stable ones: the workspace root
-# (critical) and the cargo registry cache (dependencies can mention it in panic
-# locations). They are disjoint, so no prefix shadows another.
+# Resolve relative overrides from the caller's directory. Keep Cargo and the
+# digest reader on the same path even when a stale target/ already exists.
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+mkdir -p -- "$target_dir"
+CARGO_TARGET_DIR="$(cd -- "$target_dir" && pwd -P)"
+export CARGO_TARGET_DIR
 export CARGO_INCREMENTAL=0
 export SOURCE_DATE_EPOCH=0
-export RUSTFLAGS="--remap-path-prefix=$root=/rv --remap-path-prefix=${CARGO_HOME:-${HOME:-/home/runner}/.cargo}=/cargo -C link-arg=-Wl,--build-id=sha1"
+# rustc applies the last matching prefix. Generated Cranelift sources in
+# OUT_DIR must map identically inside and outside the checkout. Encode each
+# argument separately so paths containing spaces stay intact.
+flags=(
+    "--remap-path-prefix=$root=/rv"
+    "--remap-path-prefix=${CARGO_HOME:-${HOME:-/home/runner}/.cargo}=/cargo"
+    "--remap-path-prefix=$CARGO_TARGET_DIR=/rv-target"
+    -C link-arg=-Wl,--build-id=sha1
+)
+printf -v CARGO_ENCODED_RUSTFLAGS '%s\x1f' "${flags[@]}"
+export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS%$'\x1f'}"
+unset RUSTFLAGS
 
 echo "repro-build.sh: package=$package profile=$profile root=$root" >&2
-echo "repro-build.sh: RUSTFLAGS=$RUSTFLAGS" >&2
+echo "repro-build.sh: flags=${flags[*]}" >&2
 
-cargo build --profile "$profile" --locked -p "$package" || exit "$EXIT_FAIL"
+(cd "$root" && cargo build --profile "$profile" --locked -p "$package" --bin ravum-lang) || exit "$EXIT_FAIL"
 
-binary="$root/target/$out_dir/ravum-lang"
+binary="$CARGO_TARGET_DIR/$out_dir/ravum-lang"
 if [ ! -f "$binary" ] && [ -f "$binary.exe" ]; then
     binary="$binary.exe"
 fi

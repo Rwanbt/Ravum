@@ -1,0 +1,6 @@
+{
+  "id": "run/net-timeouts",
+  "mode": "run-pass",
+  "stdout_contains": "zero err: net: the timeout must be at least 1 millisecond\nread err: cannot read from the connection: timed out\nafter err: cannot read from the connection: the connection is unusable after a timeout\nwrite err: cannot write to the connection: the connection is unusable after a timeout\nset err: cannot set the timeout: the connection is unusable after a timeout\nexact err: cannot read from the connection: timed out\nnet: the timeout must be at least 1 millisecond\nasync read err: cannot read from the connection: timed out\nasync again err: cannot read from the connection: the connection is unusable after a timeout\n",
+  "notes": "STD-17.10 to STD-17.12 (DEC-1225-11): loopback peer that never answers; blocking and async timeouts are Err and the connection is then unusable."
+}

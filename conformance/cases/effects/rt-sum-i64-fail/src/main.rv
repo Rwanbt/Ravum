@@ -1,0 +1,7 @@
+use std::math;
+
+fn f(v: &Vec<i64>) -> i128 {
+    math::sum_i64(v)
+}
+
+fn main() {}

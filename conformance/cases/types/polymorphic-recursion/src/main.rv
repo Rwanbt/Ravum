@@ -1,0 +1,2 @@
+fn f<T>(x: T, n: i64) { if n > 0 { f(Some(x), n - 1); } }
+fn main() {}

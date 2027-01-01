@@ -76,7 +76,7 @@ fn first_main_expr(checked: &mut CheckedProgram) -> &mut Expr {
     for item in &mut checked.program.root.items {
         if let ItemKind::Fn(f) = &mut item.kind {
             if f.name.name == "main" {
-                for stmt in &mut f.body.stmts {
+                for stmt in &mut std::sync::Arc::make_mut(&mut f.body).stmts {
                     if let StmtKind::Expr { expr, .. } = &mut stmt.kind {
                         return expr;
                     }
@@ -143,7 +143,10 @@ fn an_unknown_builtin_method_is_refused() {
 
 #[test]
 fn a_builtin_call_missing_its_argument_is_refused() {
-    let mut program = checked("fn main() { io::println(\"a\"); }\n", Profile::Core);
+    let mut program = checked(
+        "use std::io;\nfn main() { io::println(\"a\"); }\n",
+        Profile::Core,
+    );
     if let ExprKind::Call { args, .. } = &mut first_main_expr(&mut program).kind {
         args.clear();
     }
@@ -151,12 +154,12 @@ fn a_builtin_call_missing_its_argument_is_refused() {
     assert!(message.contains("missing its text argument"), "{message}");
 
     let mut program = checked(
-        "fn main() { let n = string::parse_i64(\"4\"); }\n",
+        "use std::string;\nfn main() { let n = string::parse_i64(\"4\"); }\n",
         Profile::Core,
     );
     for item in &mut program.program.root.items {
         if let ItemKind::Fn(f) = &mut item.kind {
-            if let StmtKind::Let(l) = &mut f.body.stmts[0].kind {
+            if let StmtKind::Let(l) = &mut std::sync::Arc::make_mut(&mut f.body).stmts[0].kind {
                 if let Some(Expr {
                     kind: ExprKind::Call { args, .. },
                     ..
@@ -174,12 +177,12 @@ fn a_builtin_call_missing_its_argument_is_refused() {
 #[test]
 fn a_two_argument_builtin_missing_an_argument_is_refused() {
     let mut program = checked(
-        "fn main() effects(fs) { let r = fs::write_string(\"a\", \"b\"); }\n",
+        "use std::fs;\nfn main() effects(fs) { let r = fs::write_string(\"a\", \"b\"); }\n",
         Profile::Core,
     );
     for item in &mut program.program.root.items {
         if let ItemKind::Fn(f) = &mut item.kind {
-            if let StmtKind::Let(l) = &mut f.body.stmts[0].kind {
+            if let StmtKind::Let(l) = &mut std::sync::Arc::make_mut(&mut f.body).stmts[0].kind {
                 if let Some(Expr {
                     kind: ExprKind::Call { args, .. },
                     ..
@@ -336,7 +339,7 @@ fn a_let_without_initializer_or_known_type_is_refused() {
     let mut program = checked("fn main() { let x: i32; x = 1; drop(x); }\n", Profile::Core);
     for item in &mut program.program.root.items {
         if let ItemKind::Fn(f) = &mut item.kind {
-            if let StmtKind::Let(l) = &mut f.body.stmts[0].kind {
+            if let StmtKind::Let(l) = &mut std::sync::Arc::make_mut(&mut f.body).stmts[0].kind {
                 l.ty = None;
                 program.facts.pat_types.remove(&l.pat.id);
             }
@@ -481,13 +484,13 @@ fn generated(source: &str, options: &GenOptions) -> String {
 #[test]
 fn text_parsing_is_lowered_for_borrowed_and_literal_text() {
     let code = generated(
-        "fn main() { let s = String::from(\"4\"); \
+        "use std::string;\nfn main() { let s = String::from(\"4\"); \
          let n = string::parse_i64(s.as_str()); let o = string::parse_i64(\"5\"); \
          let f = string::parse_f64(\"1.5\"); }\n",
         &GenOptions::default(),
     );
-    assert!(code.contains("parse::<i64>()"), "{code}");
-    assert!(code.contains("parse::<f64>()"), "{code}");
+    assert_eq!(code.matches("crate::rv_parse_i64(").count(), 2, "{code}");
+    assert_eq!(code.matches("crate::rv_parse_f64(").count(), 1, "{code}");
 }
 
 #[test]
@@ -675,7 +678,8 @@ fn a_reinitialised_element_off_the_constant_path_is_refused() {
         panic!("expected `let j`");
     };
     let i_expr = j.init.clone().expect("the `i` read");
-    let StmtKind::Expr { expr, .. } = &mut f.body.stmts[4].kind else {
+    let StmtKind::Expr { expr, .. } = &mut std::sync::Arc::make_mut(&mut f.body).stmts[4].kind
+    else {
         panic!("expected the assignment");
     };
     let ExprKind::Assign { target, .. } = &mut expr.kind else {

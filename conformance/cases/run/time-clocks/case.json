@@ -1,0 +1,6 @@
+{
+  "id": "run/time-clocks",
+  "mode": "run-pass",
+  "stdout_contains": "true\ntrue\ntrue\n",
+  "notes": "F-STD-048 (STD-23.1..23.3): the clocks advance over a sleep, and a sleep counts against an enclosing timeout."
+}

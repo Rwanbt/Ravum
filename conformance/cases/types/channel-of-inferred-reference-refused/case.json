@@ -1,0 +1,8 @@
+{
+  "id": "types/channel-of-inferred-reference-refused",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-CONC-NOT-TRANSFERABLE"
+  ],
+  "notes": "CONC-4.1 holds when the element type comes from a later send."
+}

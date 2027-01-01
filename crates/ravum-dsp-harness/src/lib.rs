@@ -10,6 +10,7 @@
 pub mod alloc;
 pub mod evidence;
 pub mod measure;
+pub mod pacing;
 
 pub use alloc::{
     allocations_on_this_thread, allocator_ops_on_this_thread, deallocations_on_this_thread,

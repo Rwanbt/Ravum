@@ -1,0 +1,5 @@
+fn take(v: &mut Vec<i64>) -> i64 {
+    return v.remove(0);
+}
+
+fn main() {}

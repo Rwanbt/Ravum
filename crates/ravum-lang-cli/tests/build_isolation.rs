@@ -111,7 +111,7 @@ fn package(temp: &TempDir, name: &str, text: &str) -> PathBuf {
 fn write_source(package: &Path, text: &str) {
     fs::write(
         package.join("src/main.rv"),
-        format!("fn main() {{\n    io::println(\"{text}\");\n}}\n"),
+        format!("use std::io;\nfn main() {{\n    io::println(\"{text}\");\n}}\n"),
     )
     .expect("write source");
 }
@@ -397,6 +397,7 @@ fn two_concurrent_builds_of_the_same_package_succeed() {
     let entries = published_bin_entries(&pkg);
     let expected = vec![
         format!("{}.build.json", artifact_file(&pkg, "iso-concurrent")),
+        format!("{}.verdict.json", artifact_file(&pkg, "iso-concurrent")),
         artifact_file(&pkg, "iso-concurrent"),
     ];
     let mut expected = expected;

@@ -1,0 +1,70 @@
+[
+ {
+  "args": [
+   "dep:10",
+   "wd:3",
+   "undo"
+  ],
+  "stdout": "10\n7\n10\napplied 1\nrejected 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "undo"
+  ],
+  "stdout": "0\napplied 0\nrejected 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "dep:5",
+   "wd:9",
+   "undo"
+  ],
+  "stdout": "5\n5\n0\napplied 0\nrejected 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "dep:5",
+   "dep:6",
+   "undo",
+   "undo",
+   "undo"
+  ],
+  "stdout": "5\n11\n5\n0\n0\napplied 0\nrejected 1\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "dep:8",
+   "wd:8",
+   "undo",
+   "wd:8"
+  ],
+  "stdout": "8\n0\n8\n0\napplied 2\nrejected 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "dep:2",
+   "undo",
+   "dep:4",
+   "wd:1"
+  ],
+  "stdout": "2\n0\n4\n3\napplied 2\nrejected 0\n",
+  "exit": 0
+ },
+ {
+  "args": [],
+  "stdout": "applied 0\nrejected 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "wd:1"
+  ],
+  "stdout": "0\napplied 0\nrejected 1\n",
+  "exit": 0
+ }
+]

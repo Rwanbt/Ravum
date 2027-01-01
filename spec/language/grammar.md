@@ -71,7 +71,7 @@ self_param     = "&" [ "mut" ] "self" | "self" ;
 | G-3.7 | `self_param` est obligatoire en premier paramètre d'une méthode d'`impl` qui porte `self` ; une fonction associée n'a pas de `self`. Un `self` hors `impl` produit `E-RES-SELF`. | MUST |
 | G-3.8 | Aucune valeur de retour « nulle part » : `->` sans type est `E-PARSE-EXPECTED`. | MUST |
 | G-3.9 | Le corps d'un `fn` est **toujours** un bloc `{ ... }`. `fn f();` (déclaration sans corps) est `E-PARSE-EXPECTED`. | MUST |
-| G-3.10 | `unsafe fn`, `extern "C" fn` (définition avec corps) et `async fn` sont reconnus puis refusés : `E-UNSUPPORTED-UNSAFE`, `E-UNSUPPORTED-EXTERN`, `E-UNSUPPORTED-ASYNC`. En revanche `extern "C" { fn f(...); }` est accepté (ABI `"C"` seulement, `E-UNSUPPORTED-ABI` sinon ; paramètres/retour FFI-sûrs, `E-FFI-TYPE` sinon). | MUST |
+| G-3.10 | `unsafe fn` et `extern "C" fn` (définition avec corps) sont reconnus puis refusés : `E-UNSUPPORTED-UNSAFE`, `E-UNSUPPORTED-EXTERN`. `async fn` est accepté comme item libre de module (D-19-9, [`concurrency.md`](concurrency.md) §6) ; dans un `impl`, `async` est `E-UNSUPPORTED-ASYNC`. En revanche `extern "C" { fn f(...); }` est accepté (ABI `"C"` seulement, `E-UNSUPPORTED-ABI` sinon ; paramètres/retour FFI-sûrs, `E-FFI-TYPE` sinon). | MUST |
 | G-3.11 | `extern_item` n'est valide qu'au niveau module (pas dans un `impl`, pas dans un `fn`). Chaque `extern_fn` se termine par `;`, sans corps. | MUST |
 
 ```rv
@@ -222,7 +222,7 @@ const_atom     = INT_LIT | FLOAT_LIT | "true" | "false" | CHAR_LIT | STRING_LIT
 | ID | Règle | Niveau |
 |---|---|---|
 | G-5.14 | Un `const_expr` n'a ni variable, ni appel, ni accès de champ, ni indexation, ni `?`, ni bloc. Présence → `E-TYP-CONST`. | MUST |
-| G-5.12 | L'évaluation est faite par le compilateur, en arithmétique **vérifiée** : un débordement ou une division par zéro dans un `const_expr` est `E-TYP-CONST` (erreur de compilation, jamais une valeur enveloppée silencieuse). | MUST |
+| G-5.12 | L'évaluation est faite par le compilateur, en arithmétique **vérifiée** : un débordement ou une division par zéro dans un `const_expr` est `E-TYP-CONST` (erreur de compilation, jamais une valeur enveloppée silencieuse). Un `<<` qui perd des bits est un débordement à toutes les largeurs : le résultat doit valoir exactement gauche × 2^quantité dans le type, signé compris (DEC-1229-1). L'exécution est inchangée (EXPR-3.3). | MUST |
 | G-5.13 | Un `const` ne peut pas référencer un autre `const` en Core 1.0 (pas de dépendances entre constantes) : `E-TYP-CONST`. Voir Q-GRAM-4. | MUST |
 
 ## 6. Instructions, expressions, patterns
@@ -238,13 +238,14 @@ stmt           = let_stmt
                | return_stmt
                | break_stmt
                | continue_stmt
-               | block_like_expr [ ";" ]      (* instruction : valeur ignorée, type () exigé *)
-               | expr ";"                     (* expression-statement, type () exigé *)
+               | block_like_expr [ ";" ]      (* sans ";" : type () exigé (G-6.5) *)
+               | expr ";"                     (* expression-statement, valeur détruite (G-6.5) *)
                | ";" ;                       (* instruction vide *)
 
 block_like_expr = block | if_expr | match_expr | while_expr | loop_expr | for_expr ;
 
-let_stmt       = "let" [ "mut" ] IDENT [ ":" type ] [ "=" expr ] ";" ;
+let_stmt       = "let" [ "mut" ] IDENT [ ":" type ] [ "=" expr ] ";"
+               | "let" "_" [ ":" type ] "=" expr ";" ;   (* EXPR-5.13 *)
 assign_stmt    = place "=" expr ";"
                | place compound_op expr ";" ;
 compound_op    = "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
@@ -265,7 +266,7 @@ place_suffix   = "." ( IDENT | INT_LIT )
 | G-6.2 | `let` lie **un seul identifiant** ; le pattern de `let` n'existe pas (`let (a, b) = t;` → `E-PARSE-EXPECTED`). La déstructuration passe par `match`. | MUST |
 | G-6.3 | `let x;` sans type ni initialiseur est `E-PARSE-EXPECTED`. `let x: T;` (initialisation différée) est valide et soumis à TYP/OWN (§ [`ownership.md`](ownership.md) OWN-1). | MUST |
 | G-6.4 | `let mut x;` est valide. `let x = 1;` puis `x = 2;` est `E-OWN-IMMUTABLE`. | MUST |
-| G-6.5 | Une **instruction-expression** (block_like sans `;` incluse) **MUST** avoir le type `()` ; une expression de type non-`()` utilisée en instruction est `E-TYP-STATEMENT-VALUE`. `return`/`break`/`continue`/`panic` ont le type `!` (Never), compatible avec tout type attendu. | MUST |
+| G-6.5 | Une block_like **sans** `;` en instruction **MUST** avoir le type `()` (`E-TYP-STATEMENT-VALUE`). Avec `;`, la valeur est détruite, sauf si elle peut porter une erreur ([`expressions.md`](expressions.md) EXPR-5.6, EXPR-5.12). `return`/`break`/`continue`/`panic` ont le type `!` (Never), compatible avec tout type attendu. | MUST |
 | G-6.6 | `return;` est valide seulement dans une fonction retournant `()` ; sinon `E-TYP-MISMATCH`. `return e` dans une fonction `()` est `E-TYP-MISMATCH`. | MUST |
 | G-6.7 | `break;` et `continue;` sont valides seulement dans une boucle (`while`, `loop`, `for`) ; ailleurs `E-TYP-BREAK-OUTSIDE`. `break e;` n'existe pas (`E-PARSE-EXPECTED`). | MUST |
 | G-6.8 | L'affectation est une **instruction**, jamais une expression : `if (x = 1) { }` est `E-PARSE-UNEXPECTED`. La **famille complète** des opérateurs composés est acceptée (`+= -= *= /= %= &= \|= ^= <<= >>=`) avec la sémantique `place = place op e` (une seule évaluation de `place`). | MUST |
@@ -293,8 +294,8 @@ fn g(t: (i32, i32)) { let (a, b) = t; }
 fn h(mut x: i32) { x -= 1; }
 // NÉGATIF — E-PARSE-UNEXPECTED (affectation en expression)
 fn i(x: i32) { if (x = 1) { } }
-// NÉGATIF — E-TYP-STATEMENT-VALUE
-fn j() { 1 + 1; }
+// NÉGATIF — E-TYP-STATEMENT-VALUE (block_like sans `;`)
+fn j() { if true { 1 } else { 2 } return; }
 ```
 
 ### 6.2 Expressions — précédence et associativité
@@ -321,7 +322,7 @@ Ordre **croissant** de liaison (le premier lie le plus fort), conforme au design
 | ID | Règle | Niveau |
 |---|---|---|
 | G-6.12 | `a == b == c` est une erreur de syntaxe (`E-PARSE-UNEXPECTED`), pas une comparaison en chaîne. Les parenthèses sont obligatoires. | MUST |
-| G-6.13 | `..` **MUST NOT** apparaître ailleurs que dans la clause `for ... in expr .. expr` : `let r = 0..n;` est `E-UNSUPPORTED-RANGE`. Dans la clause d'un `for`, `..=` et une plage ouverte sont `E-TYP-RANGE` (registre, décision 6 de [`E6-COVERAGE-DECISIONS`](../../docs/decision/E6-COVERAGE-DECISIONS-2026-11-17.md)) ; ailleurs, `..=` est `E-UNSUPPORTED-RANGE` (design §3.3 : `0..n` exclusif uniquement). | MUST |
+| G-6.13 | `..` **MUST NOT** apparaître ailleurs que dans la clause `for ... in expr .. expr` : `let r = 0..n;` est `E-UNSUPPORTED-RANGE`. Dans la clause d'un `for`, `..=` et une plage ouverte sont `E-TYP-RANGE` (registre, décision 6 de [`E6-COVERAGE-DECISIONS`](../../docs/archive/decision/E6-COVERAGE-DECISIONS-2026-11-17.md)) ; ailleurs, `..=` est `E-UNSUPPORTED-RANGE` (design §3.3 : `0..n` exclusif uniquement). | MUST |
 | G-6.14 | `-x as i32` se lit `(-x) as i32` (unaire lie plus fort que `as`). `-x * y` se lit `(-x) * y`. | MUST |
 | G-6.15 | `&` unaire et `&` binaire se distinguent **par la position** : en position préfixe (début d'expression ou après un opérateur) c'est l'emprunt ; en position infixe, c'est le `ET` binaire. `a & &b` est valide (`a & (&b)` si `&b: bool`). | MUST |
 | G-6.16 | `*` unaire (déréférencement) et `*` binaire (multiplication) se distinguent de la même façon. | MUST |
@@ -393,7 +394,7 @@ for_iterable   = or_expr ".." or_expr        (* plage entière exclusive *)
 
 | ID | Règle | Niveau |
 |---|---|---|
-| G-6.19 | `if`/`match` sont des expressions de valeur. `while`/`loop`/`for` sont des **expressions de contrôle** dans l'AST (`While`, `Loop`, `For`) mais leur type est `()` : elles ne produisent pas de valeur. | MUST |
+| G-6.19 | `if`/`match` sont des expressions de valeur. `while`/`loop`/`for` sont des **expressions de contrôle** dans l'AST (`While`, `Loop`, `For`) mais elles ne produisent pas de valeur : leur type est `()`, ou `!` pour un `loop` sans `break` ([`expressions.md`](expressions.md) EXPR-6.2, DEC-1223-2). | MUST |
 | G-6.20 | Un `if` sans `else` a le type `()` ; un `if` avec `else` a le type de ses branches, qui doivent être identiques (`E-TYP-MISMATCH` sinon). | MUST |
 | G-6.21 | Une branche de `match` est soit `expr ,` (virgule obligatoire), soit un bloc. Une branche bloc n'exige pas de virgule ; la virgule y est acceptée et ignorée. | MUST |
 | G-6.22 | `match` **MUST** être exhaustif (contrôlé au typage, `E-TYP-NONEXHAUSTIVE`, y compris sur `bool` et les enums ; les entiers exigent `_`). | MUST |
@@ -409,7 +410,7 @@ for_iterable   = or_expr ".." or_expr        (* plage entière exclusive *)
 | G-6.31 | `t.0.1` est refusé (`E-PARSE-UNEXPECTED`) : il faut `(t.0).0`. Les indices de champ ne se chaînent pas sans parenthèses. | MUST |
 | G-6.32 | Un appel de fonction ordinaire ne peut pas être suivi d'un littéral de bloc ambigu : `f { x }` n'est pas une syntaxe de Core 1.0. Un `struct_expr` exige qu'un type soit identifiable ; dans `if x { }`, `x` n'est jamais traité comme un type de struct. Le parser **désactive** la lecture de `struct_expr` dans la condition d'un `if`/`while`/`match` (règle de lookahead 2, G-6.35). | MUST |
 | G-6.33 | Il n'y a **aucune** expression de fermeture (`\|x\| x + 1`) : `E-UNSUPPORTED-CLOSURE`. | MUST |
-| G-6.34 | Il n'y a **aucun** `async` : `E-UNSUPPORTED-ASYNC`. `await` n'est pas un mot-clé ([`lexical.md`](lexical.md) §5) : `x.await` est un champ ou une méthode inconnus. Aucun `move` : `E-UNSUPPORTED-MOVE` (code dédié du registre). | MUST |
+| G-6.34 | Un bloc `async { ... }` est `E-UNSUPPORTED-ASYNC`. `expr.await` est une expression postfixe (même précédence que l'accès de champ) ; `await` est un mot-clé ([`lexical.md`](lexical.md) §5, D-19-9). Aucun `move` : `E-UNSUPPORTED-MOVE` (code dédié du registre). | MUST |
 | G-6.35 | **Désambiguïsation `Type { ... }` vs bloc** : en position de condition (`if`, `while`, `match` scrutinee), une séquence `path {` est **toujours** interprétée comme la fin de la condition suivie d'un bloc, jamais comme un littéral de struct. Un littéral de struct en condition exige des parenthèses : `if (P { x: 1 }) == p { }`. | MUST |
 
 ```rv
@@ -503,7 +504,7 @@ expr_path      = ( "crate" | "super" | "self" | IDENT ) { "::" ( IDENT | "self" 
 | `trait`, `impl Trait`, `where`, bornes | `E-UNSUPPORTED-TRAIT`, `E-UNSUPPORTED-IMPL-TRAIT`, `E-UNSUPPORTED-WHERE`, `E-UNSUPPORTED-BOUNDS` |
 | `dyn T` | `E-RES-UNKNOWN` (`dyn` = identifiant valide) |
 | closures `\|x\| e` | `E-UNSUPPORTED-CLOSURE` |
-| `async`, `move` | `E-UNSUPPORTED-ASYNC`, `E-UNSUPPORTED-MOVE` (`await` est un identifiant, [`lexical.md`](lexical.md) §5) |
+| bloc `async`, méthode `async`, `move` | `E-UNSUPPORTED-ASYNC`, `E-UNSUPPORTED-MOVE` |
 | `unsafe`, `extern`, pointeurs bruts | `E-UNSUPPORTED-UNSAFE`, `E-UNSUPPORTED-EXTERN` (`*const`/`*mut` → `E-UNSUPPORTED-UNSAFE`) |
 | `macro!`, `macro_rules!` | `E-UNSUPPORTED-MACRO` |
 | `static` | `E-UNSUPPORTED-STATIC` (`static` est un mot-clé réservé, Q-LEX-1) |
@@ -536,7 +537,11 @@ fn main() {
 
 ```rv
 // POSITIF — module inline, génériques nus, méthodes
+use std::io;
+
 mod geo {
+    use std::math;
+
     pub struct Point { pub x: f64, pub y: f64 }
     impl Point {
         pub fn new(x: f64, y: f64) -> Point { return Point { x: x, y: y }; }
@@ -604,4 +609,4 @@ fn f(p: P) -> i32 {
   décompte est identique à l'état d'avant la renumérotation, mais la provenance
   de `G-6.40` est correcte (effets, plus patterns).
   Enregistrement :
-  [`docs/decision/DECISIONS-2026-11-14.md`](../../docs/decision/DECISIONS-2026-11-14.md).
+  [`docs/archive/decision/DECISIONS-2026-11-14.md`](../../docs/archive/decision/DECISIONS-2026-11-14.md).

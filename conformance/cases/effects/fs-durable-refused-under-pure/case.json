@@ -1,0 +1,12 @@
+{
+  "id": "effects/fs-durable-refused-under-pure",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "pure"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "F-STD-047 (STD-3.20): the durable file operations carry the `fs` effect."
+}

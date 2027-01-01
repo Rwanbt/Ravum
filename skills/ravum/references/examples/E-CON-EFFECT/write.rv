@@ -1,0 +1,9 @@
+fn f(a: i64) -> i64
+    requires a >= 0
+{
+    a
+}
+
+fn main() {
+    let _x = f(1);
+}

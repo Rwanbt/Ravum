@@ -19,7 +19,7 @@ use crate::cache::{
     CacheKind, CacheLookupKey, CacheReport, CachedVerdict, LookupOutcome, ResultCache,
 };
 use crate::config::{BuildContext, DaemonConfig, Priority, ToolchainInfo};
-use crate::diagnostics::parse_rustc_json;
+use crate::diagnostics::{bound_for_report, parse_rustc_json};
 use crate::error::{DaemonError, Result};
 use crate::fsutil::safe_join;
 use crate::gate::JobGate;
@@ -31,6 +31,7 @@ use crate::revision::{CancelToken, RevisionTracker, RunningJobs};
 use crate::rustc_driver::{
     incremental_dir, out_dir, unit_dir, CompiledExtern, DriverOptions, RustcDriver,
 };
+use crate::sandbox::{Enforcement, Isolation, SandboxStatus};
 use crate::snapshot::{
     externs_digest, sync_unit_dir, validate_externs, AnalysisRequest, ExternInput, SnapshotExtern,
     SnapshotIdentity, SnapshotStore,
@@ -40,6 +41,35 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, TryLockError, Weak};
 use std::time::{Duration, Instant};
+
+/// Restricts the compiler when the platform allows it. A required sandbox that
+/// cannot be set up refuses to open instead of running unrestricted.
+fn isolate(config: &DaemonConfig) -> Result<(Option<Isolation>, SandboxStatus)> {
+    let required = config.require_sandbox;
+    match Isolation::probe(&config.rustc) {
+        Ok((isolation, filesystem)) => Ok((
+            Some(isolation),
+            SandboxStatus {
+                filesystem,
+                required,
+                detail:
+                    "Landlock restricts the files rustc can open; the network is not restricted"
+                        .to_owned(),
+            },
+        )),
+        Err(reason) if required => Err(DaemonError::toolchain(format!(
+            "a sandbox is required but unavailable: {reason}"
+        ))),
+        Err(reason) => Ok((
+            None,
+            SandboxStatus {
+                filesystem: Enforcement::None,
+                required,
+                detail: format!("NOT sandboxed: {reason}"),
+            },
+        )),
+    }
+}
 
 /// Short form of a build-context identity, used in directory names and GC reports.
 fn context_short(context_id: &str) -> String {
@@ -75,6 +105,7 @@ struct Inner {
     config: DaemonConfig,
     toolchain: ToolchainInfo,
     driver: RustcDriver,
+    sandbox: SandboxStatus,
     snapshots: SnapshotStore,
     cache: ResultCache,
     revisions: RevisionTracker,
@@ -99,7 +130,9 @@ struct Inner {
 impl Daemon {
     /// Opens a daemon over `config.work_dir`, creating its private layout and
     /// querying the toolchain identity once.
-    pub fn open(config: DaemonConfig) -> Result<Self> {
+    pub fn open(mut config: DaemonConfig) -> Result<Self> {
+        // `rustc` does not start in the current directory.
+        config.work_dir = std::path::absolute(&config.work_dir)?;
         let work_dir = config.work_dir.clone();
         for sub in [
             "snapshots",
@@ -118,7 +151,8 @@ impl Daemon {
         let snapshots = SnapshotStore::new(work_dir.join("snapshots"))?;
         let cache = ResultCache::new(work_dir.join("cache"), config.max_cache_entries)?;
         let gate = JobGate::new(config.max_concurrent_jobs);
-        let driver = RustcDriver::new(config.rustc.clone());
+        let (isolation, sandbox) = isolate(&config)?;
+        let driver = RustcDriver::isolated(config.rustc.clone(), isolation);
         let retention = RetentionState::load(&work_dir);
         // Fail-closed: an invalid automatic GC policy prevents opening the daemon
         // instead of silently running without the expected retention guarantees.
@@ -132,6 +166,7 @@ impl Daemon {
             config,
             toolchain,
             driver,
+            sandbox,
             snapshots,
             cache,
             revisions: RevisionTracker::default(),
@@ -163,6 +198,11 @@ impl Daemon {
 
     pub fn toolchain(&self) -> &ToolchainInfo {
         &self.inner.toolchain
+    }
+
+    /// Whether the compiler's filesystem access is restricted, and why not.
+    pub fn sandbox_status(&self) -> &SandboxStatus {
+        &self.inner.sandbox
     }
 
     pub fn work_dir(&self) -> &Path {
@@ -425,6 +465,7 @@ impl Daemon {
         let out = out_dir(&self.inner.config.work_dir, &context_id);
         let incremental = incremental_dir(&self.inner.config.work_dir, &context_id);
         let options = DriverOptions {
+            unit_dir: &unit,
             root_path: &root,
             out_dir: &out,
             incremental_dir: &incremental,
@@ -690,6 +731,7 @@ impl Daemon {
         let context_out_dir = out_dir(&self.inner.config.work_dir, &context_id);
         let context_incremental_dir = incremental_dir(&self.inner.config.work_dir, &context_id);
         let options = DriverOptions {
+            unit_dir: &unit,
             root_path: &root_path,
             out_dir: &context_out_dir,
             incremental_dir: &context_incremental_dir,
@@ -898,7 +940,7 @@ impl Daemon {
         let mut report = self.fresh_report_base(request, &identity, &context_id);
         report.success = success;
         report.exit_code = output.exit_code;
-        report.diagnostics = parsed.diagnostics;
+        report.diagnostics = bound_for_report(parsed.diagnostics);
         report.artifact_sha256 = artifact_sha256;
         report.cache = CacheReport::miss(self.inner.cache.entries());
         report.timings = Timings {
@@ -971,10 +1013,7 @@ impl Daemon {
             return;
         }
         if let Ok(bytes) = serde_json::to_vec(externs) {
-            let temporary = artifacts.join(format!(".tmp-{interface_id}.externs.json"));
-            if std::fs::write(&temporary, bytes).is_ok() {
-                let _ = std::fs::rename(&temporary, &sidecar);
-            }
+            let _ = crate::fsutil::atomic_write(&sidecar, &bytes);
         }
     }
 
@@ -1032,23 +1071,12 @@ impl Daemon {
             self.record_artifact_externs(&sha256, direct_externs);
             return Some(sha256);
         }
-        let temporary = artifacts.join(format!(".tmp-{sha256}-{}", std::process::id()));
-        std::fs::write(&temporary, &bytes).ok()?;
-        match std::fs::rename(&temporary, &final_path) {
-            Ok(()) => {
-                self.record_artifact_externs(&sha256, direct_externs);
-                Some(sha256)
-            }
-            Err(_) => {
-                let _ = std::fs::remove_file(&temporary);
-                if final_path.is_file() {
-                    self.record_artifact_externs(&sha256, direct_externs);
-                    Some(sha256)
-                } else {
-                    None
-                }
-            }
+        // A concurrent writer of the same content address is not a failure.
+        if crate::fsutil::atomic_write(&final_path, &bytes).is_err() && !final_path.is_file() {
+            return None;
         }
+        self.record_artifact_externs(&sha256, direct_externs);
+        Some(sha256)
     }
     fn is_superseded(&self, request: &AnalysisRequest) -> bool {
         self.inner.revisions.is_superseded(request.revision)
@@ -1161,7 +1189,7 @@ impl Daemon {
         let mut report = self.fresh_report_base(request, identity, context_id);
         report.success = success;
         report.exit_code = verdict.exit_code;
-        report.diagnostics = diagnostics;
+        report.diagnostics = bound_for_report(diagnostics);
         report.cache = CacheReport::hit(kind, self.inner.cache.entries());
         report.timings = timings;
         report

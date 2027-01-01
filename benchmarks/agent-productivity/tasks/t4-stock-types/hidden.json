@@ -1,0 +1,56 @@
+[
+ {
+  "args": [],
+  "stdout": "",
+  "exit": 0
+ },
+ {
+  "args": [
+   "add:a:1",
+   "add:b:2",
+   "take:a:1",
+   "show:a",
+   "show:b"
+  ],
+  "stdout": "a 1\nb 2\na 0\na 0\nb 2\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "add:x:3",
+   "take:x:4",
+   "show:x"
+  ],
+  "stdout": "x 3\nshort x 3\nx 3\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "take:y:0",
+   "add:y:0",
+   "take:y:0"
+  ],
+  "stdout": "unknown y\ny 0\ny 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "add:p:10",
+   "add:q:1",
+   "take:q:1",
+   "take:q:1",
+   "take:p:10"
+  ],
+  "stdout": "p 10\nq 1\nq 0\nshort q 0\np 0\n",
+  "exit": 0
+ },
+ {
+  "args": [
+   "show:z",
+   "add:z:4",
+   "show:z"
+  ],
+  "stdout": "z 0\nz 4\nz 4\n",
+  "exit": 0
+ }
+]

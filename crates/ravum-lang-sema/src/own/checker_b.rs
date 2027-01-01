@@ -2,8 +2,27 @@ use super::*;
 
 impl<'a> OwnChecker<'a> {
     pub(super) fn eval_for(&mut self, pat: &Pat, iter_expr: &Expr, body: &Block) {
-        self.eval_value(iter_expr);
+        // OWN-6.8 / P2: `for x in &v` / `&mut v` keeps `v` on loan for the
+        // whole loop; the items are bounded borrows of its elements.
+        let bounded = self.facts.ref_fors.contains(&iter_expr.id);
+        let held = if bounded {
+            self.ref_match_loan(iter_expr)
+        } else {
+            self.eval_value(iter_expr);
+            None
+        };
         self.loans.truncate(self.loan_floor);
+        let saved_floor = self.loan_floor;
+        if let Some(loan) = held {
+            self.loans.push(loan);
+            self.loan_floor = self.loans.len();
+        }
+        self.eval_for_body(pat, body, bounded);
+        self.loans.truncate(saved_floor);
+        self.loan_floor = saved_floor;
+    }
+
+    fn eval_for_body(&mut self, pat: &Pat, body: &Block, bounded: bool) {
         let after_iter = self.state.clone();
         let iter_diverged = self.diverged;
 
@@ -14,11 +33,18 @@ impl<'a> OwnChecker<'a> {
         for b in &bindings {
             // A `for` item of type `&str` comes out of the iterable (a range or
             // a container of static texts): static by rule 2.
-            let static_ref = is_borrowed_text(&b.ty);
-            if b.ty.is_reference() && !static_ref {
-                self.report_ref_escape(b.span, "stockée");
+            let static_ref = is_borrowed_text(&b.ty) && !bounded;
+            if b.ty.is_reference() && !static_ref && !bounded {
+                self.report_ref_escape(b.span, "stored");
             }
             let slot = self.declare_slot(&b.name, b.ty.clone(), static_ref, b.span);
+            // L-OWN-020-2: `for x in &v` with `v: Vec<&str>`: the elements
+            // are static texts (rule 2), so `*x` is static.
+            if bounded && matches!(&b.ty, Type::Ref { inner, .. } if is_borrowed_text(inner)) {
+                if let Some(info) = self.slots.get_mut(&slot) {
+                    info.static_pointee = true;
+                }
+            }
             loop_slots.push(slot);
         }
 
@@ -133,6 +159,7 @@ impl<'a> OwnChecker<'a> {
                 if last_path_segment(&path) == "drop" {
                     // `drop(x)` is an explicit move (or a no-op copy).
                     for arg in args {
+                        self.uses.flows_to(arg, None);
                         self.eval_value(arg);
                     }
                 } else if builtin_ctor_stores_argument(&path) {
@@ -144,7 +171,7 @@ impl<'a> OwnChecker<'a> {
                     for arg in args {
                         self.eval_value(arg);
                         if self.is_nonstatic_ref(arg) {
-                            self.report_ref_escape(arg.span, "stockée");
+                            self.report_ref_escape(arg.span, "stored");
                         }
                     }
                 } else {
@@ -157,7 +184,7 @@ impl<'a> OwnChecker<'a> {
                 for arg in args {
                     self.eval_value(arg);
                     if self.is_nonstatic_ref(arg) {
-                        self.report_ref_escape(arg.span, "stockée");
+                        self.report_ref_escape(arg.span, "stored");
                     }
                 }
             }
@@ -177,6 +204,7 @@ impl<'a> OwnChecker<'a> {
     pub(super) fn eval_method_call(&mut self, expr: &Expr, receiver: &Expr, args: &[Expr]) {
         let snapshot = self.loans.len();
         self.call_depth = self.call_depth.saturating_add(1);
+        let mut receiver_loans = snapshot;
         match self.facts.methods.get(&expr.id).cloned() {
             Some(MethodTarget::User { item }) => {
                 let sig = self.facts.fn_sigs.get(&item);
@@ -196,6 +224,7 @@ impl<'a> OwnChecker<'a> {
                     Some(Receiver::ByValue) => self.eval_value(receiver),
                     None => self.borrow_receiver(receiver, false),
                 }
+                receiver_loans = self.loans.len();
                 if params.is_empty() {
                     for arg in args {
                         self.eval_call_arg(arg, None, true);
@@ -221,6 +250,7 @@ impl<'a> OwnChecker<'a> {
                 } else {
                     self.borrow_receiver(receiver, mutating);
                 }
+                receiver_loans = self.loans.len();
                 let stores_refs = builtin_method_stores_refs(&path);
                 for arg in args {
                     self.eval_call_arg(arg, None, !stores_refs);
@@ -233,7 +263,19 @@ impl<'a> OwnChecker<'a> {
                 }
             }
         }
-        self.loans.truncate(snapshot);
+        // A view returned by the method keeps what it borrows: the receiver
+        // alone for `Map`/`Arena` access, every operand otherwise (OWN-3.7).
+        let kept = if !self.may_borrow(expr) {
+            snapshot
+        } else if matches!(
+            self.facts.methods.get(&expr.id),
+            Some(MethodTarget::Builtin { path, .. }) if crate::builtins::is_view_method(path)
+        ) {
+            receiver_loans
+        } else {
+            self.loans.len()
+        };
+        self.loans.truncate(kept);
         self.call_depth = self.call_depth.saturating_sub(1);
         if self.facts.expr_types.get(&expr.id) == Some(&Type::Never) {
             self.diverged = true;
@@ -241,7 +283,7 @@ impl<'a> OwnChecker<'a> {
     }
 
     pub(super) fn borrow_receiver(&mut self, receiver: &Expr, mutable: bool) {
-        if let Some(mut place) = self.eval_place_expr(receiver) {
+        if let Some(mut place) = self.eval_place_for(receiver, mutable) {
             self.auto_deref(&mut place);
             self.borrow_place(&place, receiver.span, mutable, receiver.id);
         } else {
@@ -286,12 +328,12 @@ impl<'a> OwnChecker<'a> {
                 // A known parameter that is not a reference: the callers that
                 // pass a parameter type always forbid reference temporaries.
                 Some(_) => {
-                    self.report_ref_escape(arg.span, "stockée");
+                    self.report_ref_escape(arg.span, "stored");
                     self.eval_value(arg);
                 }
                 None => {
                     if !allow_ref_temporaries {
-                        self.report_ref_escape(arg.span, "stockée");
+                        self.report_ref_escape(arg.span, "stored");
                     }
                     self.eval_value(arg);
                 }
@@ -319,7 +361,13 @@ impl<'a> OwnChecker<'a> {
         if kind == UseKind::Move {
             self.own.consumed.insert(node);
         }
-        if !self.check_availability(place, span, Access::Move) {
+        // Taking a `Copy` value only reads it (OWN-2.3).
+        let access = if kind == UseKind::Copy && self.place_type(place) != Type::Error {
+            Access::Read
+        } else {
+            Access::Move
+        };
+        if !self.check_availability(place, span, access) {
             return;
         }
         if self.place_type(place).is_error_or_copy(self.facts) {
@@ -387,9 +435,9 @@ impl<'a> OwnChecker<'a> {
                 self.emit_diag(
                     E_IMMUTABLE,
                     span,
-                    format!("seconde affectation de la liaison immuable `{name}`"),
+                    format!("second assignment to the immutable binding `{name}`"),
                     vec![(
-                        "une liaison sans `mut` reçoit sa valeur une seule fois".to_string(),
+                        "a binding without `mut` receives its value only once".to_string(),
                         None,
                     )],
                 );
@@ -514,12 +562,22 @@ impl<'a> OwnChecker<'a> {
 
     /// Record a value use for the backend (RFC-OWN-FACTS-1, step A).
     pub(super) fn record_use(&mut self, node: NodeId, kind: UseKind, place: &Place) {
+        if let Some(binding) = self.slot_info(place.slot).map(|info| info.binding) {
+            match kind {
+                UseKind::Move => self.uses.moved(binding, node),
+                UseKind::BorrowMut => self.uses.written(binding),
+                _ => {}
+            }
+        }
         self.own.use_kind.insert(node, kind);
         self.own.place.insert(node, self.own_place(place));
     }
 
     /// Record a place without a value-use kind (writes).
     pub(super) fn record_place(&mut self, node: NodeId, place: &Place) {
+        if let Some(binding) = self.slot_info(place.slot).map(|info| info.binding) {
+            self.uses.written(binding);
+        }
         self.own.place.insert(node, self.own_place(place));
     }
 
@@ -597,7 +655,7 @@ impl<'a> OwnChecker<'a> {
                         self.report_partial_use_after_move(place, span, &rec, is_effective_move);
                     }
                     (_, rec) => {
-                        self.report_partial_move(place, span, rec.map(|r| r.span));
+                        self.report_partial_move(place, span, rec.as_ref());
                     }
                 }
                 return false;
@@ -634,6 +692,8 @@ impl<'a> OwnChecker<'a> {
     }
 
     pub(super) fn perform_move(&mut self, place: &Place, span: Span) {
+        self.move_depths
+            .insert((span.start, span.end), self.loop_stack.len());
         if place.steps.is_empty() {
             if let Some(st) = self.state.slots.get_mut(&place.slot) {
                 st.init = false;
@@ -690,6 +750,7 @@ impl<'a> OwnChecker<'a> {
             st.partial.insert(
                 place.steps.clone(),
                 PartialMove {
+                    steps: place.steps.clone(),
                     span,
                     used_since: false,
                 },
@@ -749,6 +810,10 @@ impl<'a> OwnChecker<'a> {
             // stores a reference to a temporary, which must be rejected like any
             // other escaping borrow (F2 audit finding).
             ExprKind::Unary { op: UnOp::Ref, .. } => false,
+            // L-OWN-020-2: `*x`, `x` a bounded borrow of a static text.
+            ExprKind::Unary {
+                op: UnOp::Deref, ..
+            } => self.static_derefs.contains(&expr.id),
             ExprKind::Path(path) => self
                 .path_local_slot(path)
                 .and_then(|slot| self.slot_info(slot))
@@ -830,6 +895,19 @@ impl<'a> OwnChecker<'a> {
 
     pub(super) fn is_nonstatic_ref(&self, expr: &Expr) -> bool {
         self.expr_type(expr).is_reference() && !self.is_static_ref(expr)
+            || self.is_access_view(expr)
+    }
+
+    /// OWN-6.8 / STD-20.3: the instruction view `Option<&V>` produced by
+    /// `Map::get` / `Map::get_mut`. (A view built by the user, `Some(&x)`, is
+    /// already refused at its constructor: not reported twice.)
+    pub(super) fn is_access_view(&self, expr: &Expr) -> bool {
+        matches!(expr.kind, ExprKind::MethodCall { .. })
+            && matches!(
+                self.facts.methods.get(&expr.id),
+                Some(MethodTarget::Builtin { path, .. }) if crate::builtins::is_view_method(path)
+            )
+            && holds_nested_ref(&self.expr_type(expr))
     }
 
     // ------------------------------------------------------------------
@@ -843,24 +921,44 @@ impl<'a> OwnChecker<'a> {
         message: String,
         notes: Vec<(String, Option<Span>)>,
     ) {
+        self.emit_move_diag(code, span, message, notes, None, false);
+    }
+
+    fn emit_move_diag(
+        &mut self,
+        code: &str,
+        span: Span,
+        message: String,
+        notes: Vec<(String, Option<Span>)>,
+        remedy: Option<super::advice::CloneRequest>,
+        used_elsewhere: bool,
+    ) {
         if !self.emit || self.budget_hit {
             return;
         }
         self.emitted = self.emitted.saturating_add(1);
         if self.emitted > MAX_DIAGS_PER_FN {
             self.budget_hit = true;
-            self.diags.push(Diagnostic::error(
-                E_LIMIT,
-                span,
-                "trop d'erreurs d'emprunt dans cette fonction ; analyse interrompue",
-            ));
+            self.pending.push(super::advice::Pending {
+                diag: Diagnostic::error(
+                    E_LIMIT,
+                    span,
+                    "too many borrow errors in this function; analysis stopped",
+                ),
+                remedy: None,
+                used_elsewhere: false,
+            });
             return;
         }
         let mut diag = Diagnostic::error(code, span, message);
         for (note, note_span) in notes {
             diag = diag.with_note(note, note_span);
         }
-        self.diags.push(diag);
+        self.pending.push(super::advice::Pending {
+            diag,
+            remedy,
+            used_elsewhere,
+        });
     }
 
     pub(super) fn report_uninit(&mut self, place: &Place, span: Span) {
@@ -869,8 +967,8 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_UNINIT,
             span,
-            format!("utilisation de `{name}` avant son initialisation"),
-            vec![("déclarée ici, sans valeur initiale".to_string(), decl)],
+            format!("use of `{name}` before it is initialised"),
+            vec![("declared here, without an initial value".to_string(), decl)],
         );
     }
 
@@ -882,28 +980,52 @@ impl<'a> OwnChecker<'a> {
         is_move: bool,
     ) {
         let name = self.display_place(place);
-        if is_move && st.moved && !st.used_since {
-            let first = st.move_span;
-            self.emit_diag(
-                E_DOUBLE_MOVE,
-                span,
-                format!("déplacement multiple de `{name}`"),
-                vec![("premier déplacement effectué ici".to_string(), first)],
-            );
+        // The whole binding was moved, even when only a field of it is read here.
+        let moved_name = self.display_place(&Place {
+            slot: place.slot,
+            steps: Vec::new(),
+        });
+        let first = st.move_span;
+        // A move written at or after this use can only reach it through a loop's
+        // back edge.
+        let from_loop =
+            !self.loop_stack.is_empty() && first.is_some_and(|moved| moved.start >= span.start);
+        let mut notes = Vec::new();
+        let (code, message) = if is_move && st.moved && !st.used_since {
+            notes.push(("first moved here".to_string(), first));
+            (E_DOUBLE_MOVE, format!("`{name}` is moved more than once"))
         } else {
-            let first = st.move_span;
             let note = if st.maybe_moved && !st.moved {
-                "déplacement possible sur un autre chemin (analyse conservatrice)"
+                "may have been moved here, on another path (conservative analysis)"
             } else {
-                "déplacement effectué ici"
+                "moved here"
             };
-            self.emit_diag(
+            notes.push((note.to_string(), first));
+            (
                 E_USE_AFTER_MOVE,
-                span,
-                format!("utilisation de `{name}` après son déplacement"),
-                vec![(note.to_string(), first)],
-            );
+                format!("use of `{name}` after it was moved"),
+            )
+        };
+        // `break` only leaves the innermost loop.
+        let outer_move =
+            first.is_some_and(|moved| self.move_depths.get(&(moved.start, moved.end)) == Some(&1));
+        if from_loop && outer_move {
+            notes.push((
+                format!(
+                    "an earlier iteration of the loop may have moved `{moved_name}`: if nothing \
+                     after the loop needs it, leave the loop right after the move (`break` or \
+                     `return`)"
+                ),
+                None,
+            ));
         }
+        let moved = Place {
+            slot: place.slot,
+            steps: Vec::new(),
+        };
+        let remedy = self.clone_request(&moved, first, span);
+        let elsewhere = first.is_some_and(|moved| moved != span);
+        self.emit_move_diag(code, span, message, notes, remedy, elsewhere);
     }
 
     pub(super) fn report_partial_use_after_move(
@@ -914,44 +1036,48 @@ impl<'a> OwnChecker<'a> {
         is_move: bool,
     ) {
         let name = self.display_place(place);
-        if is_move && !rec.used_since {
-            self.emit_diag(
-                E_DOUBLE_MOVE,
-                span,
-                format!("déplacement multiple de `{name}`"),
-                vec![(
-                    "déplacement partiel effectué ici".to_string(),
-                    Some(rec.span),
-                )],
-            );
+        let (code, message) = if is_move && !rec.used_since {
+            (E_DOUBLE_MOVE, format!("`{name}` is moved more than once"))
         } else {
-            self.emit_diag(
+            (
                 E_USE_AFTER_MOVE,
-                span,
-                format!("utilisation de `{name}` après son déplacement"),
-                vec![(
-                    "déplacement partiel effectué ici".to_string(),
-                    Some(rec.span),
-                )],
-            );
-        }
+                format!("use of `{name}` after it was moved"),
+            )
+        };
+        let notes = vec![("partially moved here".to_string(), Some(rec.span))];
+        let moved = Place {
+            slot: place.slot,
+            steps: rec.steps.clone(),
+        };
+        let remedy = self.clone_request(&moved, Some(rec.span), span);
+        self.emit_move_diag(code, span, message, notes, remedy, rec.span != span);
     }
 
     pub(super) fn report_partial_move(
         &mut self,
         place: &Place,
         span: Span,
-        moved_span: Option<Span>,
+        record: Option<&PartialMove>,
     ) {
         let name = self.display_place(place);
-        self.emit_diag(
+        let notes = vec![(
+            "a field or an element has already been moved".to_string(),
+            record.map(|r| r.span),
+        )];
+        let remedy = record.and_then(|rec| {
+            let moved = Place {
+                slot: place.slot,
+                steps: rec.steps.clone(),
+            };
+            self.clone_request(&moved, Some(rec.span), span)
+        });
+        self.emit_move_diag(
             E_PARTIAL_MOVE,
             span,
-            format!("utilisation de l'agrégat `{name}` après un déplacement partiel"),
-            vec![(
-                "un champ ou un élément a déjà été déplacé".to_string(),
-                moved_span,
-            )],
+            format!("use of the aggregate `{name}` after a partial move"),
+            notes,
+            remedy,
+            record.is_some_and(|rec| rec.span != span),
         );
     }
 
@@ -960,13 +1086,11 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_PARTIAL_MOVE,
             span,
-            format!(
-                "ré-initialisation de `{name}` impossible : le tableau a subi un autre                  déplacement partiel"
-            ),
+            format!("cannot reinitialise `{name}`: the array has another partial move"),
             vec![
-                ("déplacement partiel effectué ici".to_string(), Some(moved_span)),
+                ("partially moved here".to_string(), Some(moved_span)),
                 (
-                    "ré-assigner le tableau entier pour le ré-initialiser".to_string(),
+                    "assign the whole array to reinitialise it".to_string(),
                     None,
                 ),
             ],
@@ -977,9 +1101,9 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_MOVE_INDEXED,
             span,
-            "déplacement d'un élément de `Vec` par indexation interdit".to_string(),
+            "cannot move an element out of a `Vec` by indexing".to_string(),
             vec![(
-                "utiliser `.pop()`, un motif ou une méthode sur `&mut self`".to_string(),
+                "use `.pop()`, a pattern or a `&mut self` method".to_string(),
                 None,
             )],
         );
@@ -989,9 +1113,9 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_MOVE_BORROWED,
             span,
-            "déplacement d'une valeur à travers une référence interdit".to_string(),
+            "cannot move a value out through a reference".to_string(),
             vec![(
-                "la valeur empruntée n'est pas possédée par cette fonction".to_string(),
+                "the borrowed value is not owned by this function".to_string(),
                 None,
             )],
         );
@@ -1007,20 +1131,20 @@ impl<'a> OwnChecker<'a> {
     ) {
         let name = self.display_place(place);
         let message = match access {
-            Access::Move => format!("déplacement de `{name}` pendant qu'il est emprunté"),
-            Access::Read => format!("lecture de `{name}` pendant un emprunt exclusif"),
-            Access::Write => format!("écriture de `{name}` pendant qu'il est emprunté"),
+            Access::Move => format!("cannot move `{name}` while it is borrowed"),
+            Access::Read => format!("cannot read `{name}` while it is exclusively borrowed"),
+            Access::Write => format!("cannot write `{name}` while it is borrowed"),
             Access::BorrowExclusive => {
-                format!("emprunt exclusif de `{name}` en conflit avec un prêt actif")
+                format!("exclusive borrow of `{name}` conflicts with an active borrow")
             }
             Access::BorrowShared => {
-                format!("emprunt partagé de `{name}` en conflit avec un emprunt exclusif")
+                format!("shared borrow of `{name}` conflicts with an exclusive borrow")
             }
         };
         let kind = if loan_mutable {
-            "un prêt exclusif est déjà actif ici"
+            "an exclusive borrow is already active here"
         } else {
-            "un prêt partagé est déjà actif ici"
+            "a shared borrow is already active here"
         };
         self.emit_diag(
             E_BORROW_CONFLICT,
@@ -1034,9 +1158,9 @@ impl<'a> OwnChecker<'a> {
         self.emit_diag(
             E_REF_ESCAPE,
             span,
-            format!("une référence ne peut pas être {action} en Core 1.0"),
+            format!("a reference cannot be {action} in Core 1.0"),
             vec![(
-                "une référence ne vit que le temps de l'instruction ; seule `&'static str` est stockable"
+                "a reference lives only for its statement; only `&'static str` can be stored"
                     .to_string(),
                 None,
             )],
@@ -1078,5 +1202,42 @@ impl<'a> OwnChecker<'a> {
             }
         }
         out
+    }
+}
+
+/// Whether a value of `ty` holds a reference at any depth.
+pub(super) fn holds_reference(ty: &Type) -> bool {
+    match ty {
+        Type::Ref { .. } => true,
+        Type::Option(i) | Type::Vec(i) | Type::Slice(i) | Type::Array { elem: i, .. } => {
+            holds_reference(i)
+        }
+        Type::Result(a, b) => holds_reference(a) || holds_reference(b),
+        Type::Tuple(items) => items.iter().any(holds_reference),
+        _ => false,
+    }
+}
+
+/// OWN-6.1 / OWN-6.8: a value whose type holds a reference **inside** an
+/// `Option`, `Result`, tuple, array or `Vec` (a bounded view such as
+/// `Map::get`'s `Option<&V>`) can be neither stored nor returned. Text
+/// (`&str`) is left to the static-text provenance rules (OWN-6.2).
+pub(super) fn holds_nested_ref(ty: &Type) -> bool {
+    fn inner(t: &Type) -> bool {
+        match t {
+            Type::Ref { inner: i, .. } => !matches!(**i, Type::Str) || inner(i),
+            Type::Option(i) | Type::Vec(i) | Type::Slice(i) | Type::Array { elem: i, .. } => {
+                inner(i)
+            }
+            Type::Result(a, b) => inner(a) || inner(b),
+            Type::Tuple(items) => items.iter().any(inner),
+            _ => false,
+        }
+    }
+    match ty {
+        Type::Option(i) | Type::Vec(i) | Type::Array { elem: i, .. } => inner(i),
+        Type::Result(a, b) => inner(a) || inner(b),
+        Type::Tuple(items) => items.iter().any(inner),
+        _ => false,
     }
 }

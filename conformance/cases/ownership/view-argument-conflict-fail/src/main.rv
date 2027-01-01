@@ -1,0 +1,11 @@
+use std::io;
+
+fn f(a: &str, m: &mut String) -> () effects(io, alloc) {
+    m.push_str("zzzz");
+    io::println(a);
+}
+
+fn main() -> () effects(io, alloc) {
+    let mut s = String::from("abc");
+    f(s.as_str(), &mut s);
+}

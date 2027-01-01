@@ -1,0 +1,8 @@
+fn hold<T>(x: T) -> T effects() {
+    let kept = x;
+    kept
+}
+
+fn main() -> () effects() {
+    let big = hold([0.0f32; 20000]);
+}

@@ -1,0 +1,12 @@
+{
+  "id": "effects/rt-int-abs-fail",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "STD-12.4 / EFF-4.7: `abs` on a signed integer panics on `MIN`."
+}

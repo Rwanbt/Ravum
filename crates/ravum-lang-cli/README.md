@@ -25,7 +25,7 @@ The binary is `target/debug/ravum-lang` (`ravum-lang.exe` on Windows). It uses
 | `check [PATH] [--json] [--profile core\|pure\|rt] [--locked]` | implemented |
 | `build [PATH] [--release] [--target TRIPLE] [--emit-rust FILE] [--emit-ir]` | implemented (needs `rustc`) |
 | `run [PATH] [--json] [--target TRIPLE] [-- ARGS...]` | implemented (needs `rustc`; `wasm32-wasip1` needs Node.js) |
-| `watch [PATH] [--run] [--release]` (alias `dev`) | implemented; polling restart loop (see `docs/CLI-WATCH-WASM.md`) |
+| `watch [PATH] [--run] [--release]` (alias `dev`) | implemented; polling restart loop (see `docs/guide/CLI-WATCH-WASM.md`) |
 | `test [PATH] [--filter S] [--json]` | implemented (needs `rustc`) |
 | `fmt [PATH] [--check]` | implemented |
 | `lint [PATH] [--deny CODE]...` | implemented; reports checker warnings (`W-*`) only |
@@ -156,7 +156,8 @@ program that exited 1.
 
 Warnings do not fail `check`. `lint --deny CODE` (or `--deny all`) turns a
 matching warning into a failure. Only the canonical warning list is reported
-(`W-RES-UNUSED-IMPORT`, `W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED`); no heuristic
+(`W-RES-UNUSED-IMPORT`, `W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED`,
+`W-TYP-CERTAIN-PANIC`, `W-CONC-DROPPED-HANDLE`); no heuristic
 rule is invented.
 
 ## Loader policy (`ravum-lang-sema/src/loader.rs`)
@@ -270,6 +271,8 @@ digest, `MAX_LOCKFILE_SIZE = 1 MiB`. Non-UTF-8 sources are `E-IO-INVALID-UTF8`.
 
 * Generated Rust: `<package>/.ravum/gen/main.rs` (tests: `gen/tests.rs`);
   `--emit-rust FILE` writes the generated file at the explicit path instead.
+  `rustc` compiles the same program cut into one file per module,
+  `.ravum/build/<identity>/gen/rvm_root/m<n>.rs`; its messages name those files.
 * Binaries: `<package>/.ravum/bin/<name>[.exe]`; library packages build with
   `--crate-type lib` into `<package>/.ravum/lib/<name>.rlib`. Test runners are
   `<package>/.ravum/bin/<name>-tests[.exe]`.
@@ -280,7 +283,7 @@ digest, `MAX_LOCKFILE_SIZE = 1 MiB`. Non-UTF-8 sources are `E-IO-INVALID-UTF8`.
   effects, constants, dependencies). It is explicitly **not** a stable IR.
 * `--target wasm32-wasip1` (build/run) writes `.ravum/bin/<name>.wasm` and runs
   it through a generated Node.js WASI preview1 launcher; see
-  `docs/CLI-WATCH-WASM.md` for prerequisites and limits (no preopened host
+  `docs/guide/CLI-WATCH-WASM.md` for prerequisites and limits (no preopened host
   directory, no threads/FFI, Node.js 22+).
 * `run` executes from the package root and forwards args (after `--`), stdin,
   stdout, stderr and the exit code.
@@ -305,7 +308,13 @@ digest, `MAX_LOCKFILE_SIZE = 1 MiB`. Non-UTF-8 sources are `E-IO-INVALID-UTF8`.
   no HTML. Doc comments are not in the Core 1.0 AST, so prose documentation is
   not generated.
 * `cache clean` removes only a real `<package>/.ravum/` directory (refuses
-  symlinks and any other path); no automatic GC exists in Core 1.0.
+  symlinks and any other path).
+* `build/` keeps one directory per build identity. A `watch` session (rustc
+  backend, with or without `--run`/`--reload`; the jit backend creates none)
+  keeps the last 5 it created, plus those of its running and rollback versions.
+  It never removes a directory that existed before, one another process built
+  into, or anything while another build holds `.ravum/build.lock`. Nothing else
+  is removed automatically; a session that ends leaves its last directories.
 * Human-readable output strips the Windows `\\?\` verbatim prefix; internal
   filesystem operations may still use canonical verbatim paths.
 

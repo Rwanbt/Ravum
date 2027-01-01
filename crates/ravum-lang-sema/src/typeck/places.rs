@@ -12,25 +12,51 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         let recv_ty = self.check_expr(receiver, None);
         let recv_ty = self.resolve_vars(&recv_ty);
         let base = deref_type(&recv_ty);
-        // `Vec<T>::clone` exists only for `Copy` elements (STD-10.4, F-STD-024).
-        // For a mobile element the method does not exist at all, so the
-        // diagnostic is a resolution failure, not a type mismatch.
-        if name == "clone" {
-            if let Type::Vec(inner) = &base {
-                if !crate::own::is_copy_type(inner, self.facts) {
-                    self.error(
-                        "E-RES-UNKNOWN",
-                        *name_span,
-                        format!(
-                            "`clone` on `Vec<{inner}>` requires a `Copy` element type; \
-                             `{inner}` is mobile"
-                        ),
-                    );
+        // OWN-6.14 / RFC-UI-LANG-1 P5: `clone()` is structural. It exists on
+        // every struct, enum, `Option`, `Result` and tuple whose components
+        // are all clonable, and on `Vec<T>` when `T` is clonable; a resource
+        // (or anything containing one) has no `clone` (E-RES-UNKNOWN, with
+        // the offending component). A user-defined `clone` method wins.
+        if name == "clone" && args.is_empty() {
+            let structural = match &base {
+                Type::Nominal { def, .. } => self.world.method(*def, name, false).is_none(),
+                Type::Vec(_) | Type::Option(_) | Type::Result(..) | Type::Tuple(_) => true,
+                _ => false,
+            };
+            if structural {
+                match clonability(self.facts, &base) {
+                    Ok(alloc) => {
+                        if !matches!(base, Type::Vec(_)) {
+                            let path = if alloc { "Clone::clone" } else { "Clone::copy" };
+                            self.facts.methods.insert(
+                                expr.id,
+                                MethodTarget::Builtin {
+                                    path: path.to_string(),
+                                    ret: base.clone(),
+                                },
+                            );
+                            return base;
+                        }
+                    }
+                    Err(why) => {
+                        self.error(
+                            "E-RES-UNKNOWN",
+                            *name_span,
+                            format!("no `clone` on `{base}`: {why}"),
+                        );
+                        self.facts.methods.insert(expr.id, MethodTarget::Error);
+                        return Type::Error;
+                    }
                 }
             }
         }
         match &base {
-            Type::Nominal { def, .. } => {
+            // `Map<K, V>` is a prelude type with builtin methods (STD-20).
+            Type::Nominal { def, .. }
+                if *def != crate::builtins::PRELUDE_MAP_DEF
+                    && *def != crate::builtins::PRELUDE_ARENA_DEF
+                    && *def != crate::builtins::PRELUDE_HANDLE_DEF =>
+            {
                 let entry = self.world.method(*def, name, false).cloned();
                 match entry {
                     Some(entry) => {
@@ -43,10 +69,12 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         ty
                     }
                     None => {
-                        self.error(
+                        let similar = self.similar_method(name, Some(*def), None);
+                        self.error_similar(
                             "E-RES-UNKNOWN",
                             *name_span,
                             format!("no method `{name}` on type `{base}`"),
+                            similar,
                         );
                         for arg in args {
                             self.check_expr(arg, None);
@@ -58,6 +86,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             }
             Type::String
             | Type::Vec(_)
+            | Type::Nominal { .. }
             | Type::Option(_)
             | Type::Result(_, _)
             | Type::Slice(_)
@@ -81,6 +110,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 let kind = method_self_kind(&base);
                 match kind.and_then(|k| builtins::builtin_method(k, name)) {
                     Some(sig) => {
+                        if builtins::builtin_method_takes_exclusive_receiver(kind.unwrap(), name) {
+                            self.guard_invariant_write(receiver);
+                        }
                         if builtins::builtin_method_takes_exclusive_receiver(kind.unwrap(), name)
                             && !self.is_mutable_place(receiver)
                         {
@@ -126,6 +158,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                                 }
                             }
                         }
+                        if let Type::Vec(elem) = &base {
+                            self.check_vec_element(sig.path, elem, *name_span);
+                        }
                         let ret = self.resolve_vars(&builtins::method_ret_type(sig, &env));
                         self.facts.methods.insert(
                             expr.id,
@@ -137,11 +172,22 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         ret
                     }
                     None => {
-                        self.error(
-                            "E-RES-UNKNOWN",
-                            *name_span,
-                            format!("no builtin method `{name}` on type `{base}`"),
-                        );
+                        let message = format!("no builtin method `{name}` on type `{base}`");
+                        let copy_text = match base {
+                            Type::Str | Type::String if name == "to_owned" && args.is_empty() => {
+                                Some("to copy text, write `.to_string()` (effect `alloc`)")
+                            }
+                            _ => None,
+                        };
+                        match copy_text {
+                            Some(note) => {
+                                self.error_note("E-RES-UNKNOWN", *name_span, message, note, None)
+                            }
+                            None => {
+                                let similar = self.similar_method(name, None, kind);
+                                self.error_similar("E-RES-UNKNOWN", *name_span, message, similar);
+                            }
+                        }
                         for arg in args {
                             self.check_expr(arg, None);
                         }
@@ -162,6 +208,15 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.facts.methods.insert(expr.id, MethodTarget::Error);
                 Type::Error
             }
+            // The receiver already failed and was reported: check the
+            // arguments, add no second error.
+            Type::Error => {
+                for arg in args {
+                    self.check_expr(arg, None);
+                }
+                self.facts.methods.insert(expr.id, MethodTarget::Error);
+                Type::Error
+            }
             _ => {
                 self.error(
                     "E-RES-UNKNOWN",
@@ -174,6 +229,34 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.facts.methods.insert(expr.id, MethodTarget::Error);
                 Type::Error
             }
+        }
+    }
+
+    /// STD-10.9 and STD-10.12: the element types `sort` and `contains` accept,
+    /// those of `<` (TYP-7.4) and of `==` on a scalar or an owned text.
+    fn check_vec_element(&mut self, path: &str, elem: &Type, span: Span) {
+        let (code, method) = match path {
+            "Vec::sort" => ("E-TYP-CMP", "sort"),
+            "Vec::contains" => ("E-TYP-EQ", "contains"),
+            _ => return,
+        };
+        let t = self.resolve_vars(elem);
+        let ordered = t.is_int() || t.is_float() || t == Type::Char;
+        let equatable = ordered || t == Type::Bool || t == Type::String;
+        // STD-10.14: `sort` also orders text, which has no `<` (TYP-7.4).
+        let text = t == Type::String
+            || matches!(&t, Type::Ref { inner, .. } if matches!(**inner, Type::Str));
+        let accepted = if method == "sort" {
+            ordered || text
+        } else {
+            equatable
+        };
+        if !accepted && t != Type::Error {
+            self.error(
+                code,
+                span,
+                format!("`{method}` is not defined for `Vec<{t}>` in Core 1.0"),
+            );
         }
     }
 
@@ -203,6 +286,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         // builtin path already enforces this, the user-method path did not:
         // `P { x: 0 }.set()` and `p.set()` on an immutable binding were
         // accepted and rustc rejected the generated code (E0596/E0594).
+        if matches!(sig.receiver, Some(Receiver::Exclusive)) {
+            self.guard_invariant_write(receiver);
+        }
         if matches!(sig.receiver, Some(Receiver::Exclusive)) && !self.receiver_is_mutable(receiver)
         {
             self.error(
@@ -257,6 +343,11 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 }
             }
         }
+        // The arguments of `impl<T> Foo<T>` are the receiver's, in order.
+        if let Type::Nominal { args: actual, .. } = recv {
+            let type_args = actual.iter().cloned().map(Some).collect();
+            self.record_instance(entry.item, type_args, *name_span);
+        }
         let ret = self.resolve_vars(&substitute(&sig.ret, &subst));
         (entry.item, ret)
     }
@@ -268,6 +359,11 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     pub(super) fn check_field(&mut self, base: &Expr, name: &str, span: Span) -> Type {
         let base_ty = self.check_expr(base, None);
         let ty = deref_type(&base_ty);
+        // STD-13.1 (MUST): the prelude `Error` is an ordinary struct with one
+        // public field, `message: String`. It has no item, so no struct facts.
+        if crate::builtins::is_error_type(&ty) && name == "message" {
+            return Type::String;
+        }
         match ty {
             Type::Nominal { def, ref args, .. } => {
                 let Some(field) = self
@@ -294,10 +390,17 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                             ),
                         );
                     } else {
-                        self.error(
+                        let fields = self.facts.structs.get(&def).map(|info| info.fields.clone());
+                        let visible = self.aggregate_field_visible(&def);
+                        let similar = self.similar_field(
+                            name,
+                            fields.iter().flatten().filter(|f| f.public || visible),
+                        );
+                        self.error_similar(
                             "E-TYP-FIELD",
                             span,
                             format!("no field `{name}` on type `{ty}`"),
+                            similar,
                         );
                     }
                     return Type::Error;
@@ -314,6 +417,8 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 );
                 Type::Error
             }
+            // The base already failed and was reported: no second error.
+            Type::Error => Type::Error,
             _ => {
                 // A method name used without a call is not a field and not a
                 // value: `s.parse_i64` is a resolution failure (STD-9.10,
@@ -475,6 +580,13 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     return ty;
                 }
                 let inner_ty = self.check_expr(operand, expected.filter(|t| t.is_numeric()));
+                if inner_ty.is_signed_int() && is_minimum_literal(operand, &inner_ty) {
+                    self.error(
+                        "E-TYP-LITERAL-RANGE",
+                        expr.span,
+                        format!("the negation of the minimum of `{inner_ty}` does not fit in it"),
+                    );
+                }
                 match &inner_ty {
                     t if t.is_signed_int() || t.is_float() => inner_ty.clone(),
                     Type::Never | Type::Error => inner_ty.clone(),
@@ -509,6 +621,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             }
             UnOp::Ref | UnOp::RefMut => {
                 let inner_ty = self.check_expr(operand, None);
+                if op == UnOp::RefMut {
+                    self.guard_invariant_write(operand);
+                }
                 // `&mut` of a place needs a mutable place (rustc E0596). A
                 // value that is not a place is a temporary and may be borrowed.
                 if op == UnOp::RefMut
@@ -643,11 +758,11 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             }
             B::Shl | B::Shr => {
                 if l_ty.is_int() && r_ty.is_int() {
-                    if is_negative_int_literal(rhs) {
+                    if shift_amount_refused(rhs, &r_ty) {
                         self.error(
                             "E-TYP-SHIFT",
                             rhs.span,
-                            "shift amount must not be negative".to_string(),
+                            "shift amount must be unsigned or a non-negative constant".to_string(),
                         );
                     }
                     l_ty
@@ -668,11 +783,14 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 // `f32`/`f64`, `bool`, `char`, et sur le texte (`String`, `&str`
                 // et tout mélange des deux). Les agrégats restent non
                 // comparables (`E-TYP-EQ`).
+                // HDL-9: `==` on `Handle<T>` compares its three components.
                 let same_scalar = l_ty == r_ty
                     && (l_ty.is_int()
                         || l_ty.is_float()
                         || l_ty == Type::Bool
-                        || l_ty == Type::Char);
+                        || l_ty == Type::Char
+                        || crate::builtins::is_handle_type(&l_ty)
+                        || crate::builtins::is_ui_node_id_type(&l_ty));
                 if (is_text_like(&l_ty) && is_text_like(&r_ty)) || same_scalar {
                     Type::Bool
                 } else if l_ty.is_numeric() && r_ty.is_numeric() {
@@ -749,8 +867,53 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         }
     }
 
+    /// RFC-INVARIANTS-1 INV-9: outside the methods of `S`, a field of a
+    /// struct `S` with invariants is never written nor borrowed `&mut`
+    /// (`E-CON-FIELD-WRITE`): every change goes through a `&mut self`
+    /// method, whose exit checks the invariants.
+    pub(super) fn guard_invariant_write(&mut self, place: &Expr) {
+        let mut cur = place;
+        loop {
+            match &cur.kind {
+                ExprKind::Field { base, name } => {
+                    let mut t = self.facts.expr_types.get(&base.id).cloned();
+                    while let Some(Type::Ref { inner, .. }) = t {
+                        t = Some(*inner);
+                    }
+                    if let Some(Type::Nominal {
+                        def, name: sname, ..
+                    }) = &t
+                    {
+                        let guarded = self
+                            .facts
+                            .structs
+                            .get(def)
+                            .is_some_and(|s| !s.invariants.is_empty());
+                        let inside =
+                            matches!(&self.self_ty, Some(Type::Nominal { def: d, .. }) if d == def);
+                        if guarded && !inside {
+                            self.error(
+                                "E-CON-FIELD-WRITE",
+                                cur.span,
+                                format!(
+                                    "field `{}` of `{sname}` cannot be written or borrowed `&mut` outside its methods: `{sname}` has an `invariant` (INV-9); use a `&mut self` method",
+                                    name.name
+                                ),
+                            );
+                            return;
+                        }
+                    }
+                    cur = base;
+                }
+                ExprKind::TupleIndex { base, .. } | ExprKind::Index { base, .. } => cur = base,
+                _ => return,
+            }
+        }
+    }
+
     pub(super) fn check_assign(&mut self, target: &Expr, value: &Expr) -> Type {
         let target_ty = self.check_expr(target, None);
+        self.guard_invariant_write(target);
         let value_ty = self.check_value_expr(value, Some(&target_ty));
         if !Self::compatible(&value_ty, &target_ty) {
             self.error(
@@ -876,8 +1039,13 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         use ast::CompoundOp as B;
         let sym = format!("{}=", op.as_str());
         let target_ty = self.check_expr(target, None);
+        self.guard_invariant_write(target);
         let value_ty = self.check_value_expr(value, Some(&target_ty));
+        // DIAG-4.2: an operand already in error is not reported again
+        // through the compound operator (same rule as `binary_result_type`).
+        let already_failed = target_ty == Type::Error || value_ty == Type::Error;
         match op {
+            _ if already_failed => {}
             B::Add | B::Sub | B::Mul | B::Div | B::Rem => {
                 // TYP-13.2 : aucune conversion implicite, pas même entre deux
                 // entiers (`i32` vs `i64`) ni entre `f32` et `f64` (EXPR-4.8).
@@ -917,14 +1085,14 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             B::Shl | B::Shr => {
                 // EXPR-3.4 : comme pour `<<`/`>>`, les deux opérandes doivent
                 // être entiers mais leurs types peuvent différer (le résultat a
-                // le type de la gauche) ; un décalage littéral négatif est
-                // refusé statiquement.
+                // le type de la gauche) ; une quantité dont le signe n'est pas
+                // prouvé positif à la compilation est refusée.
                 if target_ty.is_int() && value_ty.is_int() {
-                    if is_negative_int_literal(value) {
+                    if shift_amount_refused(value, &value_ty) {
                         self.error(
                             "E-TYP-SHIFT",
                             value.span,
-                            "shift amount must not be negative".to_string(),
+                            "shift amount must be unsigned or a non-negative constant".to_string(),
                         );
                     }
                 } else {
@@ -980,4 +1148,16 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     // ------------------------------------------------------------------
     // Contrôle
     // ------------------------------------------------------------------
+}
+
+/// Whether `expr` is the literal `-MIN` of the signed type `ty`.
+fn is_minimum_literal(expr: &Expr, ty: &Type) -> bool {
+    let ExprKind::Unary {
+        op: UnOp::Neg,
+        expr: literal,
+    } = &expr.kind
+    else {
+        return false;
+    };
+    matches!(literal.kind, ExprKind::Int { value, .. } if value == int_bounds(ty).0)
 }

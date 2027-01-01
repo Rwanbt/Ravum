@@ -1,0 +1,10 @@
+struct S {
+    x: Inconnu,
+}
+
+fn b() -> i64 effects() {
+    return true;
+}
+
+fn main() -> () effects() {
+}

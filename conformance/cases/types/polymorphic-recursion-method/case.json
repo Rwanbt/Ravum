@@ -1,0 +1,8 @@
+{
+  "id": "types/polymorphic-recursion-method",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-RECURSIVE"
+  ],
+  "notes": "TYP-11.8 through a method of a generic type."
+}

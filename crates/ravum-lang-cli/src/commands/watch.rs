@@ -43,17 +43,20 @@
 //! is invalid (the loop never starts); `3` is *reported* as a build failure when
 //! `rustc` disappears mid-watch, but the loop keeps running.
 
-use ravum_lang_sema::Profile;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::pipeline::{self, BuildOptions};
+use crate::retention;
 use crate::util;
+
+mod reload;
+pub(crate) use reload::run as run_reload;
 
 /// Poll interval (mission range: 200–400 ms).
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -66,6 +69,17 @@ const MAX_STALE_REBUILDS: u32 = 16;
 
 /// Set by the console signal handler; checked by the poll loop.
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Stop requests received: `watch --reload` forces its exit on the second one.
+static STOPS: AtomicU32 = AtomicU32::new(0);
+
+fn stop_count() -> u32 {
+    STOPS.load(Ordering::SeqCst)
+}
+
+fn reset_stop() {
+    STOP.store(false, Ordering::SeqCst);
+    STOPS.store(0, Ordering::SeqCst);
+}
 
 pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64>) -> i32 {
     let root = match watch_root(path) {
@@ -82,24 +96,27 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
 
     let mut runner = Runner::new(&root);
     let mut pending_change;
+    // T13: the check of each rebuild reuses the previous one's unchanged
+    // bodies (complete facts; a full check when nothing can be reused).
+    let mut session = pipeline::IncrementalSession::default();
 
     // Initial build: no previous version exists, so a build whose snapshot was
     // already superseded is discarded and retried. If the sources never settle,
     // nothing is started and the poll loop retries on the next change.
-    let mut attempt = build_guarded(path, release, &root);
+    let mut attempt = build_guarded(path, release, &root, &mut session);
     let mut stale = 0u32;
     while needs_rebuild(&attempt) && stale < MAX_STALE_REBUILDS {
         stale += 1;
         say("[ravum] sources changed during the initial build; rebuilding");
-        attempt = build_guarded(path, release, &root);
+        attempt = build_guarded(path, release, &root, &mut session);
     }
     let initial_stable = attempt.stable() && !is_stale(&attempt);
     let mut snapshot = next_snapshot(&attempt, &root);
     match attempt.outcome {
-        BuildOutcome::Ok(binary) if initial_stable && still_current(&attempt, &root) => {
+        BuildOutcome::Ok(binary, build_dir) if initial_stable && still_current(&attempt, &root) => {
             say("[ravum] build ok");
             if run_child {
-                runner.activate(&root, &binary);
+                runner.activate(&root, &binary, build_dir);
             }
             pending_change = false;
         }
@@ -116,6 +133,7 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
         }
     }
 
+    runner.prune_builds(&root);
     if max_rebuilds == Some(0) {
         runner.shutdown(true);
         return util::EXIT_OK;
@@ -145,12 +163,12 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
         say("[ravum] change detected");
 
         // Build first, without touching the running child.
-        let mut attempt = build_guarded(path, release, &root);
+        let mut attempt = build_guarded(path, release, &root, &mut session);
         let mut stale = 0u32;
         while needs_rebuild(&attempt) && stale < MAX_STALE_REBUILDS {
             stale += 1;
             say("[ravum] source changed during the build; discarding that result and rebuilding");
-            attempt = build_guarded(path, release, &root);
+            attempt = build_guarded(path, release, &root, &mut session);
         }
         let stable = attempt.stable() && !is_stale(&attempt);
         // Absorb the build's own side effects (`ravum.lock`) *after* recording
@@ -158,10 +176,10 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
         // while a change that arrived after the last source scan still does.
         snapshot = next_snapshot(&attempt, &root);
         match attempt.outcome {
-            BuildOutcome::Ok(binary) if stable && still_current(&attempt, &root) => {
+            BuildOutcome::Ok(binary, build_dir) if stable && still_current(&attempt, &root) => {
                 say("[ravum] build ok");
                 if run_child {
-                    runner.activate(&root, &binary);
+                    runner.activate(&root, &binary, build_dir);
                 }
             }
             BuildOutcome::Failed(code) => {
@@ -186,6 +204,7 @@ pub fn run(path: &Path, run_child: bool, release: bool, max_rebuilds: Option<u64
                 pending_change = true;
             }
         }
+        runner.prune_builds(&root);
         rebuilds = rebuilds.saturating_add(1);
 
         if max_rebuilds.map(|max| rebuilds >= max).unwrap_or(false) {
@@ -199,8 +218,20 @@ fn stop_requested() -> bool {
     STOP.load(Ordering::SeqCst)
 }
 
+/// For `run` (decision V2-K1): install the same interrupt handler and report
+/// whether an interrupt arrived, so the launched program can be stopped too.
+pub(crate) fn install_interrupt_handler() {
+    STOP.store(false, Ordering::SeqCst);
+    signal::install();
+}
+
+pub(crate) fn interrupt_requested() -> bool {
+    stop_requested()
+}
+
 enum BuildOutcome {
-    Ok(PathBuf),
+    /// The published artifact and its build directory.
+    Ok(PathBuf, PathBuf),
     /// The pipeline refused to publish because the sources changed while rustc
     /// ran (`pipeline::BuildError::Stale`): a discarded result, not a user error.
     Stale,
@@ -234,9 +265,14 @@ impl BuildAttempt {
     }
 }
 
-fn build_guarded(path: &Path, release: bool, root: &Path) -> BuildAttempt {
+fn build_guarded(
+    path: &Path,
+    release: bool,
+    root: &Path,
+    session: &mut pipeline::IncrementalSession,
+) -> BuildAttempt {
     let before = source_snapshot(scan(root));
-    let outcome = build_once(path, release);
+    let outcome = build_once(path, release, session);
     let after = source_snapshot(scan(root));
     BuildAttempt {
         outcome,
@@ -273,8 +309,20 @@ fn merge_lockfile_state(
     snapshot
 }
 
-fn build_once(path: &Path, release: bool) -> BuildOutcome {
-    let frontend = pipeline::analyze(path, Profile::Core, false);
+fn build_once(
+    path: &Path,
+    release: bool,
+    session: &mut pipeline::IncrementalSession,
+) -> BuildOutcome {
+    let (frontend, stats) = pipeline::analyze_incremental(path, session);
+    if let Some(st) = stats {
+        say(&format!(
+            "[ravum] check: {} bodies reused, {} checked{}",
+            st.reused_bodies,
+            st.checked_bodies,
+            st.full.map(|r| format!(" (full: {r})")).unwrap_or_default()
+        ));
+    }
     if !frontend.success() {
         eprint!("{}", pipeline::render_diags(&frontend));
         return BuildOutcome::Failed(util::EXIT_FAIL);
@@ -284,7 +332,7 @@ fn build_once(path: &Path, release: bool) -> BuildOutcome {
         ..BuildOptions::default()
     };
     match pipeline::compile_program(&frontend, &options) {
-        Ok(artifacts) => BuildOutcome::Ok(artifacts.binary),
+        Ok(artifacts) => BuildOutcome::Ok(artifacts.binary, artifacts.build_dir),
         Err(pipeline::BuildError::Stale(message)) => {
             // P0-B re-reads the sources before publishing; a difference means the
             // artifact no longer matches the disk. Watch treats it as a discarded
@@ -310,6 +358,8 @@ struct Runner {
     /// Copy that is currently running (or was last started successfully).
     last_good: Option<PathBuf>,
     counter: u64,
+    /// Build directories of the running and rollback versions.
+    activated: Vec<PathBuf>,
 }
 
 impl Runner {
@@ -322,14 +372,20 @@ impl Runner {
             child: None,
             last_good: None,
             counter: 0,
+            activated: Vec::new(),
         }
+    }
+
+    fn prune_builds(&self, root: &Path) {
+        let protected: Vec<&Path> = self.activated.iter().map(PathBuf::as_path).collect();
+        retention::prune(root, &protected);
     }
 
     /// Build a private copy of `artifact` next to the cache (never inside the
     /// watched source tree) and run it.
-    fn activate(&mut self, root: &Path, artifact: &Path) {
+    fn activate(&mut self, root: &Path, artifact: &Path, build_dir: PathBuf) {
         self.reap();
-        let copy = match self.copy_artifact(artifact) {
+        let copy = match self.copy_artifact(root, artifact) {
             Ok(copy) => copy,
             Err(message) => {
                 say(&format!("[ravum] cannot stage the new build: {message}"));
@@ -342,6 +398,11 @@ impl Runner {
                 // The new version is running: only now is the old one stopped.
                 self.stop();
                 self.child = Some(child);
+                if self.activated.last() != Some(&build_dir) {
+                    self.activated.push(build_dir);
+                    let older = self.activated.len().saturating_sub(2);
+                    self.activated.drain(..older);
+                }
                 let previous = self.last_good.replace(copy);
                 if let Some(previous) = previous {
                     let _ = fs::remove_file(previous);
@@ -372,10 +433,9 @@ impl Runner {
         say("[ravum] warning: no version is running; the next successful build will start one");
     }
 
-    fn copy_artifact(&mut self, artifact: &Path) -> Result<PathBuf, String> {
-        fs::create_dir_all(&self.dir).map_err(|error| {
-            format!("cannot create `{}`: {error}", util::pretty_path(&self.dir))
-        })?;
+    fn copy_artifact(&mut self, root: &Path, artifact: &Path) -> Result<PathBuf, String> {
+        let relative = Path::new("watch").join(std::process::id().to_string());
+        util::ensure_in_cache(root, &relative)?;
         self.counter = self.counter.saturating_add(1);
         let stem = artifact
             .file_stem()
@@ -386,6 +446,8 @@ impl Runner {
             .map(|extension| format!(".{}", extension.to_string_lossy()))
             .unwrap_or_default();
         let copy = self.dir.join(format!("{stem}-{}{extension}", self.counter));
+        // `copy` writes through an existing link: remove whatever is there.
+        let _ = fs::remove_file(&copy);
         fs::copy(artifact, &copy).map_err(|error| {
             format!(
                 "cannot copy `{}` to `{}`: {error}",
@@ -605,7 +667,7 @@ fn say(line: &str) {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod signal {
-    use super::STOP;
+    use super::{STOP, STOPS};
     use std::sync::atomic::Ordering;
 
     type HandlerRoutine = unsafe extern "system" fn(u32) -> i32;
@@ -619,12 +681,16 @@ mod signal {
     }
 
     // SAFETY: a console control handler must only do async-signal-safe work.
-    // This one stores `true` in an atomic and returns TRUE; it never allocates,
+    // This one stores to two atomics and returns TRUE; it never allocates,
     // locks, unwinds or calls back into Rust.
     unsafe extern "system" fn handler(_control_type: u32) -> i32 {
         STOP.store(true, Ordering::SeqCst);
+        STOPS.fetch_add(1, Ordering::SeqCst);
         1 // TRUE: handled; the poll loop exits and reaps the child.
     }
+
+    /// Closing the console already ends the modules attached to it.
+    pub fn install_hangup() {}
 
     pub fn install() {
         // SAFETY: `handler` has the exact `HandlerRoutine` signature and has
@@ -638,20 +704,42 @@ mod signal {
 #[cfg(not(windows))]
 #[allow(unsafe_code)]
 mod signal {
-    use super::STOP;
+    use super::{STOP, STOPS};
     use std::sync::atomic::Ordering;
 
     // SAFETY (declaration): `signal(2)` takes an `int` and a function pointer;
     // passing the pointer as `usize` matches the platform ABI used by this
-    // binding. Only SIGINT (2) is installed.
+    // binding. SIGINT (2) and SIGTERM (15) are installed.
     unsafe extern "C" {
         fn signal(sig: i32, handler: usize) -> usize;
     }
 
     // SAFETY: a signal handler must only do async-signal-safe work. This one
-    // stores `true` in an atomic and returns; it never allocates or locks.
+    // only stores to two atomics and returns; it never allocates or locks.
     unsafe extern "C" fn handler(_sig: i32) {
         STOP.store(true, Ordering::SeqCst);
+        STOPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // SAFETY: as `handler`. A hang-up or a quit allows no drain: it counts as
+    // a second stop request at once.
+    unsafe extern "C" fn forced(_sig: i32) {
+        STOP.store(true, Ordering::SeqCst);
+        STOPS.fetch_add(2, Ordering::SeqCst);
+    }
+
+    /// SIGHUP and SIGQUIT force the exit, so no module outlives the host.
+    pub fn install_hangup() {
+        const IGNORED: usize = 1; // SIG_IGN
+        for sig in [1, 3] {
+            // SAFETY: `forced` is a valid function pointer for `signal`, and a
+            // signal ignored by the parent (`nohup`) is put back as it was.
+            unsafe {
+                if signal(sig, forced as *const () as usize) == IGNORED {
+                    signal(sig, IGNORED);
+                }
+            }
+        }
     }
 
     pub fn install() {
@@ -659,6 +747,7 @@ mod signal {
         // is best-effort and the previous handler's result is ignored.
         unsafe {
             signal(2, handler as *const () as usize); // SIGINT
+            signal(15, handler as *const () as usize); // SIGTERM (V2-K1)
         }
     }
 }

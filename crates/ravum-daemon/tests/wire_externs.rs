@@ -231,6 +231,7 @@ impl StdioServer {
 struct TcpServer {
     child: Child,
     address: String,
+    token: String,
 }
 
 impl TcpServer {
@@ -253,7 +254,15 @@ impl TcpServer {
             .as_str()
             .expect("listening address")
             .to_owned();
-        Self { child, address }
+        let token = listening["token"]
+            .as_str()
+            .expect("per-run token")
+            .to_owned();
+        Self {
+            child,
+            address,
+            token,
+        }
     }
 
     fn connect(&self) -> TcpStream {
@@ -261,11 +270,15 @@ impl TcpServer {
         stream
             .set_read_timeout(Some(Duration::from_secs(120)))
             .expect("read timeout");
+        let mut stream = stream;
+        let reply = tcp_send(&mut stream, &json!({"cmd": "auth", "token": self.token}));
+        assert_eq!(reply["ok"], true, "authentication: {reply}");
         stream
     }
 
     fn stop(mut self) -> i32 {
-        if let Ok(mut stream) = TcpStream::connect(&self.address) {
+        {
+            let mut stream = self.connect();
             let mut line = json!({"id": "shutdown", "cmd": "shutdown"}).to_string();
             line.push('\n');
             let _ = stream.write_all(line.as_bytes());

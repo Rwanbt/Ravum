@@ -1,0 +1,62 @@
+{
+ "id": "t8-calculator-ops",
+ "category": "feature",
+ "visible": [
+  {
+   "args": [
+    "-7",
+    "2",
+    "/"
+   ],
+   "stdout": "-7\n2\n-3\ndepth 1\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "4",
+    "0",
+    "/",
+    "+"
+   ],
+   "stdout": "4\n0\nerror\n4\ndepth 1\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "3",
+    "dup",
+    "*"
+   ],
+   "stdout": "3\n3\n9\ndepth 1\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "2",
+    "9",
+    "swap",
+    "-"
+   ],
+   "stdout": "2\n9\n2\n7\ndepth 1\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "dup",
+    "1",
+    "swap",
+    "/"
+   ],
+   "stdout": "error\n1\nerror\nerror\ndepth 1\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "1",
+    "nope"
+   ],
+   "stdout": "1\n",
+   "exit": 1
+  }
+ ]
+}

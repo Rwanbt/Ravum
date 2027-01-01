@@ -1,0 +1,13 @@
+{
+  "id": "cli/check-json-certain-panic-warning",
+  "mode": "cli",
+  "args": [
+    "check",
+    "--json",
+    "."
+  ],
+  "exit_code": 0,
+  "stdout_contains": "\"code\":\"W-TYP-CERTAIN-PANIC\",\"severity\":\"warning\"",
+  "expect_json_schema_version": 1,
+  "notes": "DIAG-1.11: an operation on constants that always panics is a warning by default; the program is still accepted (exit 0)."
+}

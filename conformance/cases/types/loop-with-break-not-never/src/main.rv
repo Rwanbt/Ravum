@@ -1,0 +1,9 @@
+fn stop() -> ! {
+    loop {
+        break;
+    }
+}
+
+fn main() {
+    stop()
+}

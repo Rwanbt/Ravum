@@ -35,18 +35,10 @@ pub fn run(path: &Path, out: Option<&Path>) -> i32 {
             }
             dir.to_path_buf()
         }
-        None => match util::ensure_cache_dir(&root) {
-            Ok(cache) => {
-                let dir = cache.join("doc");
-                if let Err(message) = fs::create_dir_all(&dir) {
-                    util::err(format!(
-                        "cannot create `{}`: {message}",
-                        util::pretty_path(&dir)
-                    ));
-                    return util::EXIT_FAIL;
-                }
-                dir
-            }
+        None => match util::ensure_cache_dir(&root)
+            .and_then(|cache| util::ensure_cache_subdir(&cache, Path::new("doc")))
+        {
+            Ok(dir) => dir,
             Err(message) => {
                 util::err(message);
                 return util::EXIT_FAIL;

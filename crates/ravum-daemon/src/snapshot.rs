@@ -492,7 +492,8 @@ impl SnapshotStore {
             identity.short()
         ));
         let _ = std::fs::remove_dir_all(&tmp_dir);
-        std::fs::create_dir_all(&tmp_dir)?;
+        std::fs::create_dir_all(&self.root)?;
+        std::fs::create_dir(&tmp_dir)?;
         let tmp_checkout = tmp_dir.join("checkout");
         for (path, content) in files {
             let target = safe_join(&tmp_checkout, path)?;

@@ -65,6 +65,9 @@ export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url
 export const FULL_TEST_ARGV = Object.freeze(['cargo', 'test', '--workspace', '--', '--test-threads=1']);
 
 /** Vérification d'intégrité documentaire (README, ADR) — pas une qualification produit. */
+// Les suites les plus longues (≈10 à 20 min chacune sur windows-latest) : deux
+// d'entre elles en série approchent ou dépassent la limite de 40 min d'un job.
+export const HEAVY_TEST_PACKAGES = Object.freeze(['ravum-lang-cli', 'ravum-lang-codegen', 'ravum-lang-jit']);
 export const DOCS_TEST_ARGV = Object.freeze(['python', 'tools/validate_repo_docs.py']);
 
 /** Règles dont un seul fichier déclenche la suite complète. */
@@ -1086,6 +1089,14 @@ export function analyze(workspace, changes) {
     reasons.push('browser-e2e — non requis: aucun chemin apps/todo-core/store/script E2E, pas d’incertitude, pas de FULL+manifeste/UI');
   }
 
+  // Une grosse sélection est exécutée par la CI sous forme de suite complète
+  // shardée : un sur-ensemble, chaque paquet sélectionné testé exactement une fois.
+  const heavySelected = packages.filter((name) => HEAVY_TEST_PACKAGES.includes(name));
+  const shardedFull = full || heavySelected.length >= 2;
+  if (shardedFull && !full) {
+    reasons.push(`ci-sharded-full — sélection trop longue pour un seul job (${heavySelected.join(', ')}): suite complète shardée`);
+  }
+
   return {
     schema: SCHEMA,
     /**
@@ -1102,6 +1113,8 @@ export function analyze(workspace, changes) {
     uncertain,
     packages: full ? [] : packages,
     packages_scope: full ? 'workspace' : 'impacted',
+    /** La CI doit passer par les jobs shardés (FULL, ou sélection trop longue). */
+    sharded_full: shardedFull,
     direct_packages: [...directPackages].sort(),
     naive_packages: [...directPackages].sort(),
     browser_e2e_required: browserE2eRequired,
@@ -1332,6 +1345,7 @@ function fallbackDecision(message) {
     schema: SCHEMA,
     decision: 'full-uncertain',
     full: true,
+    sharded_full: true,
     uncertain: true,
     browser_e2e_required: true,
     browser_e2e_reason: 'décision de secours impossible : E2E navigateur exigés par prudence (fail-closed)',

@@ -32,6 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  HEAVY_TEST_PACKAGES,
   analyze,
   classifyPath,
   loadWorkspace,
@@ -691,6 +692,21 @@ function testImpactCorpus(workspace) {
     check(result.commands.length === 0, 'aucune commande attendue pour evidence/ seul');
   });
 
+  runCase('grosse sélection => jobs shardés; petite sélection => sélective en un job', () => {
+    for (const changed of ['ravum-lang-syntax', 'ravum-lang-sema', 'ravum-lang-ir', 'ravum-lang-jit', 'ravum-lang-codegen']) {
+      const result = analyze(workspace, [M(`crates/${changed}/src/lib.rs`)]);
+      check(result.full === false, `${changed}: la décision reste sélective`);
+      check(result.sharded_full === true, `${changed}: sélection trop longue non shardée`);
+      assertSetEqual(result.packages, referenceClosure(workspace, [changed]), `fermeture ${changed}`);
+    }
+    for (const changed of ['ravum-lang-cli', 'ravum-daemon']) {
+      const result = analyze(workspace, [M(`crates/${changed}/src/main.rs`)]);
+      check(result.sharded_full === false, `${changed}: petite sélection escaladée`);
+    }
+    check(analyze(workspace, [M('Cargo.toml')]).sharded_full === true, 'un FULL doit être shardé');
+    for (const name of HEAVY_TEST_PACKAGES) check(workspace.packages.has(name), `paquet lourd inconnu: ${name}`);
+  });
+
   runCase('diff vide => FULL + INCERTAIN', () => {
     const result = analyze(workspace, []);
     check(result.full === true, 'un diff vide doit déclencher FULL');
@@ -1015,8 +1031,8 @@ function testWorkflowIntegrity() {
       throw new Error(`workflow introuvable: ${WORKFLOW_PATH}`);
     }
     check(text.includes('pull_request'), 'le workflow doit se déclencher sur pull_request');
-    check(text.includes('--test-threads=1'), 'le workflow doit sérialiser les tests');
-    check(text.includes('--workspace'), 'le workflow doit pouvoir exécuter la suite complète');
+    const shards = readFileSync(path.join(REPO_ROOT, 'tools', 'ci', 'test_shards.py'), 'utf8');
+    check(shards.includes('"--test-threads=1"'), 'les shards de la suite complète doivent sérialiser les tests');
     check(text.includes('full-conservative'), 'le workflow doit nommer la décision FULL conservatrice (issue légitime)');
 
     // Aucun faux échec de blocage par construction : pas de variable, pas de
@@ -1027,17 +1043,29 @@ function testWorkflowIntegrity() {
     // Le step FULL est évalué par le résultat réel des tests, sans exit 1
     // conditionné au FULL.
     const fullStart = text.indexOf('Run the FULL workspace suite');
-    const uncertainStart = text.indexOf('Fail explicitly on an uncertain mapping');
+    const aggregateStart = text.indexOf('\n  impact:\n');
     check(fullStart >= 0, 'step « suite complète » absent');
-    check(uncertainStart > fullStart, 'step d’incertitude absent ou placé avant le step FULL');
-    const nextStepStart = text.indexOf('- name:', fullStart);
-    const fullBlock = text.slice(fullStart, nextStepStart > 0 ? nextStepStart : uncertainStart);
-    check(fullBlock.includes('cargo test --workspace'), 'commande de suite complète absente du step FULL légitime');
+    check(aggregateStart > fullStart, 'job agrégateur « impact » absent ou placé avant la suite complète');
+    const fullBlock = text.slice(fullStart, aggregateStart);
+    check(fullBlock.includes('tools/ci/test_shards.py run'), 'commande de suite complète absente du step FULL légitime');
     check(fullBlock.includes('$LASTEXITCODE'), 'le step FULL doit se fonder sur le code de sortie réel des tests');
     check(!/(^|\n)\s*exit 1\b/.test(fullBlock), 'le step FULL ne doit pas contenir d’exit 1 (faux échec sur FULL légitime)');
 
+    check(
+      text.includes('$decision.full -eq $false -and $decision.sharded_full -eq $false'),
+      'une grosse sélection (ou un champ absent) doit passer par les jobs shardés',
+    );
+
+    // La suite est dans un job séparé : « impact » doit en exiger le succès.
+    const aggregate = text.slice(aggregateStart);
+    check(aggregate.includes('needs: [impact-plan, impact-full]'), 'l’agrégateur doit dépendre du plan et des shards');
+    check(aggregate.includes('if: always()'), 'un agrégateur sauté passerait pour un succès');
+    check(aggregate.includes('true) test "$FULL" = success'), 'un FULL requis doit avoir réussi');
+
     // La garde d'incertitude, elle, doit échouer explicitement.
-    const guardBlock = text.slice(uncertainStart);
+    const uncertainStart = text.indexOf('Fail explicitly on an uncertain mapping');
+    check(uncertainStart >= 0, 'step d’incertitude absent');
+    const guardBlock = text.slice(uncertainStart, text.indexOf('- name:', uncertainStart));
     check(/uncertain/.test(guardBlock), 'garde d’incertitude mal ciblée');
     check(/(^|\n)\s*exit 1\b/.test(guardBlock), 'la garde d’incertitude doit échouer explicitement (exit 1)');
 

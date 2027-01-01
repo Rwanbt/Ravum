@@ -1,0 +1,4 @@
+[package]
+name = "ownership-vec-sort-during-iteration"
+version = "0.1.0"
+edition = "core-1.0"

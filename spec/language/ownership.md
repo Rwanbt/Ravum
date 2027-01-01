@@ -90,6 +90,8 @@ fn h(p: &Point) -> &f64 { return &p.x; }
 | OWN-3.10 | Les prêts qui ne se recouvrent pas (chemins disjoints du même agrégat) ne sont **pas** en conflit : `f(&mut p.x, &mut p.y)` est accepté. | MUST |
 | OWN-3.11 | Déplacer un chemin pendant qu'il est prêté (ou prêter un chemin pendant qu'il est déplacé) est un conflit (`E-OWN-BORROW-CONFLICT`) : `f(&x, x)` est refusé. | MUST |
 | OWN-3.12 | Le conflit est évalué **par instruction**, pas par région : `{ let a = &mut x; }` puis `{ let b = &mut x; }` est accepté (deux instructions distinctes). | MUST |
+| OWN-3.18 | Une **vue** (`as_str`, `as_slice`, coercition de référence, `get`/`get_mut` de `Map` et `Arena`, et ce qui en dérive) garde le prêt de ce qu'elle regarde tant que sa valeur est utilisée dans l'instruction : argument d'appel, opérande de comparaison, chaîne de méthodes, valeur d'un bloc, d'un `if` ou d'un `match`, motif qui la lie. OWN-3.7, OWN-3.8 et OWN-3.11 s'appliquent. Un bloc ou un bras ne peut pas produire une vue d'une valeur qu'il détruit : `E-OWN-REF-ESCAPE`. | MUST |
+| OWN-3.19 | Pendant l'évaluation d'un index, la base indexée est **prêtée** : en partage pour une lecture (`v[v.len() - 1]` est accepté) ; exclusivement quand l'élément d'un `Vec` est écrit ou emprunté `&mut` (`v[v.len() - 1] = e` est refusé : calculer l'index d'abord). Modifier ou déplacer la base dans son propre index est `E-OWN-BORROW-CONFLICT`. | MUST |
 
 Code : `E-OWN-BORROW-CONFLICT` (span : le second emprunt, avec une note sur le premier).
 
@@ -258,6 +260,25 @@ fn o(v: Vec<String>) {
 | OWN-6.5 | Une référence ne peut pas être placée dans une constante. | MUST |
 | OWN-6.6 | Le diagnostic `E-OWN-REF-ESCAPE` porte sur le **site d'échappement** (la `let`, le `return`, le champ), avec une note sur la création du prêt. | MUST |
 | OWN-6.7 | La coercition `&String → &str` ([`types.md`](types.md) TYP-13.1) crée une **vue** qui expire avec l'instruction : elle ne permet pas de stocker le texte emprunté (`E-OWN-REF-ESCAPE`). `s.as_str()` suit exactement la même règle. | MUST |
+| OWN-6.8 | **Emprunt borné** (RFC-UI-LANG-1, ratification du principe UI-D11) : une référence créée par une construction (un bras de `match` sur une référence, un corps de `for` emprunté, ou une vue d'instruction comme OWN-6.3) expire à la fin de cette construction. Elle n'est jamais stockée (variable, champ, élément, tuple, `Option`/`Result` construits par l'utilisateur), retournée ni capturée : `E-OWN-REF-ESCAPE`. OWN-6.1 reste vrai pour toute autre référence. | MUST |
+| OWN-6.9 | `match` sur `&T` ou `&mut T` (`T` autre que `str`) : les motifs sont confrontés à `T` (paramètres génériques substitués), et chaque liaison est un emprunt borné au bras, de type `&U` (ou `&mut U`) vers la partie correspondante. Le scrutinee n'est **pas** consommé. | MUST |
+| OWN-6.10 | Pendant un `match` sur `&x`, `x` reste emprunté jusqu'à la fin du `match` : l'écrire ou le déplacer dans un bras est `E-OWN-BORROW-CONFLICT`. Pendant un `match` sur `&mut x` (ou sur `n: &mut T`), tout accès à `x` (ou à `n`) autre que par les liaisons est `E-OWN-BORROW-CONFLICT`. Les écritures à travers une liaison `&mut` modifient la valeur matchée elle-même. | MUST |
+| OWN-6.11 | Déplacer une valeur non `Copy` à travers un emprunt borné est `E-OWN-MOVE-OUT-OF-BORROW` ; une partie `Copy` se lit par `*x`. | MUST |
+| OWN-6.12 | Un emprunt borné ne traverse jamais un `.await`. Dans une `async fn`, cette règle est garantie par CONC-6.3 (aucune liaison de type référence, y compris les liaisons d'un `match` sur une référence) : `E-CONC-REF-ACROSS-AWAIT`. | MUST |
+| OWN-6.13 | `for x in &v` / `for x in &mut v` (`v: Vec<T>`, ou une référence à un `Vec<T>`) : `x` est un emprunt borné au corps de boucle, de type `&T` / `&mut T`, vers l'élément courant. `v` reste emprunté pendant toute la boucle : le modifier (`push`, `clear`, affectation), le déplacer, ou l'utiliser autrement que par `x` sous `&mut`, est `E-OWN-BORROW-CONFLICT`. Les écritures à travers `x` modifient l'élément de `v` et sont visibles après **toute** sortie de l'itération (fin du corps, `continue`, `break`, `return`, `?`). | MUST |
+| OWN-6.14 | **Clone structurel** (RFC-UI-LANG-1 P5) : `x.clone()` existe sur toute struct, tout enum, `Option`, `Result`, tuple, tableau, `String` et `Vec<T>` dont **tous** les composants sont clonables, récursivement. Il rend une copie **profonde** : aucun objet du tas n'est partagé. La clonabilité est une propriété de type. Un type de `std` est soit *valeur* (scalaires, `String`, `Error`, `CHandle`), soit *ressource* (`TcpListener`, `TcpStream`, `JoinHandle`, `Channel`, `Sender`, `Receiver`, `HttpRequest`, `HttpResponse`, `Future`), et une ressource n'est jamais clonable. Ne sont pas clonables non plus : une référence, une slice, un paramètre de type `T` (aucune borne). Un type qui contient un composant non clonable n'est pas clonable : `E-RES-UNKNOWN`, avec une note qui nomme le composant. Une méthode `clone` définie par l'utilisateur prime. Le récepteur est lu, jamais déplacé. Effet : `alloc` si le type contient un objet du tas, aucun sinon. | MUST |
+
+> **Périmètre de F-OWN-020 (P1, `experimental`).** Les deux limites
+> délimitées à l'origine sont levées (2026-11-25) :
+> - **L-OWN-020-1 (levée)** : voie C, un `match` sur `&mut v[i]` (ou
+>   `&mut v[i].f`) d'un `Vec` d'agrégats prête une copie privée, réécrite dans
+>   l'élément sur **toute** sortie du `match` (fin de bras, `break`,
+>   `continue`, `return`, `?` ; RFC §2.1). Les deux voies l'acceptent.
+> - **L-OWN-020-2 (levée)** : `*x`, avec `x` un emprunt borné d'un texte
+>   statique (charge utile d'un enum, élément d'un `Vec<&str>` parcouru par
+>   `for x in &v`, ou référent statique lui-même), est un `&'static str`
+>   stockable et retournable. Un emprunt borné d'un texte non statique (un
+>   paramètre) ne l'est pas : `E-OWN-REF-ESCAPE`.
 
 > **Provenance du texte statique (note de vérificateur, RFC-D13).** OWN-6.1
 > interdit de stocker une référence non statique dans un agrégat (tableau,
@@ -380,7 +401,7 @@ fn f() {
     drop(s);                    // destruction immédiate
     let n = 1;
     drop(n);                    // sans effet : i32 est Copy
-    n = 2;                      // toujours utilisable
+    let _m = n + 1;             // toujours utilisable
 }
 ```
 
@@ -439,7 +460,7 @@ L'ordre suivant est **normatif** pour que deux implémentations produisent les m
 |---|---|---|
 | OWN-11.1 | Une erreur d'une phase précoce **empêche** les phases suivantes sur le même nœud ; le compilateur ne doit pas produire un diagnostic d'ownership sur un programme dont les types sont invalides. | MUST |
 | OWN-11.2 | À l'intérieur d'une phase, les diagnostics sont triés par `(fichier, start_byte, code)` croissants — ordre **déterministe** (T3). | MUST |
-| OWN-11.3 | Le nombre de diagnostics d'ownership par fonction est borné (budget déterministe) ; au-delà, le compilateur émet un diagnostic unique `E-PARSE-TOO-LARGE` et s'arrête pour cette fonction. | MUST |
+| OWN-11.3 | Le nombre de diagnostics d'ownership par fonction est borné (budget déterministe) ; au-delà, le compilateur émet un diagnostic unique `E-OWN-LIMIT` et s'arrête pour cette fonction (borne : 50, strictement inférieure au budget par fichier de DIAG-1.7, qui reste `E-PARSE-TOO-LARGE`). | MUST |
 
 ## 12. Table de correspondance design → règles
 
@@ -447,7 +468,7 @@ L'ordre suivant est **normatif** pour que deux implémentations produisent les m
 |---|---|---|
 | 1. Initialisation | OWN-4.* | `E-OWN-UNINIT` |
 | 2. Move / use-after-move / double move / partiel | OWN-5.* | `E-OWN-USE-AFTER-MOVE`, `E-OWN-DOUBLE-MOVE`, `E-OWN-PARTIAL-MOVE`, `E-OWN-PARTIAL-MOVE` |
-| 3. Borrows et conflits | OWN-3.1–3.12 | `E-OWN-BORROW-CONFLICT` |
+| 3. Borrows et conflits | OWN-3.1–3.12, OWN-3.18, OWN-3.19 | `E-OWN-BORROW-CONFLICT` |
 | 4. Non-échappement, params | OWN-3.13–3.17, OWN-6.* | `E-OWN-REF-ESCAPE`, `E-OWN-MOVE-OUT-OF-BORROW` |
 | 5. Drop, ordre, `drop()` | OWN-8.*, OWN-9.* | `E-UNSUPPORTED-DROP-IMPL` |
 | 6. unsafe / pointeurs bruts | OWN-10.* | `E-UNSUPPORTED-UNSAFE`, `E-UNSUPPORTED-UNSAFE`, `E-UNSUPPORTED-EXTERN` |

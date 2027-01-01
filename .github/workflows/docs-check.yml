@@ -18,5 +18,7 @@ jobs:
           python-version: '3.12'
       - name: Check ADR inventory and README links
         run: python3 tools/validate_repo_docs.py
+      - name: Check relative links in every Markdown file
+        run: python3 tools/check_links.py
       - name: Scope notice
         run: echo "This verifies documentation only; no compiler or runtime has been tested."

@@ -112,6 +112,16 @@ pub enum RejectReason {
     },
     /// The required verification did not reach a passing `tested` status.
     NotVerified { verification_status: String },
+    /// The module's state schema digest differs from the host's state
+    /// (RFC-E11-DSP-BLOCK DSP-1.4, `reload.md` HR-1.3).
+    StateSchemaChanged { expected: String, found: String },
+    /// The module's opaque DSP state layout is outside the ABI bounds.
+    StateLayout { size: u32, align: u32 },
+    /// The migration did not produce an initialized state.
+    StateMigrationFailed,
+    /// The module needs a state migration, which cannot run while the audio
+    /// runner processes blocks without losing updates (`reload.md` HR-1.9).
+    LiveStateMigrationRefused { expected: String, found: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

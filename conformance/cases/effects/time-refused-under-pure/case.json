@@ -1,0 +1,12 @@
+{
+  "id": "effects/time-refused-under-pure",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "pure"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "F-STD-048 (STD-23.4): the clocks and the wait carry `nondet`."
+}

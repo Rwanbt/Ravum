@@ -37,7 +37,7 @@
 //! * Every cache miss still forks a compiler: "persistent" means cached state
 //!   persists, not that the compiler runs in-process.
 //! * `-C incremental` on `--emit=metadata` is measured, not assumed: see
-//!   `docs/mvp/MVP-0b-incremental.md`. On the reference machine it does not beat
+//!   `docs/archive/mvp/MVP-0b-incremental.md`. On the reference machine it does not beat
 //!   a cold invocation for small/medium units, because process start and
 //!   incremental-session I/O dominate front-end reuse.
 //! * The build/verify/activation stages remain the responsibility of the
@@ -49,6 +49,7 @@ pub mod config;
 pub mod daemon;
 pub mod diagnostics;
 pub mod error;
+mod flags;
 pub mod fsutil;
 pub mod gate;
 pub mod gc;
@@ -56,8 +57,11 @@ pub mod hash;
 pub mod report;
 pub mod revision;
 pub mod rustc_driver;
+pub mod sandbox;
 pub mod snapshot;
 pub mod sysinfo;
+mod toolchain;
+pub mod transport_auth;
 
 pub use auto_gc::{AutoGcDecision, AutoGcJournalEntry, AutoGcPolicy, AutoGcStats};
 pub use cache::{CacheKind, CacheLookupKey, CacheReport, CachedVerdict};
@@ -66,7 +70,9 @@ pub use config::{
     DAEMON_SCHEMA_VERSION,
 };
 pub use daemon::{single_file_request, work_dir_below, Daemon};
-pub use diagnostics::{parse_rustc_json, signature_set, Diagnostic, ParsedOutput, Severity};
+pub use diagnostics::{
+    bound_for_report, parse_rustc_json, signature_set, Diagnostic, ParsedOutput, Severity,
+};
 pub use error::{DaemonError, ErrorKind, Result};
 pub use gc::{
     run_gc, BudgetStatus, CategorySizes, GcBudgets, GcCompaction, GcDeleted, GcKept, GcMode,
@@ -76,6 +82,7 @@ pub use report::{
     AnalysisReport, AutoGcLast, DaemonStats, ExternUsageReport, ReportStatus, SnapshotReport,
     Timings,
 };
+pub use sandbox::{Enforcement, SandboxStatus};
 pub use snapshot::{
     externs_digest, sync_unit_dir, validate_externs, AnalysisRequest, ExternInput,
     MaterializedSnapshot, SnapshotExtern, SnapshotIdentity, SnapshotStore, SourceFile, SyncStats,

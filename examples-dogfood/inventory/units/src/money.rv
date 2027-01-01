@@ -1,0 +1,18 @@
+pub struct Cents {
+    pub value: i64,
+}
+
+impl Cents {
+    pub fn new(value: i64) -> Cents {
+        Cents { value: value }
+    }
+
+    pub fn show(&self) -> String {
+        let mut out = (self.value / 100).to_string();
+        out.push('.');
+        let rest = self.value % 100;
+        if rest < 10 { out.push('0'); }
+        out.push_str(rest.to_string().as_str());
+        out
+    }
+}

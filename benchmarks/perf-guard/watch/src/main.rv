@@ -1,0 +1,11 @@
+fn square(x: i64) -> i64 effects() {
+    return x * x;
+}
+
+fn offset() -> i64 effects() {
+    return 1;
+}
+
+fn check() -> i64 effects() {
+    return square(6) + offset();
+}

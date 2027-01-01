@@ -217,6 +217,10 @@ pub enum ItemKind {
 pub struct ExternBlock {
     /// Nom de l'ABI (`C` uniquement en Core 1.0).
     pub abi: Ident,
+    /// Bibliothèque native nommée par `extern "C" from "<lib>" { ... }`
+    /// (RFC-E11-SQLITE NAT-2.1) ; elle doit être déclarée dans `[native]` du
+    /// manifeste. `None` : symboles de la bibliothèque C du système.
+    pub lib: Option<Ident>,
     pub fns: Vec<ExternFn>,
     pub span: Span,
 }
@@ -243,8 +247,33 @@ pub struct FnItem {
     pub ret: Type,
     /// `None` = effets inférés et exportés ; `Some([])` = pure déclarée.
     pub effects: Option<Vec<Ident>>,
-    pub body: Block,
+    /// Function bodies are immutable during normal analysis; cloned packages share them.
+    pub body: std::sync::Arc<Block>,
     pub is_test: bool,
+    /// `async fn` (RFC-E11-CONCURRENCY phase 2): a call yields a `Future<T>`.
+    pub is_async: bool,
+    /// `requires`/`ensures` clauses (RFC-CONTRACTS-1), in source order.
+    pub contracts: Vec<Contract>,
+    pub span: Span,
+}
+
+/// Which side of a call a contract clause constrains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractKind {
+    /// Checked on entry: a violation is the caller's fault.
+    Requires,
+    /// Checked on every return, `result` bound: the function's fault.
+    Ensures,
+}
+
+/// One contract clause (RFC-CONTRACTS-1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contract {
+    pub kind: ContractKind,
+    pub expr: Expr,
+    /// The clause's source text, whitespace-normalized: the violation
+    /// message names it (CON-5/CON-6).
+    pub text: String,
     pub span: Span,
 }
 
@@ -283,8 +312,25 @@ pub struct StructItem {
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub fields: Vec<FieldDef>,
+    /// `invariant <expr>` clauses (RFC-INVARIANTS-1), in source order. Each
+    /// expression lives in a synthetic method of the item that follows the
+    /// struct (`impl S { pub fn __rv_invariant_<n>(&self) -> bool effects() }`).
+    pub invariants: Vec<Invariant>,
     pub span: Span,
 }
+
+/// One `invariant` clause of a struct (RFC-INVARIANTS-1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invariant {
+    /// Normalized source text, as in the violation message.
+    pub text: String,
+    /// The synthetic method holding the expression.
+    pub method: String,
+    pub span: Span,
+}
+
+/// Prefix of the synthetic invariant methods: reserved (RFC-INVARIANTS-1).
+pub const INVARIANT_METHOD_PREFIX: &str = "__rv_invariant_";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldDef {
@@ -526,9 +572,23 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// Where a panic of this very operation is reported: a method call at the
+    /// method's name (the line that matters in a chain written on several
+    /// lines), anything else at its start. Every engine uses this rule.
+    pub fn panic_point(&self) -> Span {
+        match &self.kind {
+            ExprKind::MethodCall { method, .. } => method.span,
+            _ => self.span,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Unit,
+    /// `expr.await` (RFC-E11-CONCURRENCY CONC-6.1).
+    Await(Box<Expr>),
     Int {
         value: u128,
         suffix: Option<IntTy>,

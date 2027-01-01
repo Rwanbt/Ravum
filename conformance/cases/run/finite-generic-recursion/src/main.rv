@@ -1,0 +1,38 @@
+use std::io;
+
+fn swap<A, B>(a: A, b: B, n: i64) {
+    if n > 0 { other(b, a, n - 1); }
+}
+
+fn other<A, B>(a: A, b: B, n: i64) {
+    if n > 1 { swap(b, a, n - 1); } else { wrap(a, n - 1); }
+}
+
+fn wrap<T>(x: T, n: i64) {
+    leaf(Some(x), n);
+    if n > 0 { wrap(5, n - 1); }
+}
+
+fn leaf<T>(x: T, n: i64) {
+    if n > 0 { leaf(x, n - 1); }
+    if n == 0 { io::println("leaf"); }
+}
+
+struct C<T> { v: T }
+
+impl<T> C<T> {
+    fn again(self, n: i64) {
+        if n > 0 { self.again(n - 1); }
+    }
+    fn up(&self) {
+        let d: C<Vec<T>> = C { v: Vec::new() };
+        d.again(1);
+        io::println("up");
+    }
+}
+
+fn main() {
+    swap(1, true, 3);
+    let c: C<i64> = C { v: 1 };
+    c.up();
+}

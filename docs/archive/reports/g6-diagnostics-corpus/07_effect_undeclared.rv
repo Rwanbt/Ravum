@@ -1,0 +1,13 @@
+use std::io;
+
+fn shout() -> () effects() {
+    io::println("x");
+}
+
+fn mid() -> () effects() {
+    shout();
+}
+
+fn main() -> () effects() {
+    mid();
+}

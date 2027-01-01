@@ -1,0 +1,6 @@
+{
+  "id": "run/loop-never-value",
+  "mode": "run-pass",
+  "stdout_contains": "7\n7\n8\n9\n10\n11\n12\n13\n3\n14\n15\n6\n",
+  "notes": "EXPR-6.2 / DEC-1223-2: a loop without break has type ! and stands for any value; break in an inner loop does not count for the outer one."
+}

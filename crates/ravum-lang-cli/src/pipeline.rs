@@ -23,7 +23,9 @@
 //! Inside one identity the generated source is written atomically (its bytes are
 //! deterministic, so concurrent writers agree) while each invocation compiles into
 //! its own output directory: two processes building the same package at the same
-//! time cannot truncate each other's output.
+//! time cannot truncate each other's output. That source is one file per Ravum
+//! module (`gen/rvm_root/m<n>.rs`), because `rustc` is slower than linear on one
+//! large file; the published `.ravum/gen/main.rs` is the same program in one file.
 //!
 //! The user-facing paths stay the documented ones: `<package>/.ravum/gen/main.rs`
 //! (or `tests.rs`), `<package>/.ravum/bin/<name>[.exe|.wasm|]` and
@@ -45,7 +47,9 @@
 //! *verifiably* stale manifest (which is what the source-digest comparison is
 //! for), never a manifest claiming an artifact that does not exist.
 
-use ravum_lang_codegen::{generate, GenOptions, GENERATOR_VERSION};
+use ravum_lang_codegen::{
+    generate_modules, GenOptions, GeneratedRust, GENERATOR_VERSION, MODULE_DIR,
+};
 use ravum_lang_sema::facts::{CheckOptions, CheckedProgram};
 use ravum_lang_sema::loader::{load_package_with_options, CrateKind, LoadOptions};
 use ravum_lang_sema::{check_entry_with_timings, LoadedPackage, PhaseTimings, Profile};
@@ -58,6 +62,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::toolchain::rustc_process;
+use crate::user_cache;
 use crate::util;
 
 /// Result of loading + checking one package (both crate roots when present).
@@ -221,6 +227,77 @@ pub fn analyze_entry_with_timings(
     (frontend, timings)
 }
 
+/// T13: what `watch` keeps between two analyses of the same package (parse
+/// cache, stable file ids, previous incremental state).
+#[derive(Default)]
+pub struct IncrementalSession {
+    cache: ravum_lang_sema::loader::ParseCache,
+    file_ids: std::collections::BTreeMap<PathBuf, ravum_lang_syntax::FileId>,
+    state: Option<ravum_lang_incr::package::PackageState>,
+}
+
+/// [`analyze`] for `watch` (profile `core`, not locked): the primary crate
+/// is checked with [`ravum_lang_incr::package::check_package`], reusing the
+/// unchanged bodies of the previous analysis; its facts are complete
+/// (oracle `package_cold_warm`), so the build that follows is unchanged.
+/// The secondary crate (`lib.rv` next to `main.rv`) is checked in full.
+pub fn analyze_incremental(
+    path: &Path,
+    session: &mut IncrementalSession,
+) -> (Frontend, Option<ravum_lang_incr::package::PackageStats>) {
+    let mut pkg = ravum_lang_sema::loader::load_package_with_parse_cache(
+        path,
+        &LoadOptions {
+            locked: false,
+            overrides: std::collections::BTreeMap::new(),
+            file_ids: Some(session.file_ids.clone()),
+        },
+        &mut session.cache,
+    );
+    for (p, id) in &pkg.file_ids {
+        session.file_ids.insert(p.clone(), *id);
+    }
+    let mut diags = std::mem::take(&mut pkg.diags);
+    let options = CheckOptions {
+        profile: Profile::Core,
+        edition: ravum_lang_syntax::LANGUAGE_EDITION.to_string(),
+    };
+    let (mut checked, mut lib_checked, mut stats) = (None, None, None);
+    if !diags.has_errors() {
+        if let Some(program) = &pkg.program {
+            let (result, state, st) = ravum_lang_incr::package::check_package(
+                session.state.as_ref(),
+                program,
+                &pkg.sources,
+                &options,
+            );
+            session.state = Some(state);
+            stats = Some(st);
+            diags.extend(result.diags);
+            checked = result.checked;
+        }
+        if let Some(program) = &pkg.lib_program {
+            let (result, _) = check_entry_with_timings(program, &pkg.sources, &options, None);
+            diags.extend(result.diags);
+            lib_checked = result.checked;
+        }
+    } else {
+        // A load error: the next analysis starts over (fail-closed).
+        session.state = None;
+    }
+    diags.sort();
+    (
+        Frontend {
+            target: path.to_path_buf(),
+            pkg,
+            checked,
+            lib_checked,
+            diags,
+        },
+        stats,
+    )
+}
+
 /// Free function named by `--rt-entry`, addressed by module path.
 fn find_function(program: &Program, name: &str) -> Option<NodeId> {
     fn walk(module: &Module, prefix: &str, wanted: &str) -> Option<NodeId> {
@@ -272,56 +349,24 @@ pub(crate) fn ms(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 1000.0 * 1000.0).round() / 1000.0
 }
 
-/// `-C incremental` directory for a debug build, or `None`.
-///
-/// **Opt-in, disabled by default.** The measured gain was null or negative on
-/// the reference machine (phase 3.4: an 800-function program took 868 ms of
-/// `rustc` with incremental against 785 ms without, cold and after a one-line
-/// edit), so the flag is enabled only with `RAVUM_INCREMENTAL=1`. Release and
-/// test builds never receive it.
-///
-/// The directory is keyed by a **session** identity (crate name/kind, target,
-/// opt level, rustc and generator versions) and deliberately **not** by the
-/// source digest: keying it by the source digest would create a fresh directory
-/// on every edit and make incremental compilation useless. The directory is
-/// derived data: it is not part of the build identity, the published artifact or
-/// its digest, and `ravum-lang cache clean` removes `<package>/.ravum/` entirely.
-fn incremental_dir(
-    cache: &Path,
-    identity: &BuildIdentity,
-    options: &BuildOptions,
-) -> Option<PathBuf> {
-    if options.release || options.test_mode {
-        return None;
-    }
-    let enabled = std::env::var("RAVUM_INCREMENTAL")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    if !enabled {
-        return None;
-    }
-    let session = format!(
-        "{}|{}|{}|{}|{}|{}",
-        identity.crate_name,
-        identity.crate_kind,
-        identity.opt_level,
-        identity.target,
+/// Cache entry of one project, toolchain, target and option set. The sources
+/// are deliberately not part of it: the entry is what survives an edit.
+fn incremental_key(root: &Path, identity: &BuildIdentity, options: &BuildOptions) -> String {
+    let text = format!(
+        "1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{} {}",
+        std::fs::canonicalize(root)
+            .unwrap_or_else(|_| root.to_path_buf())
+            .display(),
+        rustc_command(),
         identity.rustc,
         identity.generator,
+        identity.target,
+        identity.crate_name,
+        identity.crate_kind,
+        options.reload.is_some(),
+        options.dsp.is_some(),
     );
-    let key = fnv1a64(session.as_bytes());
-    Some(cache.join("incr").join(format!("{key:016x}")))
-}
-
-/// FNV-1a 64: short, dependency-free and deterministic cache key (not a
-/// cryptographic hash; the incremental directory is derived data).
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+    ravum_lang_sema::loader::sha256_hex(text.as_bytes())[..16].to_string()
 }
 
 /// Durations of the build stages that happen after the frontend.
@@ -329,6 +374,56 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 pub struct BuildTimings {
     pub codegen: Duration,
     pub rustc: Duration,
+}
+
+/// Check the reload contract (RFC-E11-HOT-RELOAD) of an analyzed program. Its
+/// diagnostics join the frontend's, so `success()` turns false on a refusal.
+pub fn reload_contract(frontend: &mut Frontend) -> Option<ravum_lang_sema::reload::ReloadContract> {
+    let checked = frontend.checked.as_ref()?;
+    match ravum_lang_sema::reload::reload_contract(checked) {
+        Ok(contract) => Some(contract),
+        Err(diags) => {
+            for diag in diags {
+                frontend.diags.push(diag);
+            }
+            None
+        }
+    }
+}
+
+/// Analyze a DSP block: the contract first (Core analysis, `E-DSP-*`), then the
+/// `rt` profile from `process_sample` (DSP-1.1). The returned frontend is the
+/// `rt` one when the contract holds.
+pub fn analyze_dsp(
+    path: &Path,
+    locked: bool,
+) -> (Frontend, Option<ravum_lang_sema::reload::DspContract>) {
+    let mut frontend = analyze(path, Profile::Core, locked);
+    let Some(_) = dsp_contract(&mut frontend) else {
+        return (frontend, None);
+    };
+    let mut rt = analyze_with_entry(
+        path,
+        Profile::Rt,
+        locked,
+        Some(ravum_lang_sema::reload::DSP_ENTRY),
+    );
+    let contract = dsp_contract(&mut rt);
+    (rt, contract)
+}
+
+/// Check the DSP block contract (RFC-E11-DSP-BLOCK) of an analyzed program.
+pub fn dsp_contract(frontend: &mut Frontend) -> Option<ravum_lang_sema::reload::DspContract> {
+    let checked = frontend.checked.as_ref()?;
+    match ravum_lang_sema::reload::dsp_contract(checked) {
+        Ok(contract) => Some(contract),
+        Err(diags) => {
+            for diag in diags {
+                frontend.diags.push(diag);
+            }
+            None
+        }
+    }
 }
 
 pub fn render_diags(frontend: &Frontend) -> String {
@@ -551,6 +646,10 @@ pub struct BuildOptions {
     pub test_mode: bool,
     pub emit_rust: Option<PathBuf>,
     pub target: BuildTarget,
+    /// Build a reloadable module (RFC-E11-HOT-RELOAD) for `watch --reload`.
+    pub reload: Option<ravum_lang_sema::reload::ReloadContract>,
+    /// Build a DSP block `cdylib` (RFC-E11-DSP-BLOCK, `build --emit dsp-block`).
+    pub dsp: Option<ravum_lang_sema::reload::DspContract>,
 }
 
 impl Default for BuildOptions {
@@ -560,6 +659,8 @@ impl Default for BuildOptions {
             test_mode: false,
             emit_rust: None,
             target: BuildTarget::Native,
+            reload: None,
+            dsp: None,
         }
     }
 }
@@ -571,7 +672,9 @@ pub const BUILD_IDENTITY_VERSION: u32 = 1;
 
 /// Deterministic description of one build (P0-B).
 ///
-/// Two builds with the same identity must produce the same artifact; any
+/// Two builds with the same identity must produce the same artifact (except an
+/// incremental debug build, flagged in its manifest: same behaviour, not the
+/// same bytes); any
 /// differing input listed in [`BuildIdentity::text`] must produce a different
 /// identity.
 #[derive(Debug, Clone)]
@@ -595,6 +698,9 @@ pub struct BuildIdentity {
     pub rustc: String,
     /// `ravum-lang-codegen <version>`.
     pub generator: String,
+    /// State schema digest of a reloadable module; `None` for every other build
+    /// (the identity text of those builds is unchanged).
+    pub reload_schema: Option<String>,
 }
 
 impl BuildIdentity {
@@ -639,6 +745,9 @@ impl BuildIdentity {
         text.push_str(&format!("target: {}\n", self.target));
         text.push_str(&format!("rustc: {}\n", self.rustc));
         text.push_str(&format!("generator: {}\n", self.generator));
+        if let Some(schema) = &self.reload_schema {
+            text.push_str(&format!("reload-schema: {schema}\n"));
+        }
         text
     }
 }
@@ -703,7 +812,7 @@ fn current_snapshot_digest(frontend: &Frontend) -> Result<String, String> {
 /// Compute the deterministic identity of a build (`options` + `frontend`).
 pub fn build_identity(frontend: &Frontend, options: &BuildOptions) -> BuildIdentity {
     let crate_name = util::rust_crate_name(frontend.pkg.package_name.as_deref());
-    let is_library = !options.test_mode && frontend.pkg.crate_kind == Some(CrateKind::Lib);
+    let is_library = builds_rlib(frontend, options);
     let crate_kind = if options.test_mode {
         "tests"
     } else if is_library {
@@ -723,6 +832,23 @@ pub fn build_identity(frontend: &Frontend, options: &BuildOptions) -> BuildIdent
         target: options.target.rustc_triple().unwrap_or("host"),
         rustc: rustc_version().unwrap_or_else(|| "unknown".to_string()),
         generator: format!("ravum-lang-codegen {GENERATOR_VERSION}"),
+        reload_schema: options
+            .reload
+            .as_ref()
+            .map(|c| {
+                let old = c
+                    .migrate
+                    .as_ref()
+                    .map(|(_, s)| s.digest.as_str())
+                    .unwrap_or("-");
+                format!("{} {old}", c.state.digest)
+            })
+            .or_else(|| {
+                options
+                    .dsp
+                    .as_ref()
+                    .map(|c| format!("dsp-block {}", c.state.digest))
+            }),
     };
     let digest = format!(
         "sha256:{}",
@@ -744,6 +870,8 @@ pub struct Artifacts {
     pub identity: BuildIdentity,
     /// `<artifact>.build.json` next to the published artifact.
     pub manifest: PathBuf,
+    /// `<artifact>.verdict.json` next to the published artifact (trusted base).
+    pub verdict: PathBuf,
     /// Isolated intermediate directory, `.ravum/build/<identity-16-hex>/`.
     pub build_dir: PathBuf,
 }
@@ -795,13 +923,10 @@ impl BuildError {
     }
 }
 
-pub fn rustc_command() -> String {
-    std::env::var("RAVUM_RUSTC").unwrap_or_else(|_| "rustc".to_string())
-}
+pub use crate::toolchain::rustc_command;
 
 pub fn rustc_version() -> Option<String> {
-    let rustc = rustc_command();
-    let output = Command::new(&rustc).arg("--version").output().ok()?;
+    let output = rustc_process().arg("--version").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -822,6 +947,11 @@ pub fn node_version() -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// A DSP block is a `cdylib` whatever the package kind (DSP-1.1).
+fn builds_rlib(frontend: &Frontend, options: &BuildOptions) -> bool {
+    !options.test_mode && options.dsp.is_none() && frontend.pkg.crate_kind == Some(CrateKind::Lib)
+}
+
 /// File name of the published artifact (also used for the manifest).
 fn artifact_file_name(
     frontend: &Frontend,
@@ -837,11 +967,67 @@ fn artifact_file_name(
         }
     } else if options.test_mode {
         format!("{crate_name}-tests{}", exe_suffix())
+    } else if options.dsp.is_some() {
+        format!(
+            "{}{crate_name}{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        )
+    } else if options.reload.is_some() {
+        format!("{crate_name}-reload{}", exe_suffix())
     } else if is_library {
         format!("{crate_name}.rlib")
     } else {
         util::executable_name(frontend.pkg.package_name.as_deref())
     }
+}
+
+/// A directory that did not exist before, so that `rustc` never writes its
+/// output over something already there.
+fn new_out_dir(cache: &Path, out: &Path) -> Result<PathBuf, BuildError> {
+    let parent = util::ensure_cache_subdir(cache, out).map_err(BuildError::Write)?;
+    loop {
+        let dir = parent.join(format!("{}-{}", std::process::id(), next_invocation_id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(BuildError::Write(format!(
+                    "cannot create `{}`: {error}",
+                    dir.display()
+                )))
+            }
+        }
+    }
+}
+
+/// Write what `rustc` compiles into the identity directory, one file per module,
+/// and return the crate root file.
+///
+/// The bytes are deterministic for the identity, so concurrent writers agree,
+/// and each file is replaced atomically, so readers see complete files. All of
+/// them are written on every build: nothing found on disk is trusted, and a file
+/// that no declaration names is never read. The crate root comes last: once it
+/// is there, its modules are too.
+fn write_sources(
+    cache: &Path,
+    gen_dir: &Path,
+    root_file: &str,
+    rust: &GeneratedRust,
+) -> Result<PathBuf, BuildError> {
+    let split = rust.split();
+    if !split.modules.is_empty() {
+        let relative = gen_dir.strip_prefix(cache).unwrap_or(gen_dir);
+        let directory = util::ensure_cache_subdir(cache, &relative.join(MODULE_DIR))
+            .map_err(BuildError::Write)?;
+        for (name, text) in &split.modules {
+            util::write_derived(&directory.join(name), text.as_bytes())
+                .map_err(BuildError::Write)?;
+        }
+    }
+    let root = gen_dir.join(root_file);
+    util::write_derived(&root, split.root.as_bytes()).map_err(BuildError::Write)?;
+    Ok(root)
 }
 
 pub fn compile_program(
@@ -862,7 +1048,7 @@ pub fn compile_program_with_timings(
     let root = frontend.root();
     let cache = util::ensure_cache_dir(&root).map_err(BuildError::Cache)?;
     let crate_name = util::rust_crate_name(frontend.pkg.package_name.as_deref());
-    let is_library = !options.test_mode && frontend.pkg.crate_kind == Some(CrateKind::Lib);
+    let is_library = builds_rlib(frontend, options);
     if options.target.is_wasm() && is_library {
         return Err(BuildError::Unsupported(
             "`--target wasm32-wasip1` is only supported for binary crates; \
@@ -879,114 +1065,98 @@ pub fn compile_program_with_timings(
     // directory, because rustc writes `-o` non-atomically. Every added path
     // component is kept short on purpose: Windows' MSVC linker chokes when the
     // full path approaches `MAX_PATH`.
-    let identity_dir = cache.join("build").join(identity.directory());
-    let gen_dir = identity_dir.join("gen");
-    let out_dir =
-        identity_dir
-            .join("out")
-            .join(format!("{}-{}", std::process::id(), next_invocation_id()));
-    for dir in [&gen_dir, &out_dir] {
-        std::fs::create_dir_all(dir).map_err(|error| {
-            BuildError::Write(format!("cannot create `{}`: {error}", dir.display()))
-        })?;
-    }
+    let identity_relative = Path::new("build").join(identity.directory());
+    let identity_dir = cache.join(&identity_relative);
+    // Held until publication: `watch` removes nothing meanwhile.
+    let _build_lock = crate::retention::build_lock(&cache);
+    util::ensure_cache_subdir(&cache, Path::new("build")).map_err(BuildError::Write)?;
+    let created = std::fs::create_dir(&identity_dir).is_ok();
+    crate::retention::used(&identity_dir, created);
+    let gen_dir = util::ensure_cache_subdir(&cache, &identity_relative.join("gen"))
+        .map_err(BuildError::Write)?;
+    let out_dir = new_out_dir(&cache, &identity_relative.join("out"))?;
 
     let gen_options = GenOptions {
         source_comments: true,
         test_mode: options.test_mode,
         crate_name: crate_name.clone(),
+        reload: options.reload.clone(),
+        dsp: options.dsp.clone(),
     };
     let codegen_started = Instant::now();
-    let rust =
-        generate(checked, &gen_options).map_err(|error| BuildError::Codegen(error.message))?;
+    let rust = generate_modules(checked, &gen_options)
+        .map_err(|error| BuildError::Codegen(error.message))?;
     timings.codegen = codegen_started.elapsed();
 
-    // Intermediate generated Rust: inside the identity directory. Its bytes are
-    // deterministic for the identity, so two concurrent writers agree and the
-    // atomic write keeps readers on complete files.
     let generated_file = if options.test_mode {
         "tests.rs"
     } else {
         "main.rs"
     };
-    let intermediate = gen_dir.join(generated_file);
-    util::write_bytes_atomic(&intermediate, rust.as_bytes()).map_err(BuildError::Write)?;
+    let intermediate = write_sources(&cache, &gen_dir, generated_file, &rust)?;
 
     let file_name = artifact_file_name(frontend, options, &crate_name, is_library);
-    let stable_dir = if is_library {
-        cache.join("lib")
+    let stable_name = if is_library || options.dsp.is_some() {
+        "lib"
     } else {
-        cache.join("bin")
+        "bin"
     };
+    let stable_dir =
+        util::ensure_cache_subdir(&cache, Path::new(stable_name)).map_err(BuildError::Write)?;
+    // Checked before compiling: nothing is published if it is unusable.
+    let stable_gen_dir =
+        util::ensure_cache_subdir(&cache, Path::new("gen")).map_err(BuildError::Write)?;
     let stable_artifact = stable_dir.join(&file_name);
     let intermediate_artifact = out_dir.join(&file_name);
 
-    let rustc = rustc_command();
-    let mut command = Command::new(&rustc);
-    command
-        .arg("--edition")
-        .arg("2021")
-        .arg("-C")
-        .arg("overflow-checks=on")
-        .arg("-C")
-        .arg("debuginfo=2")
-        .arg("-C")
-        .arg(if options.release {
-            "opt-level=3"
-        } else {
-            "opt-level=0"
-        })
-        .arg("--crate-name")
-        .arg(&crate_name);
-    if let Some(triple) = options.target.rustc_triple() {
-        command.arg("--target").arg(triple);
-    }
-    if is_library {
-        command.arg("--crate-type").arg("lib");
-    }
-    // Incremental compilation, debug builds only (phase 3.3). The directory is
-    // derived data: it is not part of the build identity, the published
-    // artifact or its digest, and `ravum-lang cache clean` removes it with the
-    // rest of `<package>/.ravum/`. `RAVUM_NO_INCREMENTAL=1` disables it (used
-    // for the before/after measurement and as a kill switch).
-    if let Some(incremental) = incremental_dir(&cache, &identity, options) {
-        let _ = std::fs::create_dir_all(&incremental);
-        command
-            .arg("-C")
-            .arg(format!("incremental={}", incremental.display()));
-    }
-    // Never hand a Windows verbatim (`\\?\`) path to rustc: it forwards the
-    // output/object paths to `link.exe`, which fails with
-    // "LNK1181: cannot open input file '.obj'" on some path shapes. The cache
-    // directory already comes back non-verbatim; this is the explicit guarantee.
-    command
-        .arg("-o")
-        .arg(util::strip_verbatim(&intermediate_artifact))
-        .arg(util::strip_verbatim(&intermediate));
-
+    let compile = |input: &Path, output: &Path, cache: Option<&user_cache::Slot>| {
+        run_rustc(
+            frontend,
+            options,
+            &crate_name,
+            is_library,
+            input,
+            output,
+            cache,
+        )
+    };
+    let slot = (!options.release && user_cache::enabled())
+        .then(|| user_cache::acquire(&root, &incremental_key(&root, &identity, options)))
+        .flatten();
     let rustc_started = Instant::now();
-    let rustc_output = command.output();
-    timings.rustc = rustc_started.elapsed();
-    match rustc_output {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let mut text = String::new();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if !stdout.trim().is_empty() {
-                text.push_str(&stdout);
+    let mut incremental = false;
+    if let Some(slot) = slot {
+        // Whatever fails here, the build must not depend on the cache.
+        let cached =
+            write_sources(&slot.root, &slot.source, generated_file, &rust).and_then(|source| {
+                let output = slot.output.join(&file_name);
+                compile(&source, &output, Some(&slot))?;
+                std::fs::copy(&output, &intermediate_artifact)
+                    .map(drop)
+                    .map_err(|error| {
+                        BuildError::Write(format!("cannot copy `{}`: {error}", output.display()))
+                    })
+            });
+        match cached {
+            Ok(()) => {
+                slot.finish();
+                incremental = true;
             }
-            return Err(BuildError::CompileFailed(text));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(BuildError::ToolMissing(rustc));
-        }
-        Err(error) => {
-            return Err(BuildError::CompileFailed(format!(
-                "cannot execute `{rustc}`: {error}"
-            )));
+            Err(error) => {
+                slot.discard();
+                let _ = std::fs::remove_file(&intermediate_artifact);
+                util::diag(format_args!(
+                    "warning: build with the incremental cache failed; entry removed, \
+                     building without it: {}\n",
+                    error.message()
+                ));
+            }
         }
     }
+    if !incremental {
+        compile(&intermediate, &intermediate_artifact, None)?;
+    }
+    timings.rustc = rustc_started.elapsed();
 
     // Stale guard: the artifact is only valid for the snapshot it was generated
     // from. Re-load the package now and compare the snapshot digest; if it
@@ -1005,18 +1175,32 @@ pub fn compile_program_with_timings(
     // to rustc/link are plain (no Windows `\\?\` verbatim prefix), which the MSVC
     // linker mis-parses.
     util::publish_rename(&intermediate_artifact, &stable_artifact).map_err(BuildError::Write)?;
-    let stable_generated = cache.join("gen").join(generated_file);
-    util::write_bytes_atomic(&stable_generated, rust.as_bytes()).map_err(BuildError::Write)?;
+    let stable_generated = stable_gen_dir.join(generated_file);
+    util::write_bytes_atomic(&stable_generated, rust.text.as_bytes()).map_err(BuildError::Write)?;
     let generated = match &options.emit_rust {
         Some(path) => {
-            util::write_bytes_atomic(path, rust.as_bytes()).map_err(BuildError::Write)?;
+            util::write_bytes_atomic(path, rust.text.as_bytes()).map_err(BuildError::Write)?;
             path.clone()
         }
         None => stable_generated,
     };
     let manifest = stable_artifact.with_file_name(format!("{file_name}.build.json"));
-    let manifest_json = build_manifest(&identity, options, &crate_name, is_library, &file_name);
+    let manifest_json = build_manifest(
+        &identity,
+        options,
+        is_library,
+        &file_name,
+        &frontend.pkg.natives,
+        SystemTime::now(),
+        incremental,
+    );
     util::write_bytes_atomic(&manifest, manifest_json.as_bytes()).map_err(BuildError::Write)?;
+    // Build verdict: the trusted base of this artifact (extern assumptions,
+    // unsafe sites, runtime-checked contracts), never a proof.
+    let verdict = stable_artifact.with_file_name(format!("{file_name}.verdict.json"));
+    let verdict_json =
+        crate::verdict::verdict_json(frontend, &identity, options, &file_name, incremental);
+    util::write_bytes_atomic(&verdict, verdict_json.as_bytes()).map_err(BuildError::Write)?;
 
     Ok(Artifacts {
         binary: stable_artifact,
@@ -1024,8 +1208,95 @@ pub fn compile_program_with_timings(
         target: options.target,
         identity,
         manifest,
+        verdict,
         build_dir: identity_dir,
     })
+}
+
+/// One `rustc` invocation; `cache` adds the incremental directory.
+fn run_rustc(
+    frontend: &Frontend,
+    options: &BuildOptions,
+    crate_name: &str,
+    is_library: bool,
+    input: &Path,
+    output: &Path,
+    cache: Option<&user_cache::Slot>,
+) -> Result<(), BuildError> {
+    let rustc = rustc_command();
+    let mut command = rustc_process();
+    command
+        .arg("--edition")
+        .arg("2021")
+        .arg("-C")
+        .arg("overflow-checks=on")
+        .arg("-C")
+        .arg("debuginfo=2")
+        .arg("-C")
+        .arg(if options.release {
+            "opt-level=3"
+        } else {
+            "opt-level=0"
+        })
+        .arg("--crate-name")
+        .arg(crate_name);
+    if let Some(triple) = options.target.rustc_triple() {
+        command.arg("--target").arg(triple);
+    }
+    // Native libraries declared in `[native]` and used by an
+    // `extern "C" from "<lib>"` block, digests already checked by the loader
+    // (RFC-E11-SQLITE NAT-2). Their digests are in `dependencies_digest`, so
+    // these arguments are covered by the build identity.
+    for native in &frontend.pkg.natives {
+        command
+            .arg("-L")
+            .arg(format!(
+                "native={}",
+                util::strip_verbatim(&native.dir).display()
+            ))
+            .arg("-l")
+            .arg(format!("{}={}", native.kind.name(), native.lib));
+    }
+    if is_library {
+        command.arg("--crate-type").arg("lib");
+    } else if options.dsp.is_some() {
+        command.arg("--crate-type").arg("cdylib");
+    }
+    if let Some(slot) = cache {
+        command
+            .arg("-C")
+            .arg(format!("incremental={}", slot.state.display()));
+        if let Ok(lock) = slot.lock.try_clone() {
+            command.stdin(lock);
+        }
+    }
+    // Never hand a Windows verbatim (`\\?\`) path to rustc: it forwards the
+    // output/object paths to `link.exe`, which fails with
+    // "LNK1181: cannot open input file '.obj'" on some path shapes. The cache
+    // directory already comes back non-verbatim; this is the explicit guarantee.
+    command
+        .arg("-o")
+        .arg(util::strip_verbatim(output))
+        .arg(util::strip_verbatim(input));
+
+    match command.output() {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            let mut text = String::new();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if !stdout.trim().is_empty() {
+                text.push_str(&stdout);
+            }
+            Err(BuildError::CompileFailed(text))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(BuildError::ToolMissing(rustc))
+        }
+        Err(error) => Err(BuildError::CompileFailed(format!(
+            "cannot execute `{rustc}`: {error}"
+        ))),
+    }
 }
 
 /// JSON manifest published next to the artifact, so a caller can check that the
@@ -1033,21 +1304,32 @@ pub fn compile_program_with_timings(
 fn build_manifest(
     identity: &BuildIdentity,
     options: &BuildOptions,
-    crate_name: &str,
     is_library: bool,
     file_name: &str,
+    natives: &[ravum_lang_sema::loader::NativeLib],
+    published_at: SystemTime,
+    incremental: bool,
 ) -> String {
-    let now_ms = SystemTime::now()
+    let now_ms = published_at
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
-    let manifest = json!({
+    let mut manifest = json!({
         "schema": 1,
         "identity": identity.digest,
         "source_digest": identity.source_digest,
         "dependencies_digest": identity.dependencies_digest,
+        "natives": natives
+            .iter()
+            .map(|native| json!({
+                "name": native.name,
+                "kind": native.kind.name(),
+                "lib": native.lib,
+                "digest": native.digest,
+            }))
+            .collect::<Vec<_>>(),
         "artifact": file_name,
-        "crate_name": crate_name,
+        "crate_name": identity.crate_name,
         "crate_kind": identity.crate_kind,
         "test_mode": identity.test_mode,
         "release": options.release,
@@ -1060,6 +1342,11 @@ fn build_manifest(
         "library": is_library,
         "built_at_unix_ms": now_ms,
     });
+    // The binary then also depends on the user's cache: it may differ from a
+    // fresh build of the same identity.
+    if incremental {
+        manifest["incremental"] = json!(true);
+    }
     let mut text =
         serde_json::to_string_pretty(&manifest).unwrap_or_else(|_| "{\"schema\":1}".to_string());
     text.push('\n');
@@ -1275,6 +1562,114 @@ mod tests {
         );
     }
 
+    // Dry run: the request supplies the instant, never the observed bytes.
+    fn publication(identity: &BuildIdentity, ms: u64) -> String {
+        build_manifest(
+            identity,
+            &BuildOptions::default(),
+            false,
+            "demo",
+            &[],
+            UNIX_EPOCH + std::time::Duration::from_millis(ms),
+            false,
+        )
+    }
+
+    fn publication_identity() -> BuildIdentity {
+        let scratch = Scratch::new("publication");
+        let dir = scratch.package("demo", "fn main() {}\n");
+        let frontend = analyze(&dir, Profile::Core, false);
+        assert!(frontend.success());
+        build_identity(&frontend, &BuildOptions::default())
+    }
+
+    #[test]
+    fn publication_oracle_synchronizes_only_the_request_clock() {
+        let first = publication_identity();
+        let mut second = publication_identity();
+        assert_eq!(first.digest, second.digest);
+        let old = publication(&first, 1234);
+        let fresh = publication(&second, 1235);
+        assert_eq!(publication(&first, 1235).as_bytes(), fresh.as_bytes());
+        assert_ne!(old, fresh);
+        let mut expected: serde_json::Value = serde_json::from_str(&old).unwrap();
+        assert_eq!(expected["built_at_unix_ms"], 1234);
+        expected["built_at_unix_ms"] = json!(1235);
+        assert_eq!(
+            fresh,
+            format!("{}\n", serde_json::to_string_pretty(&expected).unwrap())
+        );
+        second.source_digest.push('0');
+        assert_ne!(publication(&second, 1235), fresh);
+    }
+
+    #[test]
+    fn publication_oracle_pins_complete_manifest() {
+        use ravum_lang_sema::loader::{NativeKind, NativeLib};
+
+        let identity = BuildIdentity {
+            digest: "sha256:identity".into(),
+            source_digest: "sha256:source".into(),
+            dependencies_digest: "sha256:dependencies".into(),
+            crate_name: "demo".into(),
+            crate_kind: "bin",
+            test_mode: false,
+            release: false,
+            opt_level: "0",
+            target: "host",
+            rustc: "rustc 1.95.0".into(),
+            generator: "ravum-lang-codegen fixture".into(),
+            reload_schema: None,
+        };
+        let native = NativeLib {
+            name: "math".into(),
+            package: "demo".into(),
+            kind: NativeKind::Static,
+            dir: PathBuf::from("native"),
+            lib: "demo_math".into(),
+            digest: "sha256:native".into(),
+        };
+        let actual = build_manifest(
+            &identity,
+            &BuildOptions::default(),
+            false,
+            "demo-bin",
+            &[native],
+            UNIX_EPOCH + std::time::Duration::from_millis(1_234_567_890_123),
+            false,
+        );
+        // Independent wire reference, including indentation and final newline.
+        let expected = br#"{
+  "artifact": "demo-bin",
+  "built_at_unix_ms": 1234567890123,
+  "crate_kind": "bin",
+  "crate_name": "demo",
+  "debuginfo": "2",
+  "dependencies_digest": "sha256:dependencies",
+  "generator": "ravum-lang-codegen fixture",
+  "identity": "sha256:identity",
+  "library": false,
+  "natives": [
+    {
+      "digest": "sha256:native",
+      "kind": "static",
+      "lib": "demo_math",
+      "name": "math"
+    }
+  ],
+  "opt_level": "0",
+  "overflow_checks": "on",
+  "release": false,
+  "rustc": "rustc 1.95.0",
+  "schema": 1,
+  "source_digest": "sha256:source",
+  "target": "host",
+  "test_mode": false
+}
+"#;
+        assert_eq!(actual.as_bytes(), expected);
+    }
+
     #[test]
     fn identity_is_stable_and_rejects_every_differing_input() {
         if rustc_version().is_none() {
@@ -1284,7 +1679,7 @@ mod tests {
         let scratch = Scratch::new("identity");
         let dir = scratch.package(
             "identity-demo",
-            "fn main() {\n    io::println(\"hi\");\n}\n",
+            "use std::io;\nfn main() {\n    io::println(\"hi\");\n}\n",
         );
         let frontend = analyze(&dir, Profile::Core, false);
         assert!(frontend.success(), "the test package must check");
@@ -1326,7 +1721,7 @@ mod tests {
         let changed_frontend = {
             std::fs::write(
                 dir.join("src/main.rv"),
-                "fn main() {\n    io::println(\"bye\");\n}\n",
+                "use std::io;\nfn main() {\n    io::println(\"bye\");\n}\n",
             )
             .expect("rewrite source");
             analyze(&dir, Profile::Core, false)

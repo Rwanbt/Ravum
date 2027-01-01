@@ -1,0 +1,11 @@
+{
+  "id": "effects/rt-recursion-method",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt"
+  ],
+  "expect_codes": [
+    "E-RT-RECURSION"
+  ]
+}

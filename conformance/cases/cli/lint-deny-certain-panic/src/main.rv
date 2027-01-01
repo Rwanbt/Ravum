@@ -1,0 +1,3 @@
+fn main() {
+    let _quotient = 1 / 0;
+}

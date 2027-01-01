@@ -1,0 +1,60 @@
+// A service that stops cleanly when a file named `stop` appears in its
+// directory (DEC-1230-2). Protocol and limits: ../README.md.
+use std::env;
+use std::fs;
+use std::io;
+use std::process;
+use std::time;
+
+fn inside(dir: &str, name: &str) -> String effects(alloc) {
+    let mut path = dir.to_string();
+    path.push_str("/");
+    path.push_str(name);
+    path
+}
+
+fn serve(dir: &str) -> Result<(), Error> effects(io, fs, alloc, nondet) {
+    let stop = inside(dir, "stop");
+    let request = inside(dir, "request");
+    let store = inside(dir, "store");
+    let mut saved = String::new();
+    if fs::exists(store.as_str()) {
+        saved = fs::read_to_string(store.as_str())?;
+    }
+    io::println("ready");
+    // The stop file is only looked at between requests: the one in progress
+    // is always finished and saved.
+    while !fs::exists(stop.as_str()) {
+        if fs::exists(request.as_str()) {
+            let text = fs::read_to_string(request.as_str())?;
+            io::println("working");
+            time::sleep_ms(500); // stands for the real work
+            saved.push_str(text.trim().as_str());
+            saved.push_str("\n");
+            fs::write_atomic(store.as_str(), saved.as_str())?;
+            fs::remove_file(request.as_str())?;
+            io::println("saved");
+        } else {
+            time::sleep_ms(50);
+        }
+    }
+    // Consumed, so that the next start runs.
+    fs::remove_file(stop.as_str())?;
+    io::println("stopped");
+    Ok(())
+}
+
+fn main() -> () effects(io, fs, alloc, nondet) {
+    let args = env::args();
+    if args.len() != 2 {
+        io::eprintln("usage: stop-file DIRECTORY");
+        process::exit(2);
+    }
+    match serve(args[1].as_str()) {
+        Ok(_) => {}
+        Err(error) => {
+            io::eprintln(error.message.as_str());
+            process::exit(1);
+        }
+    }
+}

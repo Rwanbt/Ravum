@@ -1,0 +1,9 @@
+use std::io;
+
+fn main() {
+    let a = "gold".to_string();
+    let b = a.to_string();
+    io::println(&a);
+    io::println(&b);
+    io::println(&a);
+}

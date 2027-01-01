@@ -1,0 +1,6 @@
+{
+  "id": "run/fs-durable",
+  "mode": "run-pass",
+  "stdout_contains": "v2\nv2+more\ntrue\nfalse\nrefused\nrefused\nrefused\n",
+  "notes": "STD-3.8, 3.13..3.16: atomic replace, append, rename, remove, create_dir and their refusals. Files live under `.ravum/`; the program can run again over its own leftovers."
+}

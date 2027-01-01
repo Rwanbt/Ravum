@@ -3,7 +3,7 @@
 > **Statut : `PROPOSED`** · **Date : 2026-11-11** · **`SAFETY.md` (frontière
 > scalaire) approuvé le 2026-11-14 (S4) ; ce document reste un dossier
 > d'instruction.**
-> **Décision liée : D7** (`DECISIONS_REQUIRED.md`, `CORE-1.0-GATE-MATRIX.md` §4)
+> **Décision liée : D7** (`docs/archive/DECISIONS_REQUIRED.md`, `CORE-1.0-GATE-MATRIX.md` §4)
 > **Ce document ne ratifie rien, ne modifie ni `spec/language/`, ni `crates/`, ni
 > `conformance/`.** Il inventorie ce qui existe réellement et propose des tests
 > négatifs ; il ne présente aucune conclusion d'audit comme acquise.
@@ -15,7 +15,7 @@
 > `longjmp`, lève un signal ou termine le processus est à la charge de
 > l'appelant). **Cette RFC reste un dossier d'instruction : elle n'est pas
 > ratifiée en tant que document.** Enregistrement :
-> [`docs/decision/DECISIONS-2026-11-14.md`](../decision/DECISIONS-2026-11-14.md).
+> [`docs/archive/decision/DECISIONS-2026-11-14.md`](../archive/decision/DECISIONS-2026-11-14.md).
 
 ## 1. Problème
 

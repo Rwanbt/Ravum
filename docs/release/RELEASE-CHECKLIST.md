@@ -9,7 +9,7 @@
 - Une case ne se cochent que sur preuve exécutée et liée à un commit/arbre identifié.
 - Un résultat `UNKNOWN`, `NOT_RUN`, `ASSUMED` ou `PARTIAL` ne cochent **jamais** une case.
 - Toute case décochée à la publication doit être listée dans le rapport de release avec sa
-  raison (voir `docs/mvp/` pour le format des rapports honnêtes).
+  raison (voir `docs/archive/mvp/` pour le format des rapports honnêtes).
 
 ## 1. Source et arbre
 

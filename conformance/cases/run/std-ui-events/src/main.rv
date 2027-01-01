@@ -1,0 +1,13 @@
+use std::io;
+use std::ui;
+
+fn main() -> () effects(io, ui, alloc) {
+    let root = ui::node(7);
+    ui::emit_begin(root);
+    ui::emit_dir(root, 1);
+    ui::emit_len(root, 0, 1, 240.0);
+    ui::emit_style(root, 4, 1.0);
+    ui::emit_text(root, "é");
+    ui::emit_end(root);
+    io::print(&ui::snapshot());
+}

@@ -1,0 +1,11 @@
+fn even(n: u32) -> bool effects() {
+    if n == 0u32 { true } else { odd(n.wrapping_sub(1u32)) }
+}
+
+fn odd(n: u32) -> bool effects() {
+    if n == 0u32 { false } else { even(n.wrapping_sub(1u32)) }
+}
+
+fn main() -> () effects() {
+    let x = even(3u32);
+}

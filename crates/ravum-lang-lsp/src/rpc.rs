@@ -28,12 +28,32 @@ fn protocol_error(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+const MAX_HEADER_LINE: u64 = 8 * 1024;
+
+/// A correctly framed body that is not JSON. The stream stays usable, so the
+/// server answers it instead of stopping.
+#[derive(Debug)]
+pub struct InvalidJson(serde_json::Error);
+
+impl std::fmt::Display for InvalidJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid JSON body: {}", self.0)
+    }
+}
+
+impl std::error::Error for InvalidJson {}
+
 /// Read one framed message. Returns `Ok(None)` on a clean EOF.
 pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
     let mut content_length: Option<usize> = None;
     loop {
         let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
+        let read = io::Read::take(&mut *reader, MAX_HEADER_LINE).read_line(&mut line)?;
+        if read as u64 == MAX_HEADER_LINE && !line.ends_with('\n') {
+            return Err(protocol_error(format!(
+                "header line exceeds the {MAX_HEADER_LINE} byte limit"
+            )));
+        }
         if read == 0 {
             // EOF before any header byte: normal end of stream.
             return Ok(None);
@@ -67,7 +87,7 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body)?;
     let value: Value = serde_json::from_slice(&body)
-        .map_err(|error| protocol_error(format!("invalid JSON body: {error}")))?;
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, InvalidJson(error)))?;
     Ok(Some(value))
 }
 
@@ -91,4 +111,22 @@ pub fn write_message<W: Write>(writer: &mut W, value: &Value) -> io::Result<()> 
     write!(writer, "Content-Length: {}\r\n\r\n", body.len())?;
     writer.write_all(&body)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufReader, Read};
+
+    #[test]
+    fn a_header_line_without_end_is_refused_at_the_limit() {
+        let mut reader = BufReader::new(std::io::repeat(b'a').take(1 << 20));
+        let error = read_message(&mut reader).expect_err("endless header");
+        assert!(
+            error.to_string().contains("header line exceeds"),
+            "{:.80}",
+            error.to_string()
+        );
+        assert!(reader.into_inner().limit() > (1 << 20) - 32 * 1024);
+    }
 }

@@ -703,9 +703,8 @@ fn parse_fixtures(object: &Json) -> Result<Vec<Fixture>, String> {
 /// A canonical diagnostic code: `E-SEGMENT[-SEGMENT...]` for an error or
 /// `W-SEGMENT[-SEGMENT...]` for a warning.
 ///
-/// DIAG-1.6 closes the warning list to `W-RES-UNUSED-IMPORT` and
-/// `W-OWN-UNUSED-VARIABLE`; both are legitimate codes, so the harness must
-/// accept `W-*` exactly like `E-*` (it used to reject them, which forced the
+/// DIAG-1.6 closes the warning list; its codes are legitimate, so the harness
+/// must accept `W-*` exactly like `E-*` (it used to reject them, which forced the
 /// `W-*` cases to skip schema validation).
 pub(crate) fn is_valid_code(code: &str) -> bool {
     let mut segments = code.split('-');
@@ -997,7 +996,7 @@ mod tests {
             "E-TYP-LITERAL-RANGE",
             "E-UNSUPPORTED-IDENT",
             "E-MOD-DEP-CONFLICT",
-            // DIAG-1.6 closes the warning list on these two codes; they are as
+            // DIAG-1.6 closes the warning list; its codes are as
             // canonical as an `E-*` code and must be accepted by the harness.
             "W-RES-UNUSED-IMPORT",
             "W-OWN-UNUSED-VARIABLE",

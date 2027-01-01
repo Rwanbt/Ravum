@@ -1,41 +1,53 @@
-# Contribuer à Ravum
+# Contributing to Ravum
 
-> **Licence du projet : `MIT OR Apache-2.0`**, au choix du réutilisateur. Toute contribution destinée à être intégrée doit pouvoir être publiée sous les deux licences (voir [LICENSE-MIT](LICENSE-MIT) et [LICENSE-APACHE](LICENSE-APACHE)). Les contributeurs conservent leurs droits sur leurs apports ; ils doivent disposer des autorisations nécessaires et signaler tout composant ou contenu tiers avec sa licence. Toute attribution ou mention de droits antérieure reste applicable.
+Ravum is a research project whose development has slowed down. Bug reports are
+welcome. Please open an issue before writing a large change: it may not be
+reviewed quickly, or at all.
 
-## Branches et flux
+## Reporting a bug
 
-- `main` est la branche par défaut et la référence documentaire revue.
-- `dev` est la branche d'intégration des expérimentations et des fonctionnalités.
-- Créer `feat/<issue>-slug`, `fix/<issue>-slug`, `research/<issue>-slug` **depuis `dev`**, puis ouvrir une PR **vers `dev`**. La promotion vers `main` suit une PR de release documentaire ou qualifiée distincte, jamais un push aveugle.
-- Lier l'issue et expliciter les ADR concernés. Petites PR, testables et isolées.
+Include the commit, your system, the output of `ravum-lang doctor`, the smallest
+program that shows the problem, and what you expected. A program that `check`
+accepts and `build` refuses is always a bug.
 
-## Définition de terminé (DoD)
+For a security problem, follow [SECURITY.md](SECURITY.md) instead.
 
-Chaque modification doit fournir le scénario testé, les tests négatifs, la configuration/outils, les limites, les résultats mesurés (si revendiqués) et un rapport sur la traçabilité P0→ADR→test. Les garanties inconnues ne sont pas un succès.
+## Changing the code
 
-Ne pas désactiver un test E2E défaillant pour contourner un problème. Les tests par impact doivent être conservateurs ; une suite intégrale périodique vérifie les oublis d'impact.
-
-## ADR et agents IA
-
-- Toutes les décisions ADR sont `PROPOSED` jusqu'à approbation explicite.
-- Un agent peut **proposer** un amendement, jamais l'accepter, supprimer un test, affaiblir un contrat ou prétendre avoir exécuté un benchmark.
-- Les revues d'ADR doivent citer le texte de décision réel (pas seulement le titre).
-- Une nouvelle idée passe par une RFC pour éviter les collisions d'identifiants.
-
-## Sécurité
-
-Aucun secret, identifiant privé ni donnée de production dans une issue, un patch ou une trace. Consultez [SECURITY.md](SECURITY.md). Limiter les dépendances et scripts de build ; ne pas lancer de logiciel non fiable hors sandbox.
-
-## Avant d'ouvrir une PR
-
-Vérifier le code adapté au périmètre, la documentation, les tests négatifs, les changements de schéma et les hypothèses. Si seule la documentation existe, la CI ne prouve **aucune** qualité d'exécutable.
-
-Les garde-fous sont bloquants :
+1. Branch from `dev` and open the pull request against `dev`. `main` is only
+   updated from `dev`.
+2. Keep the change small. Add tests for the new behaviour **and** for what must
+   be refused.
+3. Run the checks below.
+4. Add user-visible changes to [CHANGELOG.md](CHANGELOG.md).
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --jobs 2 -- -D warnings
 cargo deny check
+cargo test --workspace --all-targets -- --test-threads=2
+cargo run -p ravum-conformance -- run --verify-build
+python3 tools/check_links.py
 ```
 
-`cargo-deny` applique `deny.toml` : avis RustSec, licences autorisées, doublons de versions et sources inconnues. Un avertissement Clippy n'est pas un signal consultatif : il fait échouer le job. Ajouter les changements visibles dans [CHANGELOG.md](CHANGELOG.md) et respecter les zones de revue de [.github/CODEOWNERS](.github/CODEOWNERS).
+`cargo deny` must be installed first: `cargo install cargo-deny`.
+
+The `mvp` and `perf-guard` checks must pass before a merge into `dev`.
+
+## Rules
+
+- Do not delete, skip or weaken a test, a threshold or a contract to get a green
+  result.
+- Publish a measurement with its command, commit, machine and limits.
+- A test is not a proof. Do not write `PROVED` for something that was tested.
+- A change to the language rules in `spec/language/` needs the maintainer's
+  agreement. Start with an [RFC](docs/rfc/README.md). Architecture decisions
+  ([ADR](docs/adr/README.md)) are accepted by the maintainer only.
+- The same rules apply to people and to AI agents. Agents must also read
+  [AGENTS.md](AGENTS.md).
+
+## License of contributions
+
+Contributions are published under `MIT OR Apache-2.0`. You keep your rights, and
+you must be allowed to publish what you send. Name any third-party content and
+its license.

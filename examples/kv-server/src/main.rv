@@ -1,0 +1,138 @@
+// A server with state: a fixed pool of worker threads fed by channels.
+//
+// Threads share nothing. Each worker owns the counters of the names routed to
+// it, so the requests for one name are served in the order they were sent and
+// the output is the same at every run. Each request carries the channel its
+// answer goes back on. A worker stops when the last sender of its queue is
+// dropped; `thread::join` then gives back what it returns.
+use std::io;
+use std::sync;
+use std::thread;
+
+struct Request {
+    name: String,
+    amount: i64,
+    reply: Sender<i64>,
+}
+
+struct Counter {
+    name: String,
+    total: i64,
+}
+
+// Adds `amount` to the counter `name` of this worker and returns its total.
+fn add(counters: &mut Vec<Counter>, name: String, amount: i64) -> i64 effects(alloc) {
+    for i in 0..counters.len() {
+        if counters[i].name.as_str() == name.as_str() {
+            counters[i].total += amount;
+            return counters[i].total;
+        }
+    }
+    counters.push(Counter {
+        name: name,
+        total: amount
+    });
+    amount
+}
+
+// One worker of the pool: serves its queue, returns how many requests.
+fn worker(queue: Receiver<Request>) -> i64 effects(thread, alloc) {
+    let mut counters: Vec<Counter> = Vec::new();
+    let mut served = 0i64;
+    loop {
+        match sync::recv(&queue) {
+            Some(request) => {
+                let total = add(&mut counters, request.name.clone(), request.amount);
+                let _ = sync::send(&request.reply, total);
+                served += 1;
+            }
+            None => break,
+        }
+    }
+    served
+}
+
+// The queue of a name: the same name always goes to the same worker.
+fn route(name: &str, workers: usize) -> usize effects() {
+    name.len() % workers
+}
+
+fn line(first: &str, second: &str, number: i64) -> String effects(alloc) {
+    let mut out = first.to_string();
+    out.push_str(second);
+    out.push_str(number.to_string().as_str());
+    out
+}
+
+// Starts `size` workers, sends one request per name (amounts 1, 2, ...) and
+// prints the answers in the order of the requests, then what each worker did.
+fn serve(size: usize, names: Vec<String>) -> i64 effects(io, thread, alloc, panic) {
+    let mut queues: Vec<Sender<Request>> = Vec::new();
+    // Keep the handles: a handle dropped here would wait for its worker.
+    let mut pool: Vec<JoinHandle<i64>> = Vec::new();
+    for _ in 0..size {
+        let channel: Channel<Request> = sync::channel();
+        queues.push(sync::sender(&channel));
+        pool.push(thread::spawn(worker, sync::receiver(channel)));
+    }
+
+    let mut answers: Vec<Receiver<i64>> = Vec::new();
+    let mut amount = 0i64;
+    for name in &names {
+        amount += 1;
+        let channel: Channel<i64> = sync::channel();
+        let request = Request {
+            name: name.clone(),
+            amount: amount,
+            reply: sync::sender(&channel),
+        };
+        let _ = sync::send(&queues[route(name.as_str(), size)], request);
+        answers.push(sync::receiver(channel));
+    }
+
+    let mut last = 0i64;
+    for i in 0..answers.len() {
+        match sync::recv(&answers[i]) {
+            Some(total) => {
+                io::println(&line(names[i].as_str(), " = ", total));
+                last = total;
+            }
+            None => panic("a worker stopped before answering"),
+        }
+    }
+
+    // Close the queues, so that the workers end, then wait for them.
+    queues.clear();
+    let mut number = 0i64;
+    for handle in pool {
+        number += 1;
+        let served = thread::join(handle);
+        let mut who = line("worker ", "", number);
+        who.push_str(" served ");
+        io::println(&line(who.as_str(), "", served));
+    }
+    last
+}
+
+// The requests of the example, in order.
+fn fill(names: &mut Vec<String>) -> () effects(alloc) {
+    let fruits = ["apple", "fig", "apple", "banana", "fig", "apple"];
+    for i in 0usize..6 {
+        names.push(fruits[i].to_string());
+    }
+}
+
+fn main() -> () effects(io, thread, alloc, panic) {
+    let mut names = Vec::new();
+    fill(&mut names);
+    let _last = serve(3, names);
+}
+
+test fn each_name_keeps_its_total() {
+    // Amounts are 1..6: apple gets 1, 3 and 6.
+    let mut names = Vec::new();
+    fill(&mut names);
+    assert_eq(serve(3, names.clone()), 10);
+    // The answers do not depend on the size of the pool.
+    assert_eq(serve(1, names), 10);
+}

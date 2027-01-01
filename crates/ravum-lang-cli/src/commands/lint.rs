@@ -6,12 +6,51 @@
 use ravum_lang_sema::Profile;
 use std::path::Path;
 
+use crate::json;
 use crate::pipeline::{self, Frontend};
 use crate::util;
 
-pub fn run(path: &Path, deny: &[String]) -> i32 {
+/// What `--deny` accepts: the warning codes of `spec/language/diagnostics.md`,
+/// or every warning.
+const DENIABLE: [&str; 7] = [
+    "all",
+    "warnings",
+    "W-CONC-DROPPED-HANDLE",
+    "W-DEPRECATED",
+    "W-OWN-UNUSED-VARIABLE",
+    "W-RES-UNUSED-IMPORT",
+    "W-TYP-CERTAIN-PANIC",
+];
+
+pub fn run(path: &Path, deny: &[String], json_output: bool) -> i32 {
+    // A misspelt code would otherwise deny nothing and report success.
+    if let Some(unknown) = deny.iter().find(|code| !DENIABLE.contains(&code.as_str())) {
+        eprintln!(
+            "error: unknown warning code `{unknown}` for `--deny`; expected one of {}",
+            DENIABLE.join(", ")
+        );
+        return util::EXIT_USAGE;
+    }
     let frontend = pipeline::analyze(path, Profile::Core, false);
     let denied = count_denied(&frontend, deny);
+    let exit = if frontend.error_count() > 0 || denied > 0 {
+        util::EXIT_FAIL
+    } else {
+        util::EXIT_OK
+    };
+
+    if json_output {
+        let diagnostics = json::diagnostics(frontend.diags.as_slice(), &frontend.pkg.sources);
+        json::print(&super::envelope(
+            "lint",
+            path,
+            &frontend,
+            Profile::Core,
+            exit,
+            diagnostics,
+        ));
+        return exit;
+    }
 
     let rendered = pipeline::render_diags(&frontend);
     if !rendered.is_empty() {
@@ -39,11 +78,7 @@ pub fn run(path: &Path, deny: &[String]) -> i32 {
         }
     );
 
-    if frontend.error_count() > 0 || denied > 0 {
-        util::EXIT_FAIL
-    } else {
-        util::EXIT_OK
-    }
+    exit
 }
 
 fn count_denied(frontend: &Frontend, deny: &[String]) -> usize {

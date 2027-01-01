@@ -1,0 +1,8 @@
+fn sign(x: i32) -> i32 {
+    let s = if x < 0 { -1 };
+    s
+}
+
+fn main() {
+    let _s = sign(2);
+}

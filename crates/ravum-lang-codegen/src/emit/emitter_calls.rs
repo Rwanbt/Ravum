@@ -67,15 +67,37 @@ impl<'a> Emitter<'a> {
                 expr.id
             ))
         })?;
-        let (file, line) = self.location(expr.span);
+        // The arguments are written once, from `rendered` or one by one:
+        // either way from the current line.
+        let before = self.line.get();
         let rendered = self.call_args(args, indent)?;
+        let after = self.line.replace(before);
+        let text = self.builtin_free_text(spec, expr, path, args, rendered, indent)?;
+        self.line.set(after);
+        Ok(text)
+    }
+
+    fn builtin_free_text(
+        &self,
+        spec: FreeBuiltin,
+        expr: &Expr,
+        path: &str,
+        args: &[Expr],
+        rendered: String,
+        indent: usize,
+    ) -> Result<String, CodegenError> {
+        let (file, line, col) = self.location(expr.span);
         let first = args.first();
         match spec {
-            FreeBuiltin::Println => Ok(format!("crate::rv_println({})", self.str_arg(first, indent)?)),
+            FreeBuiltin::Println => Ok(format!(
+                "crate::rv_println({})",
+                self.str_arg(first, indent)?
+            )),
             FreeBuiltin::Print => Ok(format!("crate::rv_print({})", self.str_arg(first, indent)?)),
-            FreeBuiltin::Eprintln => {
-                Ok(format!("crate::rv_eprintln({})", self.str_arg(first, indent)?))
-            }
+            FreeBuiltin::Eprintln => Ok(format!(
+                "crate::rv_eprintln({})",
+                self.str_arg(first, indent)?
+            )),
             FreeBuiltin::ReadLine => {
                 self.expect_arity(path, args, 0)?;
                 Ok("crate::rv_read_line()".to_string())
@@ -84,7 +106,10 @@ impl<'a> Emitter<'a> {
                 self.expect_arity(path, args, 0)?;
                 Ok("crate::rv_args()".to_string())
             }
-            FreeBuiltin::EnvVar => Ok(format!("crate::rv_env_var({})", self.str_arg(first, indent)?)),
+            FreeBuiltin::EnvVar => Ok(format!(
+                "crate::rv_env_var({})",
+                self.str_arg(first, indent)?
+            )),
             FreeBuiltin::FsReadToString => Ok(format!(
                 "crate::rv_fs_read_to_string({})",
                 self.str_arg(first, indent)?
@@ -97,22 +122,46 @@ impl<'a> Emitter<'a> {
                     path_arg, contents_arg
                 ))
             }
+            FreeBuiltin::FsDurable(name, arity) | FreeBuiltin::Time(name, arity) => {
+                self.expect_arity(path, args, arity)?;
+                let rendered: Result<Vec<String>, CodegenError> =
+                    (0..arity).map(|i| self.nth_arg(args, i, indent)).collect();
+                Ok(format!("crate::{name}({})", rendered?.join(", ")))
+            }
             FreeBuiltin::FsExists => Ok(format!(
                 "crate::rv_fs_exists({})",
                 self.str_arg(first, indent)?
             )),
+            FreeBuiltin::Net(name) => {
+                let rendered: Result<Vec<String>, CodegenError> = (0..args.len())
+                    .map(|i| self.nth_arg(args, i, indent))
+                    .collect();
+                Ok(format!("crate::rv_net_{name}({})", rendered?.join(", ")))
+            }
+            FreeBuiltin::Conc(name) => {
+                let rendered: Result<Vec<String>, CodegenError> = (0..args.len())
+                    .map(|i| self.nth_arg(args, i, indent))
+                    .collect();
+                Ok(format!("crate::rv_{name}({})", rendered?.join(", ")))
+            }
+            FreeBuiltin::Ui(name) => Ok(format!("crate::rv_ui_{name}({rendered})")),
             FreeBuiltin::Exit => Ok(format!("crate::rv_exit({rendered})")),
             FreeBuiltin::Panic => {
                 self.expect_arity(path, args, 1)?;
                 Ok(format!("crate::rv_panic({})", self.str_arg(first, indent)?))
             }
             FreeBuiltin::Assert => {
+                // IR v1.17 (UI-D29): `assert` is lowered to a located trap in
+                // the IR backends, so the publication prints the same point.
+                // A source that reaches `rustc` first (the reference path)
+                // keeps the prelude helper, which now prints the same text.
                 self.expect_arity(path, args, 1)?;
                 Ok(format!(
-                    "crate::rv_assert({}, {}, {})",
+                    "crate::rv_assert({}, {}, {}, {})",
                     self.expr(&args[0], indent)?,
                     string_literal(&file),
-                    line
+                    line,
+                    col
                 ))
             }
             FreeBuiltin::AssertEq => {
@@ -133,35 +182,35 @@ impl<'a> Emitter<'a> {
                     "crate::rv_assert_eq"
                 };
                 Ok(format!(
-                    "{helper}(&({}), &({}), {}, {})",
-                    self.expr(&args[0], indent)?,
-                    self.expr(&args[1], indent)?,
+                    "{helper}({}, {}, {}, {}, {})",
+                    enclose("&(", &self.expr(&args[0], indent)?, ")"),
+                    enclose("&(", &self.expr(&args[1], indent)?, ")"),
                     string_literal(&file),
-                    line
+                    line,
+                    col
                 ))
             }
             FreeBuiltin::Drop => Ok(format!("drop({rendered})")),
-            FreeBuiltin::StringFrom => Ok(format!(
-                "String::from({})",
-                self.str_arg(first, indent)?
-            )),
+            FreeBuiltin::StringFrom => {
+                Ok(format!("String::from({})", self.str_arg(first, indent)?))
+            }
             FreeBuiltin::ErrorNew => Ok(format!(
                 "crate::Error::new({})",
                 self.str_arg(first, indent)?
             )),
             FreeBuiltin::RustPath(name) => Ok(format!("{name}({rendered})")),
             FreeBuiltin::ParseI64 => Ok(format!(
-                "({}).trim().parse::<i64>().map_err(|rv_error| crate::Error::new(&rv_error.to_string()))",
+                "crate::rv_parse_i64({}).map_err(crate::Error::new)",
                 self.str_borrow(first, indent)?
             )),
             FreeBuiltin::ParseF64 => Ok(format!(
-                "({}).trim().parse::<f64>().map_err(|rv_error| crate::Error::new(&rv_error.to_string()))",
+                "crate::rv_parse_f64({}).map_err(crate::Error::new)",
                 self.str_borrow(first, indent)?
             )),
-            FreeBuiltin::MathUnary(method) => Ok(format!(
-                "({}).{method}()",
-                self.nth_arg(args, 0, indent)?
-            )),
+            FreeBuiltin::MathUnary(method) => {
+                let value = self.nth_arg(args, 0, indent)?;
+                Ok(enclose("(", &value, &format!(").{method}()")))
+            }
             FreeBuiltin::MathBinary(method) => {
                 let a = self.nth_arg(args, 0, indent)?;
                 let b = self.nth_arg(args, 1, indent)?;
@@ -188,7 +237,7 @@ impl<'a> Emitter<'a> {
                         "({{ let {operands} = ({a}, {b}); if ({operands}.0) == 0.0 && ({operands}.1) == 0.0 {{ {tie} }} else {{ ({operands}.0).{method}({operands}.1) }} }})"
                     ));
                 }
-                Ok(format!("({a}).{method}({b})"))
+                Ok(enclose("(", &a, &format!(").{method}({b})")))
             }
             FreeBuiltin::VariantCtor => {
                 let segments: Vec<&str> = path
@@ -251,7 +300,7 @@ impl<'a> Emitter<'a> {
             Some(argument) => {
                 let text = self.expr(argument, indent)?;
                 match self.facts().expr_types.get(&argument.id) {
-                    Some(Type::String) | Some(Type::Str) => Ok(format!("&({text})")),
+                    Some(Type::String) | Some(Type::Str) => Ok(enclose("&(", &text, ")")),
                     _ => Ok(text),
                 }
             }
@@ -287,7 +336,8 @@ impl<'a> Emitter<'a> {
                 expr.id
             ))
         })?;
-        let receiver_text = self.operand(receiver, indent)?;
+        let mut receiver_text = self.operand(receiver, indent)?;
+        receiver_text.push_str(&self.line_change(expr.panic_point(), indent));
         match target {
             MethodTarget::User { item } => {
                 let name = self
@@ -332,6 +382,48 @@ impl<'a> Emitter<'a> {
             return Ok(special);
         }
 
+        // STD-10.9: stable, and every NaN (only a NaN is not comparable
+        // with itself) after the numbers.
+        if owner == "Vec" && method == "sort" {
+            return Ok(format!(
+                "{receiver}.sort_by(|rv_a, rv_b| rv_a.partial_cmp(rv_b).unwrap_or_else(|| \
+                 rv_a.partial_cmp(rv_a).is_none().cmp(&rv_b.partial_cmp(rv_b).is_none())))"
+            ));
+        }
+        // STD-10.10/10.11: fixed panic texts at the caller's line. A method
+        // call keeps the receiver first and lets an argument read it.
+        if owner == "Vec" && matches!(method, "insert" | "remove") {
+            return Ok(format!(
+                "{{ use crate::RvVec as _; {receiver}.rv_{method}({rendered}) }}"
+            ));
+        }
+        // RFC-UI-LANG-1 P4: text primitives with spec-defined panics are
+        // prelude helpers (receiver evaluated first, like any call).
+        if matches!(owner.as_str(), "String" | "str")
+            && matches!(
+                method,
+                "split" | "strip_prefix" | "strip_suffix" | "substring" | "chars"
+            )
+        {
+            let sep = if rendered.is_empty() { "" } else { ", " };
+            return Ok(format!(
+                "crate::rv_text_{method}(&{receiver}{sep}{rendered})"
+            ));
+        }
+        // STD-6.5: the method form must answer the signed-zero tie exactly
+        // like the free form above (`max(-0.0, +0.0) = +0.0`,
+        // `min(-0.0, +0.0) = -0.0`); the bare intrinsic does not. The
+        // receiver is evaluated before the argument, as for any call.
+        if matches!(owner.as_str(), "f32" | "f64") && matches!(method, "min" | "max") {
+            let tie = if method == "max" { "0.0" } else { "-0.0" };
+            let operands = format!("__rv_math_args_{}", expr.id);
+            return Ok(format!(
+                "({{ let {operands} = ({receiver}, {rendered}); if ({operands}.0) == 0.0 && ({operands}.1) == 0.0 {{ {tie} }} else {{ ({operands}.0).{method}({operands}.1) }} }})"
+            ));
+        }
+        if method == "abs" && !matches!(owner.as_str(), "f32" | "f64") {
+            return Ok(self.int_abs(expr, receiver, indent));
+        }
         // Direct pass-through only for the methods the Core 1.0 stdlib actually
         // provides on this owner. No hidden clone, no hidden conversion.
         if builtin_method_is_direct(&owner, method) {
@@ -342,6 +434,18 @@ impl<'a> Emitter<'a> {
              the Ravum Core 1.0 stdlib has no such method",
             expr.id
         )))
+    }
+
+    /// `abs` of a signed integer: the overflow panic of the `core` method is
+    /// placed in `core`, not at its caller. `checked_abs` reaches the integer
+    /// through references as `abs` does.
+    fn int_abs(&self, expr: &Expr, receiver: &str, indent: usize) -> String {
+        let name = format!("__rv_abs_{}", expr.id);
+        let line = self.line_change(expr.panic_point(), indent);
+        format!(
+            "(match {receiver}.checked_abs() {{ Some({name}) => {name}, \
+             None => {line}panic!(\"attempt to negate with overflow\") }})"
+        )
     }
 
     // -- constants ---------------------------------------------------------
@@ -363,7 +467,10 @@ impl<'a> Emitter<'a> {
                         "constant with an integer value has non-integer type `{ty}`"
                     ))
                 })?;
-                if *number < 0 {
+                // An unsigned value is held as its bits (`u128` above `i128::MAX`).
+                if !ty.is_signed_int() {
+                    format!("{}{name}", *number as u128)
+                } else if *number < 0 {
                     format!("-{}{}", number.unsigned_abs(), name)
                 } else {
                     format!("{number}{name}")

@@ -1,0 +1,12 @@
+fn bump(x: &mut usize) effects() {
+    *x = x.wrapping_add(9);
+}
+
+fn main() -> () effects() {
+    let a = [1, 2, 3, 4];
+    let mut s: i32 = 0;
+    for mut i in 0..4usize {
+        bump(&mut i);
+        s = s.wrapping_add(a[i]);
+    }
+}

@@ -48,6 +48,15 @@ fn codes(diags: &DiagnosticBag) -> Vec<String> {
     diags.iter().map(|d| d.code.clone()).collect()
 }
 
+#[test]
+fn public_loader_kinds_have_stable_names() {
+    assert_eq!(NativeKind::Static.name(), "static");
+    assert_eq!(NativeKind::Dylib.name(), "dylib");
+    assert_eq!(CrateKind::Bin.name(), "bin");
+    assert_eq!(CrateKind::Lib.name(), "lib");
+    assert_eq!(CrateKind::File.name(), "file");
+}
+
 // --- SHA-256 ---------------------------------------------------------
 
 #[test]
@@ -1215,6 +1224,7 @@ fn lockfile_reports_create_and_update_failures_without_replacing_existing_data()
         .path()
         .join(format!(".{LOCKFILE_NAME}.tmp-{}", std::process::id()));
     fs::create_dir(&blocked).unwrap();
+    super::fsutil::TEST_TEMP_PATH.set(Some(blocked));
 
     let loaded = load_package(temp.path());
     assert_eq!(loaded.lockfile_state, LockfileState::Invalid);
@@ -1234,6 +1244,7 @@ fn lockfile_reports_create_and_update_failures_without_replacing_existing_data()
         .iter()
         .any(|d| d.code == "E-MOD-LOCK" && d.message.contains("cannot update")));
     assert_eq!(fs::read_to_string(lockfile).unwrap(), stale);
+    super::fsutil::TEST_TEMP_PATH.set(None);
 }
 
 #[cfg(unix)]
@@ -1659,6 +1670,7 @@ fn a_lockfile_under_a_path_that_is_a_file_cannot_be_inspected() {
         version: "0.1.0".to_string(),
         edition: "core-1.0".to_string(),
         dependencies: Vec::new(),
+        native: Vec::new(),
     };
     let graph = graph::DepGraph::new(&not_a_dir, manifest);
     let mut diags = DiagnosticBag::new();
@@ -1840,4 +1852,15 @@ fn registering_the_manifest_into_a_used_table_is_an_invariant_failure() {
         String::new(),
         &mut diags,
     );
+}
+
+#[test]
+fn an_entry_matches_only_with_its_exact_stored_name() {
+    // MOD-2.6: on a case-insensitive file system `foo.rv` would answer for
+    // `Foo.rv`; the listing comparison is byte for byte.
+    let temp = TempDir::new("exact-entry");
+    fs::write(temp.path().join("foo.rv"), "").unwrap();
+    assert!(has_exact_entry(temp.path(), "foo.rv"));
+    assert!(!has_exact_entry(temp.path(), "Foo.rv"));
+    assert!(!has_exact_entry(&temp.path().join("absent"), "foo.rv"));
 }

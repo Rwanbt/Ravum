@@ -1,0 +1,18 @@
+use std::io;
+
+struct Item { name: String, count: i64 }
+
+fn total(items: &Vec<Item>) -> i64 effects() {
+    let mut sum: i64 = 0;
+    for i in 0..items.len() {
+        sum = sum + items[i].count;
+    }
+    return sum;
+}
+
+fn main() effects(io, alloc) {
+    let mut items: Vec<Item> = Vec::new();
+    items.push(Item { name: String::from("a"), count: 2 });
+    items.push(Item { name: String::from("b"), count: 3 });
+    io::println(&total(&items).to_string());
+}

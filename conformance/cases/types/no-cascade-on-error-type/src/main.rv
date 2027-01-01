@@ -1,0 +1,17 @@
+struct Task {
+    title: String,
+    done: bool,
+}
+
+fn pending(tasks: &[Task; 2]) -> usize {
+    let mut n: usize = 0;
+    for t in tasks {
+        if !t.done {
+            n += 1;
+        }
+        n += t.title.len();
+    }
+    n
+}
+
+fn main() {}

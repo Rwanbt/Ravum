@@ -1,0 +1,8 @@
+{
+  "id": "ownership/view-argument-conflict-fail",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-OWN-BORROW-CONFLICT"
+  ],
+  "notes": "OWN-3.18: a `String::as_str` view keeps the string on loan while the other argument is evaluated."
+}
