@@ -15,6 +15,7 @@ maintainer decisions, `MVP-0x` for early milestones).
 | [`audit/`](audit/), [`reviews/`](reviews/), [`research/`](research/) | Reviews and sources |
 | [`operations/`](operations/), [`qualification/`](qualification/) | Work journals and an early baseline |
 
-In the [usable 0.1 plan](roadmap/USABLE-0.1-PLAN.md), lots 1 to 3 and 6 to 9 were delivered. Lots 4 (faster `check`, 0.5 s target not
-reached) and 5 (running only affected tests) are partial. Lots 10 (pilot
-service) and 11 (first release) are not done.
+In the [usable 0.1 plan](roadmap/USABLE-0.1-PLAN.md), lots 1 to 3 and 6 to 9 were
+delivered. Lots 4 (faster `check`, 0.5 s target not reached) and 5 (running only
+affected tests) are partial. Lots 10 (pilot service) and 11 (first release) are
+not done.

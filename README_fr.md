@@ -138,8 +138,6 @@ La liste complète est dans [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) et
 Les rapports de bugs avec un petit programme sont bienvenus. Voir
 [CONTRIBUTING.md](CONTRIBUTING.md) et [SECURITY.md](SECURITY.md).
 
-
-
 ## Licence
 
 [MIT](LICENSE-MIT) ou [Apache-2.0](LICENSE-APACHE), à votre choix. Les programmes

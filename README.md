@@ -130,8 +130,6 @@ The full list is in [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) and
 Bug reports with a small program are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md)
 and [SECURITY.md](SECURITY.md).
 
-
-
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your choice. Programs
