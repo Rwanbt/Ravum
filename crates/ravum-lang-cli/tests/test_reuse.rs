@@ -290,6 +290,23 @@ fn a_run_that_fails_or_is_killed_leaves_nothing_to_reuse() {
 }
 
 #[test]
+fn a_failure_started_inside_the_project_forgets_the_project() {
+    let space = Space::new("inside", PURE);
+    let rustc = fake_rustc(&space, "exit 1");
+    for inside in ["src", "src/main.rv"] {
+        space.same_as_fresh();
+        assert!(space.run(&["test"]).1.contains("cached"));
+        let failed = space
+            .command(&["test", "--all", inside])
+            .env("RAVUM_RUSTC", &rustc)
+            .output()
+            .unwrap();
+        assert!(!failed.status.success(), "{inside}");
+        assert!(!space.reused(), "{inside}");
+    }
+}
+
+#[test]
 fn an_entry_that_cannot_be_removed_stops_the_run() {
     let space = Space::new("stuck", PURE);
     assert!(!space.reused());

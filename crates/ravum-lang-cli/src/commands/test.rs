@@ -142,7 +142,10 @@ pub fn run(
             return report_cached(&frontend, path, names, json_output);
         }
     }
-    if let Err(message) = stale.and_then(|()| test_reuse::forget(path)) {
+    let forgotten = stale
+        .and_then(|()| test_reuse::forget(path))
+        .and_then(|()| test_reuse::forget(&frontend.root()));
+    if let Err(message) = forgotten {
         // A failure of this run could not be remembered: do not run it.
         let message = format!("{message}; nothing was run (`ravum-lang cache clean --user`)");
         util::err(&message);

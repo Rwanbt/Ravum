@@ -73,13 +73,23 @@ fn name(path: &Path) -> Option<String> {
     Some(hash[..16].to_string())
 }
 
-/// Remove the entry of the project of `path`, whether or not the cache is on.
+/// Remove the entries `path` may belong to, whether or not the cache is on: its
+/// own and every ancestor's, as `test dir/src` runs the tests of `dir`.
 pub fn forget(path: &Path) -> Result<(), String> {
-    let (Some(dir), Some(name)) = (user_cache::verdicts_path(), name(path)) else {
+    let (Some(dir), Ok(path)) = (user_cache::verdicts_path(), fs::canonicalize(path)) else {
         return Ok(());
     };
-    let file = dir.join(name);
-    let Err(error) = fs::remove_file(&file) else {
+    for root in path.ancestors() {
+        let Some(name) = name(root) else {
+            continue;
+        };
+        remove(&dir.join(name))?;
+    }
+    Ok(())
+}
+
+fn remove(file: &Path) -> Result<(), String> {
+    let Err(error) = fs::remove_file(file) else {
         return Ok(());
     };
     let absent = |error: &std::io::Error| {
@@ -88,7 +98,7 @@ pub fn forget(path: &Path) -> Result<(), String> {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
         )
     };
-    match fs::symlink_metadata(&file) {
+    match fs::symlink_metadata(file) {
         Err(stat) if absent(&stat) => Ok(()),
         _ => Err(format!(
             "cannot remove the cached test result `{}`: {error}",
