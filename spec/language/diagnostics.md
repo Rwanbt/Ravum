@@ -444,6 +444,7 @@ error[E-OWN-USE-AFTER-MOVE]: use of moved value: `s`
 | DIAG-8.3 | `test` rend `1` si **au moins un** test échoue (assertion, `Err`, panic), `0` sinon. Le JSON contient la liste des tests. | MUST |
 | DIAG-8.4 | `--json` n'altère **jamais** le code de sortie : il reste celui de la commande. | MUST |
 | DIAG-8.5 | Une erreur d'usage (code `2`) produit un message court sur stderr et **aucun** binaire, quel que soit `--json`. | MUST |
+| DIAG-8.6 | Un test repris d'un succès antérieur sur des entrées identiques (tests purs seulement, jamais en CI) n'est **pas** exécuté : statut `cached`, compté dans `summary.cached` et jamais dans `total` ni `passed`. `--all` l'exécute. Le succès retenu est effacé **avant** toute exécution réelle ; s'il ne peut pas l'être, rien n'est exécuté (code `3`). | MUST |
 
 ## 9. Garanties de stabilité
 

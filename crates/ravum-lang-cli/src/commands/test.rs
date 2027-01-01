@@ -33,6 +33,7 @@ use std::process::Command;
 use crate::json;
 use crate::pipeline::{self, BuildOptions};
 use crate::portable;
+use crate::test_reuse;
 use crate::util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +88,13 @@ fn declared_tests(frontend: &pipeline::Frontend) -> DeclaredTests {
     DeclaredTests { total, names }
 }
 
-pub fn run(path: &Path, filter: Option<&str>, json_output: bool, det_seeds: Option<u64>) -> i32 {
+pub fn run(
+    path: &Path,
+    filter: Option<&str>,
+    json_output: bool,
+    det_seeds: Option<u64>,
+    all: bool,
+) -> i32 {
     // DET-5: under `det`, the tests are checked under the profile (DET-1) and
     // the runner is executed once per seed `0..N`; the first failing seed is
     // reported and its run is the one shown.
@@ -96,8 +103,20 @@ pub fn run(path: &Path, filter: Option<&str>, json_output: bool, det_seeds: Opti
     } else {
         Profile::Core
     };
+    // Only a plain run of everything is replaced or recorded. Any other one
+    // drops the earlier success first: it may fail or be killed at any point.
+    let whole = filter.is_none() && det_seeds.is_none();
+    let reuse = whole && !all && test_reuse::enabled();
+    let stale = if reuse {
+        Ok(())
+    } else {
+        test_reuse::forget(path)
+    };
     let frontend = pipeline::analyze(path, profile, false);
     if !frontend.success() {
+        if let Err(message) = stale.and_then(|()| test_reuse::forget(path)) {
+            util::err(message);
+        }
         let declared = declared_tests(&frontend);
         let report = RunReport::not_run(declared.total, util::EXIT_FAIL, "analysis failed");
         if json_output {
@@ -117,6 +136,33 @@ pub fn run(path: &Path, filter: Option<&str>, json_output: bool, det_seeds: Opti
         test_mode: true,
         ..BuildOptions::default()
     };
+    let entry = test_reuse::Entry::open(&frontend, &options);
+    if reuse {
+        if let Some(names) = entry.as_ref().and_then(test_reuse::Entry::passed) {
+            return report_cached(&frontend, path, names, json_output);
+        }
+    }
+    let forgotten = stale
+        .and_then(|()| test_reuse::forget(path))
+        .and_then(|()| test_reuse::forget(&frontend.root()));
+    if let Err(message) = forgotten {
+        // A failure of this run could not be remembered: do not run it.
+        let message = format!("{message}; nothing was run (`ravum-lang cache clean --user`)");
+        util::err(&message);
+        if json_output {
+            let declared = declared_tests(&frontend);
+            let report = RunReport::not_run(declared.total, util::EXIT_TOOL, &message);
+            let diagnostic = json::synthetic("E-TOOL", "error", message);
+            json::print(&report_envelope(
+                &frontend,
+                path,
+                &report,
+                vec![diagnostic],
+                &[],
+            ));
+        }
+        return util::EXIT_TOOL;
+    }
     let artifacts = match pipeline::compile_program(&frontend, &options) {
         Ok(artifacts) => artifacts,
         Err(error) => {
@@ -224,6 +270,17 @@ pub fn run(path: &Path, filter: Option<&str>, json_output: bool, det_seeds: Opti
     let declared = declared_tests(&frontend);
     let report = validate_run(&declared, filter, &parsed, output.status.code());
 
+    if let Some(entry) = &entry {
+        if whole && report.success && report.ignored == 0 {
+            entry.store();
+        } else if !report.success {
+            // A concurrent run may have recorded one meanwhile.
+            if let Err(message) = test_reuse::forget(path) {
+                util::err(message);
+            }
+        }
+    }
+
     if json_output {
         let exit = report.cli_exit;
         json::print(&report_envelope(
@@ -274,6 +331,46 @@ pub fn run(path: &Path, filter: Option<&str>, json_output: bool, det_seeds: Opti
     }
 
     report.cli_exit
+}
+
+/// Nothing was built or executed: say so, test by test.
+fn report_cached(
+    frontend: &pipeline::Frontend,
+    path: &Path,
+    names: &[String],
+    json_output: bool,
+) -> i32 {
+    let report = RunReport {
+        declared: names.len(),
+        executed: 0,
+        passed: 0,
+        failed: 0,
+        ignored: 0,
+        filtered: 0,
+        exit_code: None,
+        cli_exit: util::EXIT_OK,
+        validation_errors: Vec::new(),
+        success: true,
+    };
+    if json_output {
+        let mut summary = test_summary(&report, &[], &[]);
+        summary["cached"] = json!(names.len());
+        summary["tests"] = names
+            .iter()
+            .map(|name| json!({ "name": name, "status": "cached" }))
+            .collect();
+        json::print(&report_with(frontend, path, &report, Vec::new(), summary));
+    } else {
+        for name in names {
+            println!("test {name} ... cached (not executed)");
+        }
+        println!(
+            "test result: ok; 0 executed; {} cached from an earlier run of identical inputs \
+             (`ravum-lang test --all` runs them)",
+            names.len()
+        );
+    }
+    util::EXIT_OK
 }
 
 fn report_envelope(

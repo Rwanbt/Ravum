@@ -48,6 +48,7 @@ mod json;
 mod pipeline;
 mod portable;
 mod retention;
+mod test_reuse;
 mod toolchain;
 mod user_cache;
 mod util;

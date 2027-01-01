@@ -70,7 +70,13 @@ fn limit() -> u64 {
 }
 
 #[cfg(unix)]
-pub use unix::{acquire, clean, status, Slot};
+pub use unix::{acquire, clean, status, verdicts_dir, Slot};
+
+/// Where test results are, without the checks: only to remove one.
+#[cfg(unix)]
+pub fn verdicts_path() -> Option<PathBuf> {
+    location().map(|location| location.join("tests"))
+}
 
 #[cfg(unix)]
 mod unix {
@@ -266,6 +272,25 @@ mod unix {
         })
     }
 
+    /// `<location>/tests`, verified like the build cache; `None` (warned) if
+    /// the location is refused.
+    pub fn verdicts_dir(project: &Path) -> Option<PathBuf> {
+        let project = fs::canonicalize(project).ok()?;
+        super::location()
+            .ok_or_else(|| "no absolute RAVUM_CACHE_DIR or HOME".to_string())
+            .and_then(|location| open_root(&location, Some(&project)))
+            .and_then(|(root, user)| {
+                let dir = root.with_file_name("tests");
+                private_dir(&dir, user).map(|()| dir)
+            })
+            .map_err(|reason| {
+                util::diag(format_args!(
+                    "warning: test cache not used: {reason} (RAVUM_TEST_CACHE=0 disables it)\n"
+                ));
+            })
+            .ok()
+    }
+
     /// Entry directories: name, last use, size.
     fn entries(root: &Path) -> Vec<(String, SystemTime, u64)> {
         let Ok(read) = fs::read_dir(root) else {
@@ -349,8 +374,9 @@ mod unix {
             return Ok("state: absent".to_string());
         };
         let entries = entries(&root);
+        let verdicts = fs::read_dir(root.with_file_name("tests")).map_or(0, Iterator::count);
         Ok(format!(
-            "cache: {}\nsize: {} bytes ({} entries, limit {} bytes)",
+            "test results: {verdicts} project(s)\ncache: {}\nsize: {} bytes ({} entries, limit {} bytes)",
             root.display(),
             entries.iter().map(|entry| entry.2).sum::<u64>(),
             entries.len(),
@@ -363,6 +389,10 @@ mod unix {
         let Some(root) = existing_root()? else {
             return Ok("cache: nothing to clean".to_string());
         };
+        let verdicts = root.with_file_name("tests");
+        if verdicts.exists() && !remove(&verdicts) {
+            return Err(format!("cannot remove `{}`", verdicts.display()));
+        }
         let (mut removed, mut busy) = (0, 0);
         for (name, _, _) in entries(&root) {
             let lock = try_lock(&root, &name).ok().flatten();
@@ -397,6 +427,16 @@ impl Slot {
 
 #[cfg(not(unix))]
 pub fn acquire(_project: &Path, _key: &str) -> Option<Slot> {
+    None
+}
+
+#[cfg(not(unix))]
+pub fn verdicts_path() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(unix))]
+pub fn verdicts_dir(_project: &Path) -> Option<PathBuf> {
     None
 }
 

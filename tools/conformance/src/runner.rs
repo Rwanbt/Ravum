@@ -1426,6 +1426,8 @@ impl Env<'_> {
         let mut command = Command::new(self.toolchain);
         command
             .args(args)
+            // Every case must really run.
+            .env("RAVUM_TEST_CACHE", "0")
             .current_dir(cwd)
             .stdin(Stdio::from(stdin_file))
             .stdout(Stdio::from(stdout_file))

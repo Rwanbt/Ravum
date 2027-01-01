@@ -8,6 +8,11 @@ released version yet: every entry below is part of the DRAFT Core 1.0 work.
 ## [Unreleased]
 
 ### Added
+- `ravum-lang test` no longer rebuilds or reruns anything when every test is
+  pure and nothing changed since they all passed: each is listed as
+  `cached (not executed)` (JSON status `cached`, `total` 0). Any change runs
+  everything. Per user, outside projects, Unix, never in CI. `test --all`,
+  `RAVUM_TEST_CACHE=0`, `cache clean --user`.
 - A tutorial, `docs/guide/WRITE-A-SERVICE.md`, with `examples/task-tracker`
   (checked by the test suite), and `KNOWN-LIMITATIONS.md`.
 - `Vec`: `sort` (stable, NaN last), `insert`, `remove` and `contains`

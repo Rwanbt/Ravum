@@ -89,6 +89,8 @@ pub enum Command {
         json: bool,
         /// `--profile det [--seeds N]`: run every test for seeds `0..N` (DET-5).
         det_seeds: Option<u64>,
+        /// `--all`: execute every test, even those passed on identical inputs.
+        all: bool,
     },
     Fmt {
         path: PathBuf,
@@ -560,12 +562,14 @@ fn parse_test(rest: &[String]) -> Result<Command, String> {
     let mut filter: Option<String> = None;
     let mut json = false;
     let mut det = false;
+    let mut all = false;
     let mut seeds: Option<u64> = None;
     let mut i = 0;
     while i < rest.len() {
         let arg = rest[i].as_str();
         match arg {
             "--json" => json = true,
+            "--all" => all = true,
             "--profile" => {
                 let value = option_value(rest, &mut i, "--profile")?;
                 if parse_profile(&value)? != Profile::Det {
@@ -605,6 +609,7 @@ fn parse_test(rest: &[String]) -> Result<Command, String> {
         filter,
         json,
         det_seeds: det.then(|| seeds.unwrap_or(1)),
+        all,
     })
 }
 
@@ -747,7 +752,7 @@ COMMANDS:
                                         Build, then run the binary (args/stdin/stdout/stderr forwarded)
     watch [PATH] [--run|--reload] [--release]  Poll sources and rebuild on change (alias: `dev`)
     watch [PATH] --backend jit [--entry NAME]  Native in-process backend, per-function hot swap
-    test [PATH] [--filter TEXT] [--json] [--profile det [--seeds N]]
+    test [PATH] [--filter TEXT] [--all] [--json] [--profile det [--seeds N]]
                                         Build the test runner, run it, parse `test ... ok/FAILED`
     fmt [PATH] [--check]                Format every `.rv` file, or verify with `--check`
     lint [PATH] [--deny CODE]... [--json]  Report checker warnings; `--deny` turns one into an error
@@ -847,14 +852,19 @@ pub fn help_for(topic: &str) -> Option<String> {
                     the entry after each accepted version. --entry NAME picks a function\n\
                     without parameters (default `main`; `process_sample` for a DSP block).\n\
                     What the backend does not cover is refused by name.\n",
-        "test" => "USAGE: ravum-lang test [PATH] [--filter TEXT] [--json]\n\n\
+        "test" => "USAGE: ravum-lang test [PATH] [--filter TEXT] [--all] [--json]\n\n\
                    Builds the generated test runner and executes it (`test <name> ... ok/FAILED`),\n\
                    then validates the reported counts and verdicts against the tests declared by\n\
                    the checked program. Exit 1 if a test fails, the run is partial, the summary\n\
                    and the exit code disagree, or the runner exits non-zero. --filter is\n\
                    forwarded to the runner (substring match on the test name); the CLI checks\n\
                    the reported filter accounting (`test result: ... K filtered out`) and fails\n\
-                   closed with an explicit message when the runner does not report it.\n",
+                   closed with an explicit message when the runner does not report it.\n\
+                   When every test is pure (no effect but alloc and panic; no unsafe,\n\
+                   extern or native code) and nothing at all changed since they all passed,\n\
+                   nothing is built or run: each is listed as `cached (not executed)`\n\
+                   (Unix, never in CI). --all runs them anyway; RAVUM_TEST_CACHE=0 disables\n\
+                   it; `cache clean --user` empties it.\n",
         "fmt" => "USAGE: ravum-lang fmt [PATH] [--check]\n\n\
                   Formats every `.rv` file under `src/` (or the given file) with the Ravum\n\
                   formatter. --check writes nothing and exits 1 if a file would change.\n",
