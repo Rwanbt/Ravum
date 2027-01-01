@@ -525,6 +525,6 @@ use toml::*;
 use validate::*;
 
 #[cfg(test)]
-mod prefetch_tests;
+pub(crate) mod prefetch_tests;
 #[cfg(test)]
 mod tests;
