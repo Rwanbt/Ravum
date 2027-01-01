@@ -1,7 +1,7 @@
 # Ravum Core 1.0 — Rechargement à chaud avec préservation d'état
 
 > **Statut : DRAFT — CANDIDATE, non ratifiée.**
-> **Version : `core-1.0-draft.1`** · **Date : 2026-11-19** · **Portée : Ravum Core 1.0** · **Source de conception : [`RFC-E11-HOT-RELOAD`](../../docs/rfc/RFC-E11-HOT-RELOAD.md) (`PROPOSED`), modèle fixé par [D-19-5](../../docs/decision/DECISIONS-2026-11-19.md).**
+> **Version : `core-1.0-draft.1`** · **Date : 2026-11-19** · **Portée : Ravum Core 1.0** · **Source de conception : [`RFC-E11-HOT-RELOAD`](../../docs/rfc/RFC-E11-HOT-RELOAD.md) (`PROPOSED`), modèle fixé par [D-19-5](../../docs/archive/decision/DECISIONS-2026-11-19.md).**
 >
 > Ce document décrit `ravum-lang watch --reload`. Il ne promet ni migration
 > arbitraire, ni remplacement de fonctions au milieu d'un appel, ni

@@ -3,10 +3,10 @@
 | Champ | Valeur |
 |---|---|
 | Identifiant | `RFC-E11-SQLITE` |
-| Statut | **`PROPOSED`** — choix de conception fixé par [D-19-4](../decision/DECISIONS-2026-11-19.md) (dépendances natives générales) ; ratification attendue sur §8 |
+| Statut | **`PROPOSED`** — choix de conception fixé par [D-19-4](../archive/decision/DECISIONS-2026-11-19.md) (dépendances natives générales) ; ratification attendue sur §8 |
 | Date | 2026-11-19 |
 | Auteur | agent de développement |
-| Origine | [D-18-2](../decision/DECISIONS-2026-11-18.md) ; ferme une partie de T6 et de T9 |
+| Origine | [D-18-2](../archive/decision/DECISIONS-2026-11-18.md) ; ferme une partie de T6 et de T9 |
 | S'appuie sur | [`RFC-P2-VERTICALS-BLOCKERS`](RFC-P2-VERTICALS-BLOCKERS.md) §3 (L1–L4) et §6, [`RFC-D7-FFI-EFFECTS`](RFC-D7-FFI-EFFECTS.md) (frontière C-FFI-1 à C-FFI-10, élargie ici) |
 | Portée | `ravum.toml`/`ravum.lock` (`crates/ravum-lang-sema/src/loader.rs`), `crates/ravum-lang-cli/src/pipeline.rs` (édition de liens), types FFI (`ravum-lang-sema`), `spec/language/{modules,ffi,stdlib,effects,unsupported}.md`, `SAFETY.md`, nouvelle bibliothèque `.rv` `std::sqlite` |
 

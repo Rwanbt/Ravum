@@ -13,7 +13,7 @@
 //!   definition another agent already modified, and the proposal did not declare
 //!   that dependency.
 //!
-//! Known limits (documented in `docs/mvp/MVP-0b-collab-2-3.md`): multi-line
+//! Known limits (documented in `docs/archive/mvp/MVP-0b-collab-2-3.md`): multi-line
 //! signatures, macros generating items, raw strings, and `impl`/trait method
 //! disambiguation are only approximated. A heuristic refusal is fail-closed
 //! (`MANUAL_REQUIRED`), never a silent acceptance.

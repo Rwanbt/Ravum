@@ -322,7 +322,7 @@ Ordre **croissant** de liaison (le premier lie le plus fort), conforme au design
 | ID | Règle | Niveau |
 |---|---|---|
 | G-6.12 | `a == b == c` est une erreur de syntaxe (`E-PARSE-UNEXPECTED`), pas une comparaison en chaîne. Les parenthèses sont obligatoires. | MUST |
-| G-6.13 | `..` **MUST NOT** apparaître ailleurs que dans la clause `for ... in expr .. expr` : `let r = 0..n;` est `E-UNSUPPORTED-RANGE`. Dans la clause d'un `for`, `..=` et une plage ouverte sont `E-TYP-RANGE` (registre, décision 6 de [`E6-COVERAGE-DECISIONS`](../../docs/decision/E6-COVERAGE-DECISIONS-2026-11-17.md)) ; ailleurs, `..=` est `E-UNSUPPORTED-RANGE` (design §3.3 : `0..n` exclusif uniquement). | MUST |
+| G-6.13 | `..` **MUST NOT** apparaître ailleurs que dans la clause `for ... in expr .. expr` : `let r = 0..n;` est `E-UNSUPPORTED-RANGE`. Dans la clause d'un `for`, `..=` et une plage ouverte sont `E-TYP-RANGE` (registre, décision 6 de [`E6-COVERAGE-DECISIONS`](../../docs/archive/decision/E6-COVERAGE-DECISIONS-2026-11-17.md)) ; ailleurs, `..=` est `E-UNSUPPORTED-RANGE` (design §3.3 : `0..n` exclusif uniquement). | MUST |
 | G-6.14 | `-x as i32` se lit `(-x) as i32` (unaire lie plus fort que `as`). `-x * y` se lit `(-x) * y`. | MUST |
 | G-6.15 | `&` unaire et `&` binaire se distinguent **par la position** : en position préfixe (début d'expression ou après un opérateur) c'est l'emprunt ; en position infixe, c'est le `ET` binaire. `a & &b` est valide (`a & (&b)` si `&b: bool`). | MUST |
 | G-6.16 | `*` unaire (déréférencement) et `*` binaire (multiplication) se distinguent de la même façon. | MUST |
@@ -609,4 +609,4 @@ fn f(p: P) -> i32 {
   décompte est identique à l'état d'avant la renumérotation, mais la provenance
   de `G-6.40` est correcte (effets, plus patterns).
   Enregistrement :
-  [`docs/decision/DECISIONS-2026-11-14.md`](../../docs/decision/DECISIONS-2026-11-14.md).
+  [`docs/archive/decision/DECISIONS-2026-11-14.md`](../../docs/archive/decision/DECISIONS-2026-11-14.md).

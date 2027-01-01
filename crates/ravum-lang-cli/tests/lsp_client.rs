@@ -790,7 +790,7 @@ fn symbols(client: &mut LspClient, uri: &str) -> Value {
 
 #[test]
 fn warm_incremental_edits_match_a_cold_analysis() {
-    // Oracle cold vs warm (`docs/specs/03-compilation-continue-hot-swap.md`).
+    // Oracle cold vs warm (`docs/archive/specs/03-compilation-continue-hot-swap.md`).
     //
     // A long sequence of incremental edits is applied to one buffer. After every
     // batch, the symbol tree served for that buffer must be **identical** to the

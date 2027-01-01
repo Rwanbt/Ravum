@@ -36,13 +36,10 @@ exact language surface is in
 
 ## Tooling
 
-- `ravum-lang fmt` rewrites a return type followed by `effects(..)`, for example
-  `Result<(), Error>` becomes `Result < (), Error >`, and joins a long
-  signature on one line. The result still compiles.
 - `build` needs `rustc 1.95.0` on the machine. `watch --backend jit` is a
   development backend, not a release one.
-- Editing a running program keeps its state only with `watch --reload` or the
-  JIT backend, under their documented restrictions.
+- Editing a running program keeps its state only with `watch --reload`, or with
+  `watch --backend jit` for a DSP block.
 - Installation is from a source checkout (`scripts/install.sh`,
   `scripts/install.ps1`). The usable target is Linux x86-64; other platforms are
   listed in
@@ -51,5 +48,4 @@ exact language surface is in
 ## Not yet shown
 
 - No long-running service has been observed for days without loss or memory
-  growth (lot 10 of the
-  [usable 0.1 plan](docs/roadmap/USABLE-0.1-PLAN.md)).
+  growth. That trial was planned and is suspended.

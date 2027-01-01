@@ -3,7 +3,7 @@
 > **Statut : ACCEPTED sous délégation — IMPLÉMENTÉE (2026-11-15).** Le
 > responsable a demandé en session, le 2026-11-15, de « trancher les décisions »
 > du chantier production ; cette RFC est prise sous cette délégation
-> ([`PRODUCTION-PLAN-2026-11-15.md`](../roadmap/PRODUCTION-PLAN-2026-11-15.md)
+> ([`PRODUCTION-PLAN-2026-11-15.md`](../archive/roadmap/PRODUCTION-PLAN-2026-11-15.md)
 > §2, P-1 et P-7). Elle ajoute deux règles normatives (`OWN-5.11`, `OWN-5.12`) :
 > **le responsable peut la révoquer** ; le §5 dit ce que cela coûterait.
 >

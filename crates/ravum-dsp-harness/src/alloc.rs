@@ -73,7 +73,7 @@ pub fn allocations_on_this_thread() -> u64 {
 ///
 /// A non-zero value on an audio thread means a `Box`/`Vec`/`Arc`/`String` was dropped
 /// there — including the last reference to a retired module, which is exactly the
-/// hazard `docs/mvp/MVP-0b-rt-lifecycle.md` documents.
+/// hazard `docs/archive/mvp/MVP-0b-rt-lifecycle.md` documents.
 pub fn deallocations_on_this_thread() -> u64 {
     DEALLOCATIONS.try_with(|c| c.get()).unwrap_or(0)
 }

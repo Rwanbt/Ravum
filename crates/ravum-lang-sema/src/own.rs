@@ -121,7 +121,7 @@ pub fn check_ownership(checked: &CheckedProgram, diags: &mut DiagnosticBag) -> O
     // merged it with `BTreeMap::append` after each `check_fn`; `append` moves
     // the whole accumulated map on every call, which made the phase quadratic
     // in the number of functions (25 758 ms of the 26 424 ms `check` at
-    // 50 110 lines, `docs/reports/LANG-TIMINGS.md` §8).
+    // 50 110 lines, `docs/archive/reports/LANG-TIMINGS.md` §8).
     let mut own = OwnFacts::default();
     // RFC-OWN-FACTS-2 step C1: the checker publishes its copy-ness decision once,
     // for every resolved type node, so the backend never re-derives it.

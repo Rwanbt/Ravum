@@ -7,7 +7,7 @@
 //! compile check: an accepted merge without a compile verdict is a hard error.
 //!
 //! The four strategies are compared for measurement only; the coordinator keeps
-//! the symbol/real-line strategy (see docs/mvp/MVP-0b-collab-2-3.md for the
+//! the symbol/real-line strategy (see docs/archive/mvp/MVP-0b-collab-2-3.md for the
 //! measured table and the rationale).
 //!
 //! Usage:

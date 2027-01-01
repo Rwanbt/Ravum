@@ -5,7 +5,7 @@ A report drifts silently: one round updates the matrix, the next forgets the
 report, and a plausible-looking PDF ends up contradicting the source of truth.
 This tool extracts the few figures that matter from
 `docs/roadmap/CORE-1.0-GATE-MATRIX.md` and requires the same strings in
-`docs/reports/CORE-1.0-FINAL-REPORT.md`.
+`docs/archive/reports/CORE-1.0-FINAL-REPORT.md`.
 
 It checks *consistency between documents*, not the truth of the measurements:
 run the commands in the matrix to obtain those.
@@ -23,7 +23,7 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 MATRIX = REPO / "docs" / "roadmap" / "CORE-1.0-GATE-MATRIX.md"
-REPORT = REPO / "docs" / "reports" / "CORE-1.0-FINAL-REPORT.md"
+REPORT = REPO / "docs" / "archive" / "reports" / "CORE-1.0-FINAL-REPORT.md"
 
 CONFORMANCE = re.compile(r"(\d+) cas : (\d+) PASS / (\d+) FAIL / (\d+) SKIP / (\d+) NOT_RUN")
 TESTS = re.compile(r"(\d+) suites, (\d+) passés / (\d+) échec / (\d+) ignorés")
@@ -68,7 +68,7 @@ EVIDENCE = REPO / "evidence" / "current.json"
 # dated/historical sections keep their own numbers and are not rewritten.
 ANCHORS: list[tuple[str, str, list[str]]] = [
     (
-        "docs/reports/LANGUAGE-CORE-STATUS.md",
+        "docs/archive/reports/LANGUAGE-CORE-STATUS.md",
         r"\*\*(\d+) cas : (\d+) PASS / (\d+) FAIL / (\d+) SKIP / (\d+) NOT_RUN\*\* ; "
         r"`build: perimeter=(\d+) covered=(\d+) verified=(\d+) implicit=(\d+) failed=(\d+)`",
         [

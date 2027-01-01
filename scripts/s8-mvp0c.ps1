@@ -11,7 +11,7 @@
     IMPORTANT : les agents du pilote sont des éditeurs SCRIPTÉS DÉTERMINISTES,
     pas des LLM. Aucun token IA n'est mesuré au pilote ; le temps de supervision
     humaine n'est pas mesuré non plus. La campagne réelle (subagents DSH, tokens
-    via tools/agent-usage/usage.mjs) est décrite dans docs/mvp/MVP-0c-s8.md.
+    via tools/agent-usage/usage.mjs) est décrite dans docs/archive/mvp/MVP-0c-s8.md.
 
 .PARAMETER Reps
     Nombre de répétitions par stratégie au pilote (>= 3 pour le protocole).

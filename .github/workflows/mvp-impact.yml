@@ -341,7 +341,7 @@ jobs:
         shell: pwsh
         run: |
           Write-Host "Sélection de tests par impact uniquement: ce workflow ne qualifie ni compilateur, ni preuve, ni ABI, ni temps réel, ni release."
-          Write-Host "Aucun test n'est exclu, ignoré ou désactivé; voir docs/mvp/MVP-0b-ci.md pour les règles et limites."
+          Write-Host "Aucun test n'est exclu, ignoré ou désactivé; voir docs/archive/mvp/MVP-0b-ci.md pour les règles et limites."
 
   # ---------------------------------------------------------------------------
   # 3a. FULL par règle conservatrice de contenu = issue LÉGITIME : la suite

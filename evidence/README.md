@@ -36,7 +36,7 @@ cargo run -q --bin ravum -- bench fixtures/calculator/v1.rs fixtures/calculator/
 cargo run -q --bin ravum -- prove fixtures/proof/positive.rs --claim finite --inputs 0,1,2.5,1000000 --json
 cargo run -q --bin ravum -- prove fixtures/proof/negative.rs --claim non-negative --inputs 0,1,2,3 --json
 
-# MVP-0b — daemon persistant d'analyse incrémentale (voir docs/mvp/MVP-0b-incremental.md)
+# MVP-0b — daemon persistant d'analyse incrémentale (voir docs/archive/mvp/MVP-0b-incremental.md)
 cargo build -p ravum-daemon --offline
 cargo test  -p ravum-daemon --offline -- --test-threads=1
 cargo run -q -p ravum-daemon --bin ravum-daemon-bench -- --suite campaign --samples 10

@@ -5,7 +5,7 @@
 > Il ne ratifie aucun ADR, ne choisit aucune licence et ne publie aucune release.
 > Toute règle sémantique y est marquée **candidate** et doit être validée par la
 > suite de conformance (`conformance/`) avant d'être présentée comme stable.
-> Décision humaine ultérieure requise : `DECISIONS_REQUIRED.md` (T12).
+> Décision humaine ultérieure requise : `docs/archive/DECISIONS_REQUIRED.md` (T12).
 
 Contexte : branche `dev`, base `5408d9b3a48dab2884e2b3eb1aa89c3c16ce3d96` (2026-11-09).
 Le socle existant (orchestration Rust, overlays, daemon, GitWriter) est conservé ;

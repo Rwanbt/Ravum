@@ -165,7 +165,7 @@ collectées, journaux du serveur, captures.
 Ce harnais **ne couvre pas** : accessibilité, TLS/HTTPS (le serveur de démonstration ne
 l'implémente pas), multi-utilisateur concurrent, navigateurs non testés (Firefox/WebKit),
 mobile, régressions visuelles, performance, ni une qualification de production. Le
-document de mission `docs/mvp/MVP-0b-browser-e2e.md` liste les résultats réels et les
+document de mission `docs/archive/mvp/MVP-0b-browser-e2e.md` liste les résultats réels et les
 limites honnêtes.
 
 ## Défauts réels trouvés par ce harnais (MVP-0b)

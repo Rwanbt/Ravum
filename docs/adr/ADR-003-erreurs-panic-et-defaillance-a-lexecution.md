@@ -1,6 +1,6 @@
 # ADR-003 — Erreurs, panic et défaillance à l’exécution
 
-- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-23 ([décision DEC-1223-9](../decision/DECISIONS-2026-12-23.md)).
+- **Statut** : `ACCEPTED` — ratifié par le responsable le 2026-12-23 ([décision DEC-1223-9](../archive/decision/DECISIONS-2026-12-23.md)).
 - **Date de proposition** : 2026-10-23.
 - **Décideur** : le responsable du projet.
 - **Dépendances** : ADR-002.

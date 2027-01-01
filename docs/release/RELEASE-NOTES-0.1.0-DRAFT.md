@@ -130,30 +130,30 @@ Vérifié le 2026-11-14 sur de petits programmes : `thread::spawn` →
 
 | Mesure | Commande | Résultat publié | Source / date |
 |---|---|---|---|
-| Workspace | `cargo test --workspace --all-targets -- --test-threads=2` | **102 groupes : 1 660 passés / 0 échec / 7 ignorés**, exit 0 | [LANGUAGE-CORE-STATUS](../reports/LANGUAGE-CORE-STATUS.md) §1.1, 2026-11-14, `b172248` |
+| Workspace | `cargo test --workspace --all-targets -- --test-threads=2` | **102 groupes : 1 660 passés / 0 échec / 7 ignorés**, exit 0 | [LANGUAGE-CORE-STATUS](../archive/reports/LANGUAGE-CORE-STATUS.md) §1.1, 2026-11-14, `b172248` |
 | Conformance + build | `cargo run -p ravum-conformance -- run --verify-build` | **484 cas : 483 PASS / 0 FAIL / 1 SKIP / 0 NOT_RUN** ; `perimeter=207/207`, `verified=124`, `failed=0`, `build_verified: true` | idem |
 | Smoke des exemples | `pwsh -File scripts/lang-smoke.ps1 -SkipBuild` | **43 PASS / 0 FAIL / 0 NOT_RUN** | idem |
 | Registre des codes | `python tools/registry_audit.py` | **108 enregistrés / 126 émis / 0 hors registre** | idem |
 | Traçabilité FeatureId | `python tools/features_coverage.py --strict` | **188/188**, 1 exemption justifiée (`F-META-006`) | idem |
 | Traçabilité MUST | `python tools/must_audit.py` | **807 énoncés, 463 atteignables, 344 sans FeatureId** → décision D10 | [matrice](../roadmap/CORE-1.0-GATE-MATRIX.md) §2 |
 | Couverture sema+codegen | `cargo llvm-cov …` puis `coverage_report.py --check` | **90,44 % lignes / 89,88 % régions** (19 237/21 271) ; produit **88,55 %** ; objectif 100 % **non atteint** (10 fichiers) | [COVERAGE-100-OBJECTIVE](../qualification/COVERAGE-100-OBJECTIVE.md) §6 |
-| Oracle différentiel | `cargo test -p ravum-lang-codegen --test differential_oracle` | **46 200 exécutions, 0 divergence** (dont le nominal **3 × 2 000 = 6 000**, 0 rejet) | [campagne](../reports/GOAL-CLOSING-CAMPAIGN-2026-11-14.md) §2 |
+| Oracle différentiel | `cargo test -p ravum-lang-codegen --test differential_oracle` | **46 200 exécutions, 0 divergence** (dont le nominal **3 × 2 000 = 6 000**, 0 rejet) | [campagne](../archive/reports/GOAL-CLOSING-CAMPAIGN-2026-11-14.md) §2 |
 | Fuzz long | `cargo test … fuzz_lex_parse` / `fuzz_check` | **249 054 entrées, 0 échec** ; **100 000 itérations, 0 échec** | idem |
 | Client LSP | `cargo test -p ravum-lang-cli --test lsp_client` | **11 / 0** | idem |
 | LSP bout en bout (petit paquet) | `… end_to_end_diagnostic_latency` | p50 2,061 ms / p95 **2,826 ms** (338 lignes) | [LSP.md](../qualification/LSP.md) §7 |
-| LSP bout en bout (échelle) | `… end_to_end_diagnostic_latency_on_the_scale_corpus` | p50 322,4 / p95 **337,6 ms** en **debug** ; **116,7 / 163,5 ms en release** à **5 110 lignes** — **cible 50 ms non tenue** | [LANG-TIMINGS](../reports/LANG-TIMINGS.md) §9 |
+| LSP bout en bout (échelle) | `… end_to_end_diagnostic_latency_on_the_scale_corpus` | p50 322,4 / p95 **337,6 ms** en **debug** ; **116,7 / 163,5 ms en release** à **5 110 lignes** — **cible 50 ms non tenue** | [LANG-TIMINGS](../archive/reports/LANG-TIMINGS.md) §9 |
 | Reproductibilité | `pwsh -File scripts/repro-check.ps1` ; `reproducibility.yml` | **PASS**, deux racines et deux `target/` : `9FC5E3F2…757E77` ; **deux runners distincts** : `9b7f16cc…cdf` puis `c1ad5ca9…ecc` (par run, identiques a/b) | [REPRODUCIBILITY](../qualification/REPRODUCIBILITY.md) §« deux runners » |
 | SBOM | `SOURCE_DATE_EPOCH=0 pwsh -File scripts/sbom.ps1` | SPDX-2.3, **64 paquets / 170 relations**, déterministe | idem |
 | Installateur Windows | `scripts/install.ps1 -Prefix <tmp> -SkipBuild`, puis deux `-Uninstall` | installation exit 0, `--version` correct, `locked=true`, manifeste cohérent ; désinstallations **0 / 0** (« rien à désinstaller ») | **exécuté le 2026-11-14** pour ces notes ; CI : 16/16 |
 | Installateur Linux | `scripts/install-contract.sh --skip-build` | **exécuté en CI le 2026-11-14** (run 43625955751, job 132541685225) : **25 vérifications shell + 30 invariants** ; **`NOT_RUN` en local** | [INSTALL-LINUX](../release/INSTALL-LINUX.md) §1 |
-| Miri | CI Linux | vert en CI sur `e58ed35` (syntax + sema, 9 min 23) ; **local `NOT_RUN`** (`cargo-miri` absent) | [archive](../roadmap/archive/CORE-1.0-GATE-MATRIX-ARCHIVE.md) §0 nonies |
+| Miri | CI Linux | vert en CI sur `e58ed35` (syntax + sema, 9 min 23) ; **local `NOT_RUN`** (`cargo-miri` absent) | [archive](../archive/roadmap/CORE-1.0-GATE-MATRIX-ARCHIVE.md) §0 nonies |
 | Mutation | `mutation.yml` | **219 mutants / 180 tués / 30 survivants triés / 9 non viables** (portée ciblée, dont `emit.rs` 36/30/6) ; **local `NOT_RUN`** | [MUTATION-EQUIVALENCE](../qualification/MUTATION-EQUIVALENCE.md) §12 |
-| CI | PR [#111](https://github.com/Rwanbt/Ravum/pull/111) | tous les jobs verts sur `dbf6360` (23 checks) après correction du YAML de `gate-contracts.yml` et du réglage de l'alarme performance ; TSan `NOT_APPLICABLE` | [campagne](../reports/GOAL-CLOSING-CAMPAIGN-2026-11-14.md) §6 |
+| CI | PR [#111](https://github.com/Rwanbt/Ravum/pull/111) | tous les jobs verts sur `dbf6360` (23 checks) après correction du YAML de `gate-contracts.yml` et du réglage de l'alarme performance ; TSan `NOT_APPLICABLE` | [campagne](../archive/reports/GOAL-CLOSING-CAMPAIGN-2026-11-14.md) §6 |
 
 Constat défavorable publié sans note de bas de page :
 `check` n'est **pas linéaire** à l'échelle — de 5 110 à 50 110 lignes (×9,8),
 il passe de **365 ms à 26 424 ms** (×72), la phase `own` portant **97,5 %** du
-temps ([LANG-TIMINGS](../reports/LANG-TIMINGS.md) §8). La cible P0-A
+temps ([LANG-TIMINGS](../archive/reports/LANG-TIMINGS.md) §8). La cible P0-A
 « diagnostic p95 < 50 ms » est tenue sur les petits paquets, **pas** à cette
 échelle.
 
@@ -186,7 +186,7 @@ re-mesurés sur la branche de ces notes.
 - **Concurrence, réseau, asynchrone** : refusés (`UNSUPPORTED`), mono-thread par
   construction (`CONC-1.1`).
 - **DSP** : **aucune verticale DSP `.rv` → hot swap** — constat daté « non faite,
-  RFC seule » ([`../audit/2026-11-14-architecture-audit.md`](../audit/2026-11-14-architecture-audit.md)) ;
+  RFC seule » ([`../audit/2026-11-14-architecture-audit.md`](../archive/audit/2026-11-14-architecture-audit.md)) ;
   `examples/dsp-gain-iir` est un calcul **hors-ligne** (gain + IIR sur buffers
   fixes), sans périphérique audio. Le profil `rt` est **expérimental** et ne
   certifie ni latence ni WCET ; le gate de traps est
@@ -247,7 +247,7 @@ sûreté mémoire de la bibliothèque C
 ## 7. Décisions humaines ouvertes
 
 Aucune de ces décisions n'est prise par un agent
-([`DECISIONS_REQUIRED.md`](../../DECISIONS_REQUIRED.md)) :
+([`docs/archive/DECISIONS_REQUIRED.md`](../archive/DECISIONS_REQUIRED.md)) :
 
 | Décision | Objet | État |
 |---|---|---|
@@ -264,19 +264,19 @@ Aucune de ces décisions n'est prise par un agent
   paquet, boucle `check`/`build`/`run`/`test`, limites.
 - [Matrice des gates T0–T12](../roadmap/CORE-1.0-GATE-MATRIX.md) §2 — **registre
   canonique**.
-- [Rapport de la seconde vague de consolidation](../reports/GOAL-CONSOLIDATION-2-REPORT.md)
+- [Rapport de la seconde vague de consolidation](../archive/reports/GOAL-CONSOLIDATION-2-REPORT.md)
   — ce qui a été exécuté, `NOT_RUN` et `BLOCKED` consolidés.
-- [État du langage](../reports/LANGUAGE-CORE-STATUS.md) §1 — mesures du
+- [État du langage](../archive/reports/LANGUAGE-CORE-STATUS.md) §1 — mesures du
   2026-11-14 et limites structurelles.
 - [Chemin vers la revue de production](../roadmap/PRODUCTION-READINESS.md) —
   R1–R14.
-- [Temps mesurés](../reports/LANG-TIMINGS.md) et
+- [Temps mesurés](../archive/reports/LANG-TIMINGS.md) et
   [performance de `check`/`build`](../qualification/PERFORMANCE.md).
 - [LSP](../qualification/LSP.md), [VS Code](../qualification/VSCODE.md),
   [plateformes](../qualification/PLATFORMS-MATRIX.md).
 - [FFI / `unsafe`](../ffi/SAFETY.md), [installation](INSTALL.md),
   [provenance](PROVENANCE.md), [checklist de release](RELEASE-CHECKLIST.md).
-- [Décisions qui attendent un humain](../../DECISIONS_REQUIRED.md).
+- [Décisions qui attendent un humain](../archive/DECISIONS_REQUIRED.md).
 
 ## 9. Ce que ces notes ne sont pas
 

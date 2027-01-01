@@ -15,7 +15,7 @@
 > compteur par fichier**, avec un plafond de **65 536** fichiers
 > (`crates/ravum-lang-syntax/src/ast.rs`, `parser.rs`, `loader.rs`). Ce
 > changement est implémenté et testé (T4) mais **non ratifié**
-> ([`HUMAN-DECISIONS-REQUIRED.md`](../reports/HUMAN-DECISIONS-REQUIRED.md),
+> ([`HUMAN-DECISIONS-REQUIRED.md`](../archive/reports/HUMAN-DECISIONS-REQUIRED.md),
 > `D-2026-11-14-2`). La règle de cache du §4 n'est pas affectée ; les exemples
 > de §2 doivent être relus avec le layout u64 avant ratification.
 
@@ -25,7 +25,7 @@
 > l'amendement ci-dessus devient le texte de référence. La **règle de cache du
 > §4** n'est **pas** couverte par S2 et reste `PENDING_HUMAN_APPROVAL`.
 > Enregistrement :
-> [`docs/decision/DECISIONS-2026-11-14.md`](../decision/DECISIONS-2026-11-14.md).
+> [`docs/archive/decision/DECISIONS-2026-11-14.md`](../archive/decision/DECISIONS-2026-11-14.md).
 
 ## 1. Constat mesuré (phase 6.1)
 

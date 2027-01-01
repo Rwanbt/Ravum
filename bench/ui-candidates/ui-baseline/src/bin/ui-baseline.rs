@@ -2,7 +2,7 @@
 //!
 //! Sortie : un tableau `chemin / nœuds / p50 / p95 / p99` en microsecondes,
 //! sur la machine courante. Aucun seuil n'est vérifié ici : les seuils
-//! (`docs/ui/PLAN.md` §7) se fixent à partir de ces chiffres, puis vivent dans
+//! (`docs/archive/ui/PLAN.md` §7) se fixent à partir de ces chiffres, puis vivent dans
 //! un test dédié qui, lui, échoue s'ils régressent.
 
 use std::time::Instant;

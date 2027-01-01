@@ -73,7 +73,7 @@ Le lot 1 ne demande pas de modifier D1a : il ne donne aucun accès au système.
 ## 7. État d'implémentation
 
 Seul le **lot 1** est implémenté
-([rapport](../reports/T14-T15-IR-EXTERN-DECLARED-2026-12-22.md)). §1 décrit
+([rapport](../archive/reports/T14-T15-IR-EXTERN-DECLARED-2026-12-22.md)). §1 décrit
 l'état antérieur. NH-1 à NH-7 ne sont pas implémentées : il n'existe ni table
 hôte, ni capacité, ni code natif. La question 1 du §6 a reçu l'accord du
 responsable ; les questions 2 à 4 restent ouvertes.

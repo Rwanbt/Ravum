@@ -13,7 +13,7 @@
 //!   `"reason":"compiler-message"` schema, while the rustc 1.95 CLI installed here
 //!   emits `"$message_type":"diagnostic"` for direct invocations. That parser
 //!   difference is a real finding, recorded in
-//!   `docs/mvp/MVP-0b-collab-2-3.md`; harmonising it belongs to the adapter owner.
+//!   `docs/archive/mvp/MVP-0b-collab-2-3.md`; harmonising it belongs to the adapter owner.
 //! * `TestCompile` / `TestRun` — `rustc --test`, then execution of the produced
 //!   test harness. **Opt-in** (`--verify-tests`) because it executes code from
 //!   the candidate snapshot; this is not a sandbox (same user, same machine).

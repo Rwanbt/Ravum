@@ -31,7 +31,7 @@ try {
 
     $live = Join-Path $Root 'target\ravum\live'
     $workspace = Join-Path $live 'workspace'
-    if (-not (Test-Path $workspace)) { throw "Workspace absent: $workspace (voir docs/mvp/M1-evidence.md)" }
+    if (-not (Test-Path $workspace)) { throw "Workspace absent: $workspace (voir docs/archive/mvp/M1-evidence.md)" }
 
     if (-not (Test-Path (Join-Path $workspace '.git'))) {
         git -C $workspace init -q -b main

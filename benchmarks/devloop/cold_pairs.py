@@ -1,4 +1,4 @@
-"""Paired cold native builds, Linux. See docs/reports/COLD-BUILD-2026-12-28.md."""
+"""Paired cold native builds, Linux. See docs/archive/reports/COLD-BUILD-2026-12-28.md."""
 import argparse
 import csv
 import fcntl

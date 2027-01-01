@@ -6,7 +6,7 @@
 | Statut | **`PROPOSED`** — aucune implémentation avant décision du responsable sur §6 |
 | Date | 2026-11-19 |
 | Auteur | agent de développement |
-| Origine | [D-18-2](../decision/DECISIONS-2026-11-18.md) annule A2 ; ferme T8 (avec RFC-E11-HOT-RELOAD) et la part DSP de T9 |
+| Origine | [D-18-2](../archive/decision/DECISIONS-2026-11-18.md) annule A2 ; ferme T8 (avec RFC-E11-HOT-RELOAD) et la part DSP de T9 |
 | Reprend | [`RFC-RV-DSP-BLOCK`](RFC-RV-DSP-BLOCK.md) (`DEFERRED` par A2) : son §1 (ABI lue dans le code) reste la référence |
 | Portée | `crates/ravum-lang-codegen` (wrapper), `crates/ravum-lang-cli` (`--emit dsp-block`), `crates/ravum-protocol/src/dsp.rs`, `crates/ravum-patch-host`, `examples/dsp-gain-iir` |
 

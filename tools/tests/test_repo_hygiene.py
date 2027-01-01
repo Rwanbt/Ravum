@@ -76,7 +76,7 @@ class RepositoryRootTests(unittest.TestCase):
             offenders,
             [],
             "a Windows absolute path was written as a repository-relative "
-            f"directory: {offenders!r} (see docs/operations/sessions/GOAL-JOURNAL.md)",
+            f"directory: {offenders!r} (see docs/archive/operations/sessions/GOAL-JOURNAL.md)",
         )
 
 

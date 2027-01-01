@@ -3,11 +3,11 @@
 | Champ | Valeur |
 |---|---|
 | Identifiant | `RFC-IR-DET-SCHEDULER` (numéro d'ADR attribué seulement après acceptation) |
-| Statut | **ACCEPTED** par le responsable le 2026-12-21 (DEC-1221-1 à 5, [`DECISIONS-2026-12-21.md`](../decision/DECISIONS-2026-12-21.md)). Lot 1 implémenté ([rapport](../reports/T14-T15-THREADS-2026-12-22.md)) ; lots 2 à 5 à faire. |
+| Statut | **ACCEPTED** par le responsable le 2026-12-21 (DEC-1221-1 à 5, [`DECISIONS-2026-12-21.md`](../archive/decision/DECISIONS-2026-12-21.md)). Lot 1 implémenté ([rapport](../archive/reports/T14-T15-THREADS-2026-12-22.md)) ; lots 2 à 5 à faire. |
 | Date | 2026-12-21 |
 | Auteur | agent de développement |
 | Limite 1.0 | DEC-1223-7 (2026-12-23) : remplacement entre deux exécutions seulement ; IRS-6 complet reporté en 1.1 |
-| Remplace | D1b ([DECISIONS-2026-12-06](../decision/DECISIONS-2026-12-06.md)), seulement si elle est acceptée. D1a et D1c sont inchangées. |
+| Remplace | D1b ([DECISIONS-2026-12-06](../archive/decision/DECISIONS-2026-12-06.md)), seulement si elle est acceptée. D1a et D1c sont inchangées. |
 | Portée | `ravum-lang-ir` (IR, interpréteur, hôte), `ravum-lang-jit`, table hôte standard, oracles T14/T15 |
 | Ne touche pas | la sémantique du langage (`concurrency.md`), la publication rustc, le profil `rt` |
 

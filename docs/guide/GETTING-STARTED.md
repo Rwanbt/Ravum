@@ -42,7 +42,7 @@
 |---|---|
 | Installation Windows par `scripts/install.ps1` (installation, `--version`, désinstallation idempotente) | Installation Linux/macOS **locale** : non exécutée ici (`NOT_RUN`) ; Linux est exercé en CI ([`../qualification/PLATFORMS-MATRIX.md`](../qualification/PLATFORMS-MATRIX.md) §2) |
 | Paquet minimal, `check`/`build`/`run`/`test`/`fmt`/`lint`/`doc`/`cache`/`doctor`/`lsp` | `watch` en fonctionnement continu, `--filter`, profils `pure`, débogueur, couverture |
-| Sortie texte, sortie JSON `schema_version: 1`, timings | Mesures de performance de référence (voir [`../reports/LANG-TIMINGS.md`](../reports/LANG-TIMINGS.md)) |
+| Sortie texte, sortie JSON `schema_version: 1`, timings | Mesures de performance de référence (voir [`../reports/LANG-TIMINGS.md`](../archive/reports/LANG-TIMINGS.md)) |
 | Les 10 exemples de [`examples/`](../../examples/) exécutés | LSP à l'échelle en profil release : **mesuré** (p95 163,5 ms à 5 110 lignes), cible 50 ms non tenue |
 | Threads et canaux, réseau local, `async` (§10.1) ; refus explicites (traits, closures, FFI non scalaire) | Audit externe, signature, Go/No-Go humain |
 
@@ -455,7 +455,7 @@ timings: load=1.386ms parse=0.080ms resolve=0.073ms typeck=0.095ms effects=0.062
 `build` est dominé par `rustc` sur les petits paquets ; à l'échelle, c'est
 l'analyse d'ownership qui domine (voir §10). Les campagnes de référence
 sont dans [`../qualification/PERFORMANCE.md`](../qualification/PERFORMANCE.md) et
-[`../reports/LANG-TIMINGS.md`](../reports/LANG-TIMINGS.md) — chaque chiffre y est
+[`../reports/LANG-TIMINGS.md`](../archive/reports/LANG-TIMINGS.md) — chaque chiffre y est
 lié à une machine, un profil et un SHA.
 
 ## 6. Formateur
@@ -615,9 +615,9 @@ JSON versionné est au §7 du même document. L'audit outillé
 `python tools/registry_audit.py` vérifie que le compilateur n'émet aucun code
 hors registre : **108 codes enregistrés / 126 émis / 0 hors registre**, chiffre
 courant (re-mesuré le 2026-11-15,
-[`../reports/LANGUAGE-CORE-STATUS.md`](../reports/LANGUAGE-CORE-STATUS.md) §1.1) ;
+[`../reports/LANGUAGE-CORE-STATUS.md`](../archive/reports/LANGUAGE-CORE-STATUS.md) §1.1) ;
 les chiffres des passes antérieures sont archivés dans
-[`../roadmap/archive/CORE-1.0-GATE-MATRIX-ARCHIVE.md`](../roadmap/archive/CORE-1.0-GATE-MATRIX-ARCHIVE.md).
+[`../roadmap/archive/CORE-1.0-GATE-MATRIX-ARCHIVE.md`](../archive/roadmap/CORE-1.0-GATE-MATRIX-ARCHIVE.md).
 
 R10 (interfaces stables) reste **`PARTIAL`** : le registre est audité, mais la
 **politique de dépréciation n'est pas ratifiée** et le gel du registre de codes
@@ -708,9 +708,9 @@ callback, ni ABI stable
 
 Il n'existe **aucune** verticale DSP du langage connectée à un hôte audio :
 c'est un constat daté (« Verticale DSP `.rv` → hot swap : **non faite, RFC
-seule** », [`../audit/2026-11-14-architecture-audit.md`](../audit/2026-11-14-architecture-audit.md)
+seule** », [`../audit/2026-11-14-architecture-audit.md`](../archive/audit/2026-11-14-architecture-audit.md)
 § constats ; T9 = « 10 verticales, **pas de DSP hôte `.rv`** »,
-[`../reports/GOAL-PRODUCTION-READINESS-REPORT.md`](../reports/GOAL-PRODUCTION-READINESS-REPORT.md)).
+[`../reports/GOAL-PRODUCTION-READINESS-REPORT.md`](../archive/reports/GOAL-PRODUCTION-READINESS-REPORT.md)).
 `examples/dsp-gain-iir` calcule un gain et un IIR **hors-ligne** sur des buffers
 fixes : aucun périphérique, aucun callback temps réel, aucune migration d'état.
 Le profil `rt` vérifie des **effets et des traps** à l'entrée déclarée ; il ne
@@ -721,7 +721,7 @@ dans [`README.md`](../../README.md) ; elle ne compile pas de `.rv`.
 ### 10.4 LSP à l'échelle : la cible 50 ms n'est pas tenue
 
 Mesures publiées ([`../qualification/LSP.md`](../qualification/LSP.md) §7,
-[`../reports/LANG-TIMINGS.md`](../reports/LANG-TIMINGS.md) §9), harnais
+[`../reports/LANG-TIMINGS.md`](../archive/reports/LANG-TIMINGS.md) §9), harnais
 `cargo test` (profil de développement, binaire debug, transport JSON-RPC
 inclus) :
 
@@ -742,12 +742,12 @@ parsing. La cible reste tenue sur les petits paquets.
 > ×3,3 au-dessus de la cible 50 ms**. Le chiffre debug (337,6 ms) n'est pas un
 > chiffre produit ; le chiffre release n'est pas une cible tenue. La décision de
 > périmètre ou d'incrémentalité sémantique est humaine
-> ([`../reports/HUMAN-DECISIONS-REQUIRED.md`](../reports/HUMAN-DECISIONS-REQUIRED.md),
+> ([`../reports/HUMAN-DECISIONS-REQUIRED.md`](../archive/reports/HUMAN-DECISIONS-REQUIRED.md),
 > `D-2026-11-14-5`).
 
 ### 10.5 Performance de `check` : non linéaire à l'échelle
 
-Chiffres publiés ([`../reports/LANG-TIMINGS.md`](../reports/LANG-TIMINGS.md) §8,
+Chiffres publiés ([`../reports/LANG-TIMINGS.md`](../archive/reports/LANG-TIMINGS.md) §8,
 corpus synthétique, branche `goal/consolidation-2`) :
 
 | Lignes | `check` p50 | dont `own` | `own` % |
@@ -787,16 +787,16 @@ petits paquets, `check` reste à l'échelle de la milliseconde
 | Question | Document (source de vérité) |
 |---|---|
 | État des 13 gates T0–T12 | [`../roadmap/CORE-1.0-GATE-MATRIX.md`](../roadmap/CORE-1.0-GATE-MATRIX.md) **§2** — au 2026-11-13 : **4 `PASS` / 7 `PARTIAL` / 2 `BLOCKED`** (T4=T12=humains) |
-| État du langage, mesures du jour et limites | [`../reports/LANGUAGE-CORE-STATUS.md`](../reports/LANGUAGE-CORE-STATUS.md) §1 |
+| État du langage, mesures du jour et limites | [`../reports/LANGUAGE-CORE-STATUS.md`](../archive/reports/LANGUAGE-CORE-STATUS.md) §1 |
 | Chemin vers la revue de production (R1–R14) | [`../roadmap/PRODUCTION-READINESS.md`](../roadmap/PRODUCTION-READINESS.md) — R14 `PARTIAL` |
-| Campagnes de temps | [`../reports/LANG-TIMINGS.md`](../reports/LANG-TIMINGS.md) + [`../qualification/PERFORMANCE.md`](../qualification/PERFORMANCE.md) |
+| Campagnes de temps | [`../reports/LANG-TIMINGS.md`](../archive/reports/LANG-TIMINGS.md) + [`../qualification/PERFORMANCE.md`](../qualification/PERFORMANCE.md) |
 | LSP | [`../qualification/LSP.md`](../qualification/LSP.md) |
 | VS Code | [`../qualification/VSCODE.md`](../qualification/VSCODE.md) |
 | FFI / `unsafe` | [`../ffi/SAFETY.md`](../ffi/SAFETY.md) (D7, `PROPOSED`/`PENDING_HUMAN_APPROVAL`) |
 | Installation et provenance | [`../release/INSTALL.md`](../release/INSTALL.md), [`../release/PROVENANCE.md`](../release/PROVENANCE.md) |
 | Plateformes | [`../qualification/PLATFORMS-MATRIX.md`](../qualification/PLATFORMS-MATRIX.md) |
-| Décisions qui attendent un humain | [`../../DECISIONS_REQUIRED.md`](../../DECISIONS_REQUIRED.md) |
-| Rapport de la dernière vague de consolidation | [`../reports/GOAL-CONSOLIDATION-2-REPORT.md`](../reports/GOAL-CONSOLIDATION-2-REPORT.md) |
+| Décisions qui attendent un humain | [`../../docs/archive/DECISIONS_REQUIRED.md`](../archive/DECISIONS_REQUIRED.md) |
+| Rapport de la dernière vague de consolidation | [`../reports/GOAL-CONSOLIDATION-2-REPORT.md`](../archive/reports/GOAL-CONSOLIDATION-2-REPORT.md) |
 
 Règle de lecture : un `SKIP`, un `NOT_RUN`, un `PARTIAL` ou un `STALE` **n'est
 jamais** un `PASS`. Les chiffres ne valent que pour la commande, la machine et le

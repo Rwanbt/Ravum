@@ -118,6 +118,6 @@ commit**, avec la machine et le SHA ; relever le facteur pour faire passer un
 rouge est un affaiblissement et doit être refusé.
 
 **Statut R9** : les p50/p95 `check`/`build` restent publiés (§2, et
-`docs/reports/LANG-TIMINGS.md` §2–§4) ; l'absence de régression est désormais
+`docs/archive/reports/LANG-TIMINGS.md` §2–§4) ; l'absence de régression est désormais
 **suivie sur le `check`** par une alarme CI. R9 reste `PARTIAL` : `build` et
 `watch` ne sont pas sous gate, et une alarme n'est pas un budget.

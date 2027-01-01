@@ -6,7 +6,7 @@
 | Statut | **PROPOSED** (révision 4). Le **principe** d'OWN-6.8 et de P1 à P5 est validé par le responsable (UI-D11) ; les règles normatives de §2.1 restent à ratifier avant l'implémentation définitive |
 | Date | 2026-11-24 |
 | Auteur | agent de développement |
-| Cadre | [`DECISIONS-2026-11-24-UI.md`](../decision/DECISIONS-2026-11-24-UI.md), étape U1 de [`docs/ui/PLAN.md`](../ui/PLAN.md) |
+| Cadre | [`DECISIONS-2026-11-24-UI.md`](../archive/decision/DECISIONS-2026-11-24-UI.md), étape U1 de [`docs/archive/ui/PLAN.md`](../archive/ui/PLAN.md) |
 | Portée | `spec/language/` (ownership, expressions, stdlib), `ravum-lang-sema`, `ravum-lang-codegen`, `ravum-lang-ir`/`ravum-lang-jit`, conformance |
 
 La révision 2 intègre une revue externe du 2026-11-24 :
@@ -27,7 +27,7 @@ Ce que Core 1.0 accepte déjà, vérifié le 2026-11-24 :
 - `match` **par valeur** ;
 - la construction d'arbres et `&mut Model`.
 
-Ce qui manque, constaté sur des programmes réels ([`V2-TRIAL-APPS.md`](../reports/V2-TRIAL-APPS.md) et un prototype d'arbre de nœuds) :
+Ce qui manque, constaté sur des programmes réels ([`V2-TRIAL-APPS.md`](../archive/reports/V2-TRIAL-APPS.md) et un prototype d'arbre de nœuds) :
 - lire une structure sans la consommer ;
 - une table associative ;
 - découper du texte ;

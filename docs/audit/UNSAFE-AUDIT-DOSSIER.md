@@ -103,7 +103,7 @@ peuvent survivre à l'appel mais ne reçoivent aucun pointeur JIT.
 | retrait et retour arrière concurrents | `--test migrate` (`concurrent_withdrawals_never_leak_into_the_runner`) | aucun candidat retiré n'est adopté, aucun état du mauvais schéma, 0 allocation et 0 libération côté audio |
 | fils | `cargo test -p ravum-lang-cli --test ir_threads_rustc` | publication, interpréteur et JIT identiques ; panique, interblocage, limite de fils |
 | replay | `--test replay` | session rejouée bit à bit |
-| essai réel `cpal` | `docs/reports/V1-AUDIO-HOST.md` | lecture sur périphérique, 0 allocation Rust dans `process` |
+| essai réel `cpal` | `docs/archive/reports/V1-AUDIO-HOST.md` | lecture sur périphérique, 0 allocation Rust dans `process` |
 
 ## 4. Limites connues des preuves
 

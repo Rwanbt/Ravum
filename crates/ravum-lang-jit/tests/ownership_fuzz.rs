@@ -1,4 +1,4 @@
-//! U1 exit criterion (docs/ui/PLAN.md): **extended ownership fuzzing** of the
+//! U1 exit criterion (docs/archive/ui/PLAN.md): **extended ownership fuzzing** of the
 //! RFC-UI-LANG-1 features — bounded borrows in `match` on references (OWN-6.8
 //! to 6.12), `for` over `&v` / `&mut v` (OWN-6.13), `Map` views (STD-20),
 //! structural clone (OWN-6.14), text primitives (STD-9.13 to 9.19).

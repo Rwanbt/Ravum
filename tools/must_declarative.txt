@@ -1,12 +1,12 @@
 # MUST statements that are declarative: they state what is NOT guaranteed,
 # or a human procedure; no conformance case can exercise them (V2-L3,
 # decision V2-M1, list ACCEPTED by the owner on 2026-11-21 after the review
-# docs/reports/V2-M1-DECLARATIVE-REVIEW.md). `tools/must_audit.py` counts them apart from the testable
+# docs/archive/reports/V2-M1-DECLARATIVE-REVIEW.md). `tools/must_audit.py` counts them apart from the testable
 # unmapped statements. One rule id per line.
 #
 # STATUS: PROPOSED by the agent on 2026-11-20 — to be reviewed by the owner
 # (V2-M1: "sur une liste relue par le responsable"). Classification and
-# reasons: docs/reports/V2-L3.md.
+# reasons: docs/archive/reports/V2-L3.md.
 ABI-1.1
 ABI-1.2
 ABI-1.3

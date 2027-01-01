@@ -3,7 +3,7 @@
 Ce répertoire contient les **propositions d'ingénierie** qui ne sont ni des ADR, ni des décisions. Une RFC décrit un problème, des invariants, des alternatives et des critères de falsification ; elle ne vaut pas autorisation d'implémenter.
 
 > **Statuts mis à jour le 2026-11-14** (décisions du responsable, texte
-> intégral : [`docs/decision/DECISIONS-2026-11-14.md`](../decision/DECISIONS-2026-11-14.md)) :
+> intégral : [`docs/archive/decision/DECISIONS-2026-11-14.md`](../archive/decision/DECISIONS-2026-11-14.md)) :
 > `RFC-RT-TRAPS-1` (S3), `RFC-OWN-FACTS-1` (A1) et `RFC-DEV-TOOLS-1` (A4)
 > passent `ACCEPTED` ; `RFC-RV-DSP-BLOCK-1` (A2) et
 > `RFC-BACKEND-NATIF-VOIE-C` (A3) passent `DEFERRED` ; `RFC-NODE-ID-1` : le
@@ -58,7 +58,7 @@ Ce répertoire contient les **propositions d'ingénierie** qui ne sont ni des AD
 - Décisions d'architecture existantes : [`../adr/README.md`](../adr/README.md)
 - Invariants projet (P0, INV) : [`../architecture/PROJECT_INVARIANTS.md`](../architecture/PROJECT_INVARIANTS.md)
 - Réalité actuelle : [`../architecture/STATUS.md`](../architecture/STATUS.md)
-- Revue multi-IA non ratifiée : [`../reviews/2026-11-08-consolidation.md`](../reviews/2026-11-08-consolidation.md)
+- Revue multi-IA non ratifiée : [`../reviews/2026-11-08-consolidation.md`](../archive/reviews/2026-11-08-consolidation.md)
 
 Une RFC ne modifie ni les ADR, ni les invariants, ni la roadmap. Elle propose ; elle n'engage rien.
 | [RFC-CONTRACTS-1](RFC-CONTRACTS-1.md) | Contrats `requires`/`ensures` vérifiés à l'exécution | `ACCEPTED` (2026-11-20) | 2026-11-19 | voie `rustc` + JIT, 6 cas de conformance | — |

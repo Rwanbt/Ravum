@@ -4,7 +4,7 @@
 la CLI ni de la spécification. [Invariants](../architecture/PROJECT_INVARIANTS.md)
 P0-A, D, H, I : mesurer le temps jusqu’au résultat validé, vérifications incluses.
 
-Le [relevé du 28 décembre](../reports/NATIVE-REUSE-2026-12-28.md) constate
+Le [relevé du 28 décembre](../archive/reports/NATIVE-REUSE-2026-12-28.md) constate
 une recompilation à chaque commande. Les 15 séquences chronométrées sont
 `REJECTED_LOAD` : aucune estimation de gain. Si seule l’exécution compte,
 `run` suffit déjà. Conserver tout `build` exigé et ses sorties.

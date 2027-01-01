@@ -110,7 +110,7 @@
       "numbers": {
         "python_tests.count": 76
       },
-      "output_tail": "....................\nwrote C:\\Users\\barat\\AppData\\Local\\Temp\\tmpho1uy6nk\\out\\audit.json\n........................................................\n----------------------------------------------------------------------\nRan 76 tests in 1.042s\nOK"
+      "output_tail": "....................\nwrote C:\\Users\\<user>\\AppData\\Local\\Temp\\tmpho1uy6nk\\out\\audit.json\n........................................................\n----------------------------------------------------------------------\nRan 76 tests in 1.042s\nOK"
     },
     {
       "name": "report_consistency",

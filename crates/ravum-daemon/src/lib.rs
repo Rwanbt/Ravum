@@ -37,7 +37,7 @@
 //! * Every cache miss still forks a compiler: "persistent" means cached state
 //!   persists, not that the compiler runs in-process.
 //! * `-C incremental` on `--emit=metadata` is measured, not assumed: see
-//!   `docs/mvp/MVP-0b-incremental.md`. On the reference machine it does not beat
+//!   `docs/archive/mvp/MVP-0b-incremental.md`. On the reference machine it does not beat
 //!   a cold invocation for small/medium units, because process start and
 //!   incremental-session I/O dominate front-end reuse.
 //! * The build/verify/activation stages remain the responsibility of the

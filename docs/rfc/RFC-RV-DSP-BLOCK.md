@@ -12,7 +12,7 @@
 > **Report du 2026-11-14.** Le responsable a **reporté** le bloc DSP (phase 8) à
 > la **1.1** : hors périmètre 1.0, **ne pas l'implémenter**. T8 et T9 restent
 > `PARTIAL` avec cette mention. Décision enregistrée dans
-> [`docs/decision/DECISIONS-2026-11-14.md`](../decision/DECISIONS-2026-11-14.md) (A2).
+> [`docs/archive/decision/DECISIONS-2026-11-14.md`](../archive/decision/DECISIONS-2026-11-14.md) (A2).
 
 > **Ce que cette RFC ne promet pas.** Ni « temps réel garanti », ni « hard-RT ».
 > Elle relie un compilateur à un hôte existant qui a mesuré 0 allocation au
