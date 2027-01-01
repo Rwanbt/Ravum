@@ -17,11 +17,13 @@ Un diagnostic est un objet immuable produit par une phase du compilateur. Il con
 | DIAG-1.3 | Un diagnostic **MUST** référencer un fichier et des offsets valides du fichier original (jamais un fichier généré). | MUST |
 | DIAG-1.4 | Les phases produisent des diagnostics **dans l'ordre de §4**, et une phase précoce **empêche** les phases suivantes sur le même nœud. | MUST |
 | DIAG-1.5 | Une erreur n'est **jamais** convertie en avertissement pour obtenir un vert. Aucun moyen (CLI, attribut, variable d'environnement) ne permet de dégrader une erreur. | MUST |
-| DIAG-1.6 | Les avertissements sont une **liste fermée** : `W-RES-UNUSED-IMPORT`, `W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED` (DIAG-1.10). Aucun autre `W-*` n'existe en Core 1.0. | MUST |
+| DIAG-1.6 | Les avertissements sont une **liste fermée** : `W-RES-UNUSED-IMPORT`, `W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED` (DIAG-1.10), `W-TYP-CERTAIN-PANIC` (DIAG-1.11), `W-CONC-DROPPED-HANDLE` (DIAG-1.12). Aucun autre `W-*` n'existe en Core 1.0. | MUST |
 | DIAG-1.7 | Le nombre de diagnostics par fichier est **borné** (budget déterministe) : au-delà, un unique `E-PARSE-TOO-LARGE` est ajouté et l'analyse du fichier s'arrête. | MUST |
 | DIAG-1.8 | Deux exécutions sur la même source et la même configuration produisent la **même liste**, dans le même ordre (T3). | MUST |
 | DIAG-1.9 | Une liaison dont le nom commence par `_` (`let _z = …`) est déclarée inutilisée volontairement : elle **MUST NOT** produire `W-OWN-UNUSED-VARIABLE`. Elle reste une liaison ordinaire (portée, possession, lecture possible). | MUST |
 | DIAG-1.10 | Un chemin de la bibliothèque standard inscrit au registre des dépréciations (`docs/release/DEPRECATION-POLICY.md` §5) reste **valide** ; chaque usage produit un `W-DEPRECATED` qui nomme la version de dépréciation et le remplacement. Il ne change jamais le verdict (DIAG-1.5). Le registre est vide en Core 1.0. | MUST |
+| DIAG-1.11 | Une opération sur des opérandes constants dont l'évaluation **panique toujours** (division ou reste par zéro, débordement arithmétique ou de décalage, indice hors bornes d'un tableau, `requires` faux) produit un `W-TYP-CERTAIN-PANIC`, si aucune branche de sa fonction ne la contourne. L'avertissement **MUST NOT** être produit dans un cas douteux (valeur `mut`, cast, branche conditionnelle, corps de boucle, code après un saut, `async fn`) : son absence ne garantit rien. Il n'est produit que sur un programme sans erreur, ne change ni le verdict ni le code de sortie (DIAG-1.5), et n'occupe que les places libres du budget de DIAG-1.7 : il ne provoque jamais `E-PARSE-TOO-LARGE` (DEC-1229-2). Le travail est borné par un compte déterministe : les clauses `requires` d'un appel disposent de 256 unités (une par contrat examiné et par nœud évalué, plus une par tranche de 64 octets de chaque nom comparé) ; une fois épuisées, rien n'est signalé pour cet appel. Au plus 100 fautes par fichier sont décrites, et un texte cité dans le message est coupé à 200 caractères. | MUST |
+| DIAG-1.12 | Un `JoinHandle` détruit aussitôt créé attend la fin de son thread ([`stdlib.md`](stdlib.md) STD-18.6). `W-CONC-DROPPED-HANDLE` signale deux formes certaines : une instruction `expr;` qui jette un `JoinHandle`, et un `let` d'un `JoinHandle` qui est la dernière instruction du corps d'une boucle. Il **MUST NOT** être produit pour `let _ = …;`, un nom commençant par `_`, ni un handle joint, stocké, rendu ou passé. Comme DIAG-1.11, il n'est produit que sur un programme sans erreur, ne change ni le verdict ni le code de sortie et n'occupe que les places libres du budget de DIAG-1.7 ; il coûte un parcours des corps de fonctions (DEC-1229-3). | MUST |
 
 ## 2. Sévérités et effets sur la compilation
 
@@ -56,15 +58,16 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-UNSUPPORTED-TRAIT` | parse | `trait`, borne `T: X`, `dyn T` |
 | `E-UNSUPPORTED-ATTR` | parse | attribut `#[...]` / `#![...]` |
 | `E-UNSUPPORTED-MACRO` | parse | `nom!(...)` / `macro_rules!` |
-| `E-UNSUPPORTED-ASYNC` | parse | `async`, `await` |
+| `E-UNSUPPORTED-ASYNC` | parse | bloc `async`, méthode `async`, `async fn` générique ou `test` ([`concurrency.md`](concurrency.md) CONC-6.5) |
 | `E-UNSUPPORTED-UNSAFE` | parse | `unsafe fn`, pointeurs bruts, opérations non vérifiées (le bloc `unsafe { }` est supporté) |
 | `E-UNSUPPORTED-EXTERN` | parse | `extern "C" fn` avec corps (le bloc `extern "C" { ... }` est supporté) |
 | `E-UNSUPPORTED-ABI` | parse | ABI autre que `"C"` dans un bloc `extern` |
 | `E-FFI-TYPE` | resolve | paramètre/retour `extern` non FFI-sûr |
+| `E-FFI-UNKNOWN-LIB` | modules | `extern "C" from "<nom>"` sans entrée `<nom>` dans `[native]` ([`modules.md`](modules.md) MOD-5.18) |
 | `E-UNSAFE-CONTEXT` | types | appel de fonction `extern` hors bloc `unsafe` |
 | `E-UNSUPPORTED-WHERE` | parse | clause `where` |
 | `E-UNSUPPORTED-IMPL-TRAIT` | parse | `impl Trait` en position de type |
-| `E-UNSUPPORTED-EFFECT` | resolve | déclaration d'un effet non implémenté (`net`, `unsafe`, `ffi`, `async`) |
+| `E-UNSUPPORTED-EFFECT` | resolve | déclaration d'un effet non implémenté ; aucun ne l'est depuis D-19-9 (`async` produit) : code conservé, plus émis |
 | `E-UNSUPPORTED-EDITION` | modules | `edition` de `ravum.toml` inconnue |
 | `E-UNSUPPORTED-RANGE` | parse | `..`/`..=` hors `for`, slicing `&v[a..b]`, `..base` |
 | `E-UNSUPPORTED-CLOSURE` | parse | `|x| e` |
@@ -97,6 +100,10 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-MOD-MANIFEST` | modules | `ravum.toml` invalide, clé inconnue, nom/version malformés |
 | `E-MOD-DEPENDENCY` | modules | dépendance malformée (pas de `path`, nom≠`package.name`, cible sans `src/lib.rv`, conflit) |
 | `E-MOD-BUILD-SCRIPT` | modules | `build.rs`, `[build]`, script refusé |
+| `E-MOD-NATIVE` | modules | entrée `[native]` malformée, ou même nom de bibliothèque lié par deux packages ([`modules.md`](modules.md) MOD-5.14, MOD-5.20) |
+| `E-MOD-NATIVE-PATH` | modules | `path` d'une bibliothèque native hors du package (MOD-5.15) |
+| `E-MOD-NATIVE-MISSING` | modules | fichier de bibliothèque native absent, ou aucun digest pour la plateforme (MOD-5.16) |
+| `E-MOD-NATIVE-DIGEST` | modules | digest du fichier différent du digest épinglé (MOD-5.17) |
 | `E-MOD-BOTH-ROOTS` | modules | `src/main.rv` **et** `src/lib.rv` présents (interdit, Q-MOD-1) |
 | `E-MOD-LOCK` | modules | `lockfile_version` inconnu ou lockfile illisible |
 
@@ -110,13 +117,14 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-TYP-CALL` | types | appel d'une valeur non-fonction |
 | `E-TYP-INDEX` | types | index non `usize`, type non indexable (`String`), index de tuple invalide |
 | `E-TYP-CAST` | types | `as` hors paires admises (entier→`char`, entier→`bool`, référence, agrégat) |
-| `E-TYP-SHIFT` | types | décalage négatif ou quantité invalide |
+| `E-TYP-SHIFT` | types | quantité de décalage négative ou non prouvée positive à la compilation (EXPR-3.4) |
 | `E-TYP-EQ` | types | `==`/`!=` sur un type non comparable (agrégat, `Option`, `Result`, `T`), `assert_eq` invalide |
 | `E-TYP-CMP` | types | `< <= > >=` sur un type non ordonné (texte, agrégat) |
 | `E-TYP-AMBIGUOUS` | types | inférence non résolue (`Vec::new()` sans contexte, littéral non contraint) |
 | `E-TYP-DEPTH` | types | type imbriqué sur plus de 100 niveaux (TYP-1.7) |
+| `E-TYP-SIZE` | types | type de plus de 1000 composants (TYP-1.8) |
 | `E-TYP-IF-NO-ELSE` | types | `if` sans `else` utilisé en valeur |
-| `E-TYP-STATEMENT-VALUE` | types | expression non-`()` en position d'instruction |
+| `E-TYP-STATEMENT-VALUE` | types | valeur non-`()` abandonnée là où ce n'est pas permis (EXPR-5.6, EXPR-5.12) |
 | `E-TYP-NONEXHAUSTIVE` | types | `match` non exhaustif (enum, `bool`, `Option`, `Result`) |
 | `E-TYP-TRY` | types | `?` hors contexte compatible |
 | `E-TYP-RETURN` | types | `return` sans valeur dans une fonction non-`()`, ou valeur incompatible |
@@ -128,7 +136,7 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-TYP-BREAK-OUTSIDE` | types | `break`/`continue` hors boucle |
 | `E-TYP-RANGE` | types | bornes de plage de types différents ou non entières, plage ouverte ou `..=` dans un `for` |
 | `E-TYP-ARRAY-REPEAT` | types | `[e; n]` invalide (n non littéral/0, `e` non `Copy`), longueur de tableau invalide |
-| `E-TYP-RECURSIVE` | types | type infini sans indirection (`struct Node { next: Option<Node> }`) |
+| `E-TYP-RECURSIVE` | types | type infini sans indirection (`struct Node { next: Option<Node> }`), ou récursion à expansion infinie (`struct N<T> { kids: Vec<N<Vec<T>>> }`, [`types.md`](types.md) TYP-10.9), ou récursion générique à instanciations infinies (TYP-11.8) |
 | `E-TYP-CONST` | types | `const` non constant ou évaluation de constante en erreur (débordement, /0) |
 
 ### 3.5 Propriété et emprunts
@@ -151,6 +159,42 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `E-EFF-UNKNOWN` | effects | nom d'effet inconnu (pas un des 9 groupes) |
 | `E-EFF-UNDECLARED` | effects | effet inféré absent de la déclaration majorante |
 | `E-EFF-PROFILE` | effects | effet interdit par le profil `pure` ou `rt` |
+| `E-RT-RECURSION` | effects | profil `rt` : cycle d'appels, type qui se contient ou appel non résolu (EFF-4.13) |
+| `E-RT-STACK` | effects | profil `rt` : pile estimée au-delà de 256 Kio ou indéterminable (EFF-4.14) ; au-delà de 4 Mio pour `init`/`migrate` d'un bloc DSP (EFF-4.15) |
+
+### 3.6.1 Concurrence
+
+| Code | Phase | Sens |
+|---|---|---|
+| `E-CONC-SPAWN-TARGET` | types | le premier argument de `thread::spawn` ne nomme pas une fonction libre non générique à un paramètre ([`stdlib.md`](stdlib.md) STD-18.2) |
+| `E-CONC-AWAIT-OUTSIDE` | types | `.await` hors d'une `async fn` ([`concurrency.md`](concurrency.md) CONC-6.1) |
+| `E-CONC-REF-ACROSS-AWAIT` | types | référence liée dans une `async fn` : paramètre, `let`, motif ou résultat (CONC-6.3) |
+| `E-CONC-NOT-TRANSFERABLE` | types | type contenant une référence passé entre threads : paramètre ou résultat d'un `spawn`, élément d'un canal ; ou type contenant une `Future` à ces mêmes places (DEC-1223-4) ([`stdlib.md`](stdlib.md) STD-18.1) |
+
+### 3.6.2 Rechargement à chaud
+
+Émis par `ravum-lang check --reload` et `ravum-lang watch --reload` seulement ([`reload.md`](reload.md)).
+
+| Code | Phase | Sens |
+|---|---|---|
+| `E-HR-ENTRY` | reload | `State`, `init`, `step` absents du module racine, ou signature différente du contrat ; `migrate` mal formée (HR-1.8, HR-1.7) |
+| `E-HR-STATE-TYPE` | reload | type de l'état sans forme canonique : générique, non utilisateur, fonction (HR-1.6) |
+| `E-HR-STATE-RESOURCE` | reload | référence ou ressource (socket, handle, canal, `CHandle`) dans l'état (HR-1.6) |
+| `E-HR-STATE-HEAP` | reload | entrée hôte du JIT (`run_host`, `process_sample`) dont `State` contient des handles du tas d'exécution (`String`, `Vec`, ...), que le JIT ne conserve pas entre deux appels ; émis par le moteur de remplacement à chaud du JIT, pas par `check --reload` |
+| `E-DSP-ENTRY` | reload | `State` ou `process_sample` absents du module racine, ou signature différente de `fn(state: &mut State, input: f32) -> f32` (DSP-1.2) ; émis par `--dsp-block` / `--emit dsp-block` |
+| `E-DSP-STATE-TYPE` | reload | état d'un bloc DSP ni état hôte ABI 2 `{ z1: f32, z2: f32 }` (DSP-1.2), ni état ABI 3 fait de `f32`/`f64`/`i32`/`u32`/`bool`, tableaux fixes et structs de ces types (DSP-1.7) |
+
+### 3.6.3 Contrats et invariants
+
+Introduits par [`RFC-CONTRACTS-1`](../../docs/rfc/RFC-CONTRACTS-1.md) et
+[`RFC-INVARIANTS-1`](../../docs/rfc/RFC-INVARIANTS-1.md) (`ACCEPTED`).
+
+| Code | Phase | Sens |
+|---|---|---|
+| `E-CON-EFFECT` | effects | une clause `requires`/`ensures`/`invariant` a un effet (CON-2) |
+| `E-CON-NONCOPY` | types | une clause lit un paramètre ou un `result` non `Copy` (CON-3) |
+| `E-CON-UNSUPPORTED` | parse | forme de contrat hors V1 : `invariant` sur une struct générique (INV-6, parseur) ; clause sur une forme de fonction non prise en charge (vérifiée au typage) |
+| `E-CON-FIELD-WRITE` | types | écriture ou emprunt `&mut` d'un champ d'une struct à invariant hors de ses méthodes (INV-9) |
 
 ### 3.7 Avertissements
 
@@ -159,6 +203,8 @@ Un `warning` ne peut **jamais** être promu en `error` en Core 1.0 (pas de `--de
 | `W-RES-UNUSED-IMPORT` | resolve | import jamais utilisé |
 | `W-DEPRECATED` | resolve | usage d'un chemin de la bibliothèque standard déprécié (DIAG-1.10) |
 | `W-OWN-UNUSED-VARIABLE` | ownership | variable liée jamais utilisée (y compris `mut` inutile), sauf un nom commençant par `_` (DIAG-1.9) |
+| `W-TYP-CERTAIN-PANIC` | types | opération sur des constantes qui panique toujours à l'exécution (DIAG-1.11) |
+| `W-CONC-DROPPED-HANDLE` | types | `JoinHandle` détruit aussitôt : l'exécution est en série (DIAG-1.12) |
 
 > Les codes `reserved` sont documentés pour que la spécification soit complète, mais l'implémentation actuelle ne les émet pas. Un test de conformance qui les attend **doit** être marqué `PENDING_IMPL`, jamais `PASS`.
 
@@ -212,7 +258,7 @@ est bloquant en CI.
 | 2 | `parse` | `E-PARSE-*`, `E-UNSUPPORTED-*` syntaxiques |
 | 3 | `modules` | `E-MOD-*`, `E-UNSUPPORTED-EDITION` |
 | 4 | `resolve` | `E-RES-*`, `W-RES-UNUSED-IMPORT`, `W-DEPRECATED` |
-| 5 | `types` | `E-TYP-*` |
+| 5 | `types` | `E-TYP-*`, `W-TYP-CERTAIN-PANIC`, `W-CONC-DROPPED-HANDLE` |
 | 6 | `ownership` | `E-OWN-*`, `W-OWN-UNUSED-VARIABLE` |
 | 7 | `effects` | `E-EFF-*` |
 
@@ -398,6 +444,7 @@ error[E-OWN-USE-AFTER-MOVE]: use of moved value: `s`
 | DIAG-8.3 | `test` rend `1` si **au moins un** test échoue (assertion, `Err`, panic), `0` sinon. Le JSON contient la liste des tests. | MUST |
 | DIAG-8.4 | `--json` n'altère **jamais** le code de sortie : il reste celui de la commande. | MUST |
 | DIAG-8.5 | Une erreur d'usage (code `2`) produit un message court sur stderr et **aucun** binaire, quel que soit `--json`. | MUST |
+| DIAG-8.6 | Un test repris d'un succès antérieur sur des entrées identiques (tests purs seulement, jamais en CI) n'est **pas** exécuté : statut `cached`, compté dans `summary.cached` et jamais dans `total` ni `passed`. `--all` l'exécute. Le succès retenu est effacé **avant** toute exécution réelle ; s'il ne peut pas l'être, rien n'est exécuté (code `3`). | MUST |
 
 ## 9. Garanties de stabilité
 
@@ -441,7 +488,7 @@ error[E-TYP-MISMATCH]: mismatched types
 
 - **Q-DIAG-1 (résolue par le Lead)** — Sont **canoniques** : `E-MOD-MANIFEST`, `E-MOD-DEPENDENCY`, `E-MOD-BUILD-SCRIPT`, `E-MOD-LOCK`, `E-MOD-BOTH-ROOTS`, `E-MOD-PATH-ESCAPE`, `E-MOD-RESERVED-NAME`, `E-OWN-IMMUTABLE`, `E-TYP-RECURSIVE`, `E-TYP-CONST`, `E-UNSUPPORTED-DROP-IMPL`. Aucun code `reserved` ne subsiste.
 - **Q-DIAG-2 (résolue par le Lead)** — `E-RES-VISIBILITY` est **supprimé** : la visibilité utilise `E-RES-PRIVATE` (pas de doublon).
-- **Q-DIAG-3** — Les avertissements sont limités à trois codes (`W-DEPRECATED` ajouté par décision du 2026-11-18, DIAG-1.10). Cela exclut : import de dépendance inutilisée, variable `mut` inutile distincte, bras inatteignable, effet déclaré non inféré. Assumé ; à étendre seulement par décision.
+- **Q-DIAG-3** — Les avertissements sont limités à cinq codes (`W-DEPRECATED` ajouté par décision du 2026-11-18, DIAG-1.10 ; `W-TYP-CERTAIN-PANIC` par décision du 2026-12-29, DIAG-1.11 ; `W-CONC-DROPPED-HANDLE` par DEC-1229-3, DIAG-1.12). Cela exclut : import de dépendance inutilisée, variable `mut` inutile distincte, bras inatteignable, effet déclaré non inféré. Assumé ; à étendre seulement par décision.
 - **Q-DIAG-4 (résolue par le Lead)** — `rule_id` est **contractuel et stable** : le renommer est une rupture de compatibilité ([`compatibility.md`](compatibility.md) COMPAT-2.9). Les identifiants `OWN-5.1`, `TYP-7.1`, etc. sont donc des noms publics.
 - **Q-DIAG-5** — Le format texte (DIAG-6) est spécifié mais non contractuel. Faut-il un mode stable (`--error-format=json` suffit-il) pour les agents ? Recommandation : oui, JSON uniquement.
 - **Q-DIAG-6** — `run` propage le code du programme (DIAG-8.1), ce qui rend `1` ambigu. Un mode `--wrap-exit` (préfixe `10+`) n'existe pas ; à décider si un CI en a besoin.

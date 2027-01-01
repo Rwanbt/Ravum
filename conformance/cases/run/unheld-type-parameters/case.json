@@ -1,0 +1,6 @@
+{
+  "id": "run/unheld-type-parameters",
+  "mode": "run-pass",
+  "stdout_contains": "1\n2\n3\n",
+  "notes": "TYP-11: structs and enums whose type parameters are unused, used only recursively or only through Handle<T> build; Copy and clone stay structural."
+}

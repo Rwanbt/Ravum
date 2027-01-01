@@ -100,6 +100,38 @@ impl<'a> Emitter<'a> {
     /// with the module tree emitted from the AST; the AST tree wins on conflict
     /// because only it is guaranteed to match the emitted modules.
     pub(super) fn item_path(&self, id: NodeId) -> Result<String, CodegenError> {
+        let path = self.plain_item_path(id)?;
+        let Some(sig) = self.facts().fn_sigs.get(&id) else {
+            return Ok(path);
+        };
+        let unused = sig.unused_generics();
+        if unused.is_empty() {
+            return Ok(path);
+        }
+        // `rustc` cannot infer a parameter the signature never names (E0282):
+        // name it `()`, on the type for a function of a generic `impl`.
+        let arg = |index: &usize| if unused.contains(index) { "()" } else { "_" };
+        let Some(self_node) = self.index.impl_self.get(&id) else {
+            let args: Vec<&str> = (0..sig.generics.len()).map(|i| arg(&i)).collect();
+            return Ok(format!("{path}::<{}>", args.join(", ")));
+        };
+        let (Some(Type::Nominal { args, .. }), Some((owner, name))) = (
+            self.facts().type_nodes.get(self_node),
+            path.rsplit_once("::"),
+        ) else {
+            return Ok(path);
+        };
+        let args: Vec<&str> = args
+            .iter()
+            .map(|t| match t {
+                Type::Param { index, .. } => arg(index),
+                _ => "_",
+            })
+            .collect();
+        Ok(format!("{owner}::<{}>::{name}", args.join(", ")))
+    }
+
+    fn plain_item_path(&self, id: NodeId) -> Result<String, CodegenError> {
         let computed = self
             .index
             .items

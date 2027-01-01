@@ -1,0 +1,6 @@
+{
+  "id": "run/compare-through-reference",
+  "mode": "run-pass",
+  "stdout_contains": "true\nfalse\n",
+  "notes": "TYP-7.3: a comparison reads through a reference; it moves nothing."
+}

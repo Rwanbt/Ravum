@@ -1,4 +1,5 @@
 use super::*;
+use crate::resolve::params_of;
 
 impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     pub(super) fn check_call(
@@ -52,7 +53,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.emit_path_error(callee.span, &error);
+                    self.emit_path_error(callee.span, &error, Wanted::Callee);
                     for arg in args {
                         self.check_expr(arg, None);
                     }
@@ -88,6 +89,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             }
             ValuePath::AssocFn(id) => {
                 self.check_user_fn_call(*id, args, expected, expr.span, Some(*id))
+            }
+            ValuePath::BuiltinFn(path) if *path == "std::thread::spawn" => {
+                self.check_thread_spawn(expr.id, args, expr.span)
             }
             ValuePath::BuiltinFn(path) => {
                 if let Some(assoc) = builtins::builtin_assoc_fn(path) {
@@ -219,15 +223,35 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         // variable, shared by every argument of the call: an argument checked
         // against a bare `T` (`g(Some(1), 1)` for `g<T>(Option<T>, T)`) would
         // otherwise be refused for producing `Option<i32>`, not `Option<T>`.
-        let mut expected_params: BTreeMap<usize, Type> = BTreeMap::new();
+        let mut expected_params = subst;
+        // A caller's own parameters are rigid, not fresh callee parameters.
+        let mut rigid = self
+            .generics
+            .iter()
+            .map(|(name, index)| {
+                (
+                    *index,
+                    Type::Param {
+                        name: name.clone(),
+                        index: *index,
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         for (index, arg) in args.iter().enumerate() {
             if let Some(param) = sig.params.get(index) {
-                for (k, v) in &subst {
-                    expected_params.entry(*k).or_insert_with(|| v.clone());
-                }
                 let param_ty = self.instantiate_with(&param.ty, span, &mut expected_params);
                 let arg_ty = self.check_arg(arg, &param_ty);
-                if !self.unify_pattern(&param.ty, &arg_ty, &mut subst) {
+                // Never bind a caller's inference variable to the callee's
+                // declaration parameter: only the instantiated type is in scope.
+                if !self.unify_pattern(&param_ty, &arg_ty, &mut rigid) {
+                    let known = expected_params
+                        .iter()
+                        .filter_map(|(&i, t)| {
+                            let ty = self.resolve_vars(t);
+                            infer_var_index(&ty).is_none().then_some((i, ty))
+                        })
+                        .collect();
                     self.error(
                         "E-TYP-MISMATCH",
                         arg.span,
@@ -235,7 +259,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                             "argument {} of `{}`: expected `{}`, found `{}`",
                             index + 1,
                             sig.name,
-                            substitute(&param.ty, &subst),
+                            substitute(&param.ty, &known),
                             arg_ty
                         ),
                     );
@@ -244,11 +268,12 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.check_expr(arg, None);
             }
         }
-        let ret = substitute(&sig.ret, &subst);
-        let ret = self.instantiate(&ret, span);
+        let ret = self.instantiate_with(&sig.ret, span, &mut expected_params);
         if let Some(expected) = expected {
-            self.unify_pattern(&ret, expected, &mut subst);
+            self.unify_pattern(&ret, expected, &mut rigid);
         }
+        let type_args = (0..sig.generics.len()).map(|i| expected_params.get(&i).cloned());
+        self.record_instance(item, type_args.collect(), span);
         self.resolve_vars(&ret)
     }
 
@@ -350,6 +375,134 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         }
     }
 
+    /// `thread::spawn(f, arg)` (RFC-E11-CONCURRENCY CONC-3.1, CONC-3.2):
+    /// `f` names a non-generic free function of exactly one parameter, `arg`
+    /// is moved into the new thread, and both the parameter and the result
+    /// are transferable (CONC-2.1). Returns `JoinHandle<R>`.
+    fn check_thread_spawn(&mut self, call: NodeId, args: &[Expr], span: Span) -> Type {
+        if args.len() != 2 {
+            self.error(
+                "E-TYP-ARITY",
+                span,
+                format!(
+                    "`std::thread::spawn` expects 2 argument(s), found {}",
+                    args.len()
+                ),
+            );
+            for arg in args {
+                self.check_expr(arg, None);
+            }
+            return Type::Error;
+        }
+        let (target, worker) = (&args[0], &args[1]);
+        let names_local = matches!(&target.kind, ExprKind::Path(path)
+            if path.root == PathRoot::Plain
+                && path.segments.len() == 1
+                && self.lookup_local(&path.segments[0].name.name).is_some());
+        let item = match &target.kind {
+            _ if names_local => {
+                self.check_expr(target, None);
+                None
+            }
+            ExprKind::Path(path) => {
+                match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
+                    Ok(ValuePath::Item(id)) if self.world.fns.contains_key(&id) => {
+                        self.record_value_resolution(path, &ValuePath::Item(id));
+                        Some(id)
+                    }
+                    Ok(other) => {
+                        self.record_value_resolution(path, &other);
+                        None
+                    }
+                    Err(error) => {
+                        self.emit_path_error(target.span, &error, Wanted::Spawn);
+                        self.facts.resolutions.insert(path.id, Resolution::Error);
+                        self.facts.expr_types.insert(target.id, Type::Error);
+                        self.check_expr(worker, None);
+                        return Type::Error;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let sig = item.and_then(|id| self.facts.fn_sigs.get(&id).cloned());
+        let Some(sig) = sig.filter(|sig| {
+            !sig.is_extern
+                && sig.generics.is_empty()
+                && sig.receiver.is_none()
+                && sig.params.len() == 1
+        }) else {
+            self.error(
+                "E-CONC-SPAWN-TARGET",
+                target.span,
+                "the first argument of `thread::spawn` must name a non-generic free function of one parameter".to_string(),
+            );
+            if !names_local {
+                self.facts.expr_types.insert(target.id, Type::Error);
+            }
+            self.check_expr(worker, None);
+            return Type::Error;
+        };
+        self.facts.expr_types.insert(target.id, sig.ret.clone());
+        let param = sig.params[0].ty.clone();
+        let found = self.check_arg(worker, &param);
+        if found != param && !matches!(found, Type::Error | Type::Never) {
+            self.error(
+                "E-TYP-MISMATCH",
+                worker.span,
+                format!(
+                    "argument 2 of `thread::spawn`: `{}` expects `{param}`, found `{found}`",
+                    sig.name
+                ),
+            );
+        }
+        for (what, ty) in [("parameter", &param), ("result", &sig.ret)] {
+            if self.holds_arena(ty, &mut Vec::new()) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    target.span,
+                    format!(
+                        "the {what} type `{ty}` of `{}` holds an `Arena`, which never crosses threads (STD-21.13)",
+                        sig.name
+                    ),
+                );
+            }
+            if self.holds_future(ty) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    target.span,
+                    format!(
+                        "the {what} type `{ty}` of `{}` holds a `Future`, which never crosses threads (STD-18.1)",
+                        sig.name
+                    ),
+                );
+            }
+            let holds_ui_node = self.holds_ui_node(ty, &mut Vec::new());
+            if holds_ui_node {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    target.span,
+                    format!(
+                        "the {what} type `{ty}` of `{}` holds a `NodeId`, which cannot cross threads (STD-22.7)",
+                        sig.name
+                    ),
+                );
+            }
+            if !holds_ui_node && !is_transferable(ty) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    target.span,
+                    format!(
+                        "the {what} type `{ty}` of `{}` holds a reference and cannot cross threads",
+                        sig.name
+                    ),
+                );
+            }
+        }
+        self.facts.spawn_targets.insert(call, sig.item);
+        builtins::generic_opaque("JoinHandle", sig.ret.clone()).unwrap_or(Type::Error)
+    }
+
     pub(super) fn check_builtin_fn_call(
         &mut self,
         sig: builtins::BuiltinFnSig,
@@ -360,10 +513,14 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         if sig.path == "std::panic::assert_eq" {
             return self.check_assert_eq(args, sig.path);
         }
+        // Parameters and result share one instantiation, so a generic result
+        // (`join(h: JoinHandle<T>) -> T`) is tied to its arguments.
+        let mut mapping: BTreeMap<usize, Type> = BTreeMap::new();
         let params: Vec<Type> = builtins::fn_param_types(&sig)
             .iter()
-            .map(|p| self.instantiate(p, span))
+            .map(|p| self.instantiate_with(p, span, &mut mapping))
             .collect();
+        let ret_pattern = self.instantiate_with(&builtins::fn_ret_type(&sig), span, &mut mapping);
         if args.len() != params.len() {
             self.error(
                 "E-TYP-ARITY",
@@ -398,11 +555,16 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.check_expr(arg, None);
             }
         }
-        let ret = self.resolve_vars(&substitute(&builtins::fn_ret_type(&sig), &subst));
+        let ret = self.resolve_vars(&substitute(&ret_pattern, &subst));
         if let Some(expected) = expected {
             self.unify_pattern(&ret, expected, &mut subst);
         }
-        self.resolve_vars(&ret)
+        let ret = self.resolve_vars(&ret);
+        // The element is usually inferred from a later `send`.
+        if sig.path == "std::sync::channel" {
+            self.channels.push((span, self.current_fn, ret.clone()));
+        }
+        ret
     }
 
     /// True when the expression can be borrowed mutably: a `let mut` binding, a
@@ -482,7 +644,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     && (a_ty.is_int()
                         || a_ty.is_float()
                         || a_ty == Type::Bool
-                        || a_ty == Type::Char));
+                        || a_ty == Type::Char
+                        || builtins::is_handle_type(&a_ty)
+                        || builtins::is_ui_node_id_type(&a_ty)));
             if !comparable && !matches!(a_ty, Type::Error) {
                 self.error(
                     "E-TYP-EQ",
@@ -775,4 +939,267 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
     // ------------------------------------------------------------------
     // Méthodes
     // ------------------------------------------------------------------
+}
+
+/// CONC-2.1: a type is transferable between threads when it holds no
+/// reference. A nominal type is transferable when its type arguments are: its
+/// own fields can only hold `&'static str`, the one reference that may be
+/// stored (TYP-6.3).
+impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
+    /// STD-21.13: does a value of `ty` contain an `Arena`, directly, in a
+    /// type argument, or in a field or variant of a user type (`seen` guards
+    /// recursive types)?
+    pub(super) fn holds_ui_node(&self, ty: &Type, seen: &mut Vec<NodeId>) -> bool {
+        match ty {
+            Type::Nominal { def, args, .. } => {
+                if *def == builtins::PRELUDE_UI_NODE_ID_DEF {
+                    return true;
+                }
+                if args.iter().any(|a| self.holds_ui_node(a, seen)) {
+                    return true;
+                }
+                if seen.contains(def) {
+                    return false;
+                }
+                seen.push(*def);
+                if let Some(info) = self.facts.structs.get(def) {
+                    let fields: Vec<Type> = info.fields.iter().map(|f| f.ty.clone()).collect();
+                    return fields.iter().any(|t| self.holds_ui_node(t, seen));
+                }
+                if let Some(info) = self.facts.enums.get(def) {
+                    let payloads: Vec<Type> = info
+                        .variants
+                        .iter()
+                        .flat_map(|v| {
+                            v.tuple_types
+                                .iter()
+                                .chain(v.fields.iter().map(|f| &f.ty))
+                                .cloned()
+                        })
+                        .collect();
+                    return payloads.iter().any(|t| self.holds_ui_node(t, seen));
+                }
+                false
+            }
+            Type::Ref { inner, .. }
+            | Type::Vec(inner)
+            | Type::Option(inner)
+            | Type::Slice(inner)
+            | Type::Array { elem: inner, .. } => self.holds_ui_node(inner, seen),
+            Type::Result(a, b) => self.holds_ui_node(a, seen) || self.holds_ui_node(b, seen),
+            Type::Tuple(items) => items.iter().any(|t| self.holds_ui_node(t, seen)),
+            _ => false,
+        }
+    }
+
+    pub(super) fn holds_future(&self, ty: &Type) -> bool {
+        crate::own::mentions_def(
+            ty,
+            self.facts,
+            &[builtins::PRELUDE_FUTURE_DEF],
+            &mut Vec::new(),
+        )
+    }
+
+    /// CONC-4.1, STD-18.1 (DEC-1223-4), STD-21.13 and STD-22.7: a channel
+    /// carries no reference, `Future`, `Arena` or `NodeId`. Runs once
+    /// inference is over, when each element type is known (it usually comes
+    /// from a later `send`).
+    pub(super) fn check_channel_elements(&mut self) {
+        let mut generic = Vec::new();
+        for (span, function, ty) in std::mem::take(&mut self.channels) {
+            let ty = self.resolve_vars(&ty);
+            if let Some(function) = function {
+                let mut params = BTreeSet::new();
+                params_of(&ty, &mut params);
+                generic.extend(
+                    params
+                        .into_iter()
+                        .filter(|i| *i < VAR_BASE)
+                        .map(|i| (function, i)),
+                );
+            }
+            if self.holds_arena(&ty, &mut Vec::new()) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    span,
+                    format!("`{ty}` holds an `Arena`, which never crosses threads (STD-21.13)"),
+                );
+            }
+            // A `NodeId` has its own diagnostic (STD-22.7).
+            let holds_ui_node = self.holds_ui_node(&ty, &mut Vec::new());
+            if holds_ui_node {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    span,
+                    format!("`{ty}` holds a `NodeId`, which cannot cross threads (STD-22.7)"),
+                );
+            }
+            if !holds_ui_node && !is_transferable(&ty) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    span,
+                    format!("`{ty}` holds a reference and cannot cross threads"),
+                );
+            }
+            if self.holds_future(&ty) {
+                self.error(
+                    "E-CONC-NOT-TRANSFERABLE",
+                    span,
+                    format!("`{ty}` holds a `Future`, which never crosses threads (STD-18.1)"),
+                );
+            }
+        }
+        self.facts
+            .generic_transfer_fns
+            .extend(generic.iter().map(|(function, _)| *function));
+        self.check_generic_transfers(generic);
+    }
+
+    /// STD-18.1: a type parameter that reaches a channel element must be
+    /// transferable in every instance, including through other generics.
+    fn check_generic_transfers(&mut self, mut pending: Vec<(NodeId, usize)>) {
+        let mut required: BTreeSet<(NodeId, usize)> = pending.iter().copied().collect();
+        let instances = std::mem::take(&mut self.instances);
+        let mut reported = BTreeSet::new();
+        while let Some((callee, index)) = pending.pop() {
+            for (at, call) in instances.iter().enumerate() {
+                if call.callee != callee {
+                    continue;
+                }
+                let Some(Some(arg)) = call.args.get(index) else {
+                    continue;
+                };
+                let ty = self.resolve_vars(arg);
+                let transferable = is_transferable(&ty)
+                    && !self.holds_future(&ty)
+                    && !self.holds_arena(&ty, &mut Vec::new())
+                    && !self.holds_ui_node(&ty, &mut Vec::new());
+                if !transferable && reported.insert(at) {
+                    self.error(
+                        "E-CONC-NOT-TRANSFERABLE",
+                        call.span,
+                        format!(
+                            "`{ty}` is sent through a channel by the called function and cannot cross threads (STD-18.1)"
+                        ),
+                    );
+                }
+                let mut params = BTreeSet::new();
+                params_of(&ty, &mut params);
+                for i in params.into_iter().filter(|i| *i < VAR_BASE) {
+                    if required.insert((call.caller, i)) {
+                        pending.push((call.caller, i));
+                    }
+                }
+            }
+        }
+        self.instances = instances;
+    }
+
+    /// A lower bound, in bytes, of a value of `ty`: like [`Type::min_bytes`],
+    /// but the fields of user types are counted.
+    pub(super) fn min_bytes_of(&self, ty: &Type) -> u64 {
+        self.min_bytes_memo(ty, &mut Vec::new())
+    }
+
+    fn min_bytes_memo(&self, ty: &Type, memo: &mut Vec<(Type, u64)>) -> u64 {
+        match ty {
+            Type::Array { elem, len } => {
+                self.min_bytes_memo(elem, memo).saturating_mul(*len as u64)
+            }
+            Type::Tuple(items) => items.iter().fold(0, |sum: u64, item| {
+                sum.saturating_add(self.min_bytes_memo(item, memo))
+            }),
+            Type::Nominal { def, args, .. } => {
+                if let Some((_, bytes)) = memo.iter().find(|(known, _)| known == ty) {
+                    return *bytes;
+                }
+                // A type met again while it is measured counts for one byte.
+                let slot = memo.len();
+                memo.push((ty.clone(), 1));
+                let subst: BTreeMap<usize, Type> = args.iter().cloned().enumerate().collect();
+                let variants: Vec<Vec<Type>> = if let Some(info) = self.facts.structs.get(def) {
+                    vec![info.fields.iter().map(|f| f.ty.clone()).collect()]
+                } else if let Some(info) = self.facts.enums.get(def) {
+                    info.variants
+                        .iter()
+                        .map(|v| {
+                            v.tuple_types
+                                .iter()
+                                .chain(v.fields.iter().map(|f| &f.ty))
+                                .cloned()
+                                .collect()
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let mut bytes = 1;
+                for fields in variants {
+                    let size = fields.iter().fold(0, |sum: u64, field| {
+                        let field = substitute(field, &subst);
+                        sum.saturating_add(self.min_bytes_memo(&field, memo))
+                    });
+                    bytes = bytes.max(size);
+                }
+                memo[slot].1 = bytes;
+                bytes
+            }
+            _ => ty.min_bytes(),
+        }
+    }
+
+    pub(super) fn holds_arena(&self, ty: &Type, seen: &mut Vec<NodeId>) -> bool {
+        match ty {
+            Type::Nominal { def, args, .. } => {
+                if *def == builtins::PRELUDE_ARENA_DEF {
+                    return true;
+                }
+                if args.iter().any(|a| self.holds_arena(a, seen)) {
+                    return true;
+                }
+                if seen.contains(def) {
+                    return false;
+                }
+                seen.push(*def);
+                if let Some(info) = self.facts.structs.get(def) {
+                    let fields: Vec<Type> = info.fields.iter().map(|f| f.ty.clone()).collect();
+                    return fields.iter().any(|t| self.holds_arena(t, seen));
+                }
+                if let Some(info) = self.facts.enums.get(def) {
+                    let payloads: Vec<Type> = info
+                        .variants
+                        .iter()
+                        .flat_map(|v| {
+                            v.tuple_types
+                                .iter()
+                                .chain(v.fields.iter().map(|f| &f.ty))
+                                .cloned()
+                        })
+                        .collect();
+                    return payloads.iter().any(|t| self.holds_arena(t, seen));
+                }
+                false
+            }
+            Type::Ref { inner, .. }
+            | Type::Vec(inner)
+            | Type::Option(inner)
+            | Type::Slice(inner)
+            | Type::Array { elem: inner, .. } => self.holds_arena(inner, seen),
+            Type::Result(a, b) => self.holds_arena(a, seen) || self.holds_arena(b, seen),
+            Type::Tuple(items) => items.iter().any(|t| self.holds_arena(t, seen)),
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn is_transferable(ty: &Type) -> bool {
+    match ty {
+        Type::Ref { .. } | Type::Slice(_) | Type::Str => false,
+        Type::Array { elem, .. } | Type::Vec(elem) | Type::Option(elem) => is_transferable(elem),
+        Type::Result(ok, err) => is_transferable(ok) && is_transferable(err),
+        Type::Tuple(items) => items.iter().all(is_transferable),
+        Type::Nominal { args, .. } => args.iter().all(is_transferable),
+        _ => true,
+    }
 }

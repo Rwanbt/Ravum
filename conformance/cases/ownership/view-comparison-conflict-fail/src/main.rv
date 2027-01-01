@@ -1,0 +1,4 @@
+fn main() -> () effects(alloc) {
+    let mut s = String::from("abc");
+    let same = s.as_str() == { s.push_str("d"); "abc" };
+}

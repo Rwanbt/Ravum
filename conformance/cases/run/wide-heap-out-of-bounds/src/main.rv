@@ -1,0 +1,7 @@
+fn main() -> () effects(alloc) {
+    let mut v: Vec<u128> = Vec::new();
+    v.push(18446744073709551616u128);
+    v.push(2u128);
+    let at = 2usize;
+    let _x = v[at];
+}

@@ -1,0 +1,15 @@
+struct State { gain: f32 }
+
+fn spin(x: f32) -> f32 effects() {
+    spin(x)
+}
+
+fn init() -> State effects() {
+    State { gain: spin(1.0) }
+}
+
+fn process_sample(state: &mut State, input: f32) -> f32 effects() {
+    input
+}
+
+fn main() -> () effects() {}

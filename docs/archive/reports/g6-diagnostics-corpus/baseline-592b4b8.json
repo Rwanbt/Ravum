@@ -1,0 +1,441 @@
+{
+ "cases": [
+  {
+   "case": "01_lex_string.rv",
+   "exit": 1,
+   "codes": [
+    "E-LEX-STRING",
+    "E-PARSE-EXPECTED"
+   ],
+   "lsp_codes": [
+    "E-LEX-STRING",
+    "E-PARSE-EXPECTED"
+   ],
+   "n_diags": 2,
+   "text_bytes": 369,
+   "json_bytes": 1340,
+   "json_diag_bytes": 703,
+   "sarif_bytes": 701,
+   "lsp_bytes": 457,
+   "json_tokens_est": 335,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 1
+  },
+  {
+   "case": "02_parse_semi.rv",
+   "exit": 1,
+   "codes": [
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED"
+   ],
+   "lsp_codes": [
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED"
+   ],
+   "n_diags": 2,
+   "text_bytes": 405,
+   "json_bytes": 1362,
+   "json_diag_bytes": 725,
+   "sarif_bytes": 701,
+   "lsp_bytes": 483,
+   "json_tokens_est": 340,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 2
+  },
+  {
+   "case": "03_parse_cascade.rv",
+   "exit": 1,
+   "codes": [
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED"
+   ],
+   "lsp_codes": [
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED",
+    "E-PARSE-EXPECTED"
+   ],
+   "n_diags": 6,
+   "text_bytes": 1176,
+   "json_bytes": 2928,
+   "json_diag_bytes": 2285,
+   "sarif_bytes": 1795,
+   "lsp_bytes": 1529,
+   "json_tokens_est": 732,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 1
+  },
+  {
+   "case": "04_unknown_name.rv",
+   "exit": 1,
+   "codes": [
+    "E-RES-UNKNOWN"
+   ],
+   "lsp_codes": [
+    "E-RES-UNKNOWN"
+   ],
+   "n_diags": 1,
+   "text_bytes": 270,
+   "json_bytes": 997,
+   "json_diag_bytes": 356,
+   "sarif_bytes": 428,
+   "lsp_bytes": 222,
+   "json_tokens_est": 249,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 1
+  },
+  {
+   "case": "05_type_mismatch.rv",
+   "exit": 1,
+   "codes": [
+    "E-TYP-MISMATCH",
+    "E-TYP-RETURN"
+   ],
+   "lsp_codes": [
+    "E-TYP-MISMATCH",
+    "E-TYP-RETURN"
+   ],
+   "n_diags": 2,
+   "text_bytes": 430,
+   "json_bytes": 1389,
+   "json_diag_bytes": 746,
+   "sarif_bytes": 732,
+   "lsp_bytes": 488,
+   "json_tokens_est": 347,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 1
+  },
+  {
+   "case": "06_use_after_move.rv",
+   "exit": 1,
+   "codes": [
+    "E-OWN-DOUBLE-MOVE"
+   ],
+   "lsp_codes": [
+    "E-OWN-DOUBLE-MOVE"
+   ],
+   "n_diags": 1,
+   "text_bytes": 353,
+   "json_bytes": 1082,
+   "json_diag_bytes": 449,
+   "sarif_bytes": 449,
+   "lsp_bytes": 299,
+   "json_tokens_est": 270,
+   "deterministic_5_runs": true,
+   "cli_notes": 1,
+   "seeded_faults": 1
+  },
+  {
+   "case": "07_effect_undeclared.rv",
+   "exit": 1,
+   "codes": [
+    "E-EFF-UNDECLARED",
+    "E-EFF-UNDECLARED",
+    "E-EFF-UNDECLARED"
+   ],
+   "lsp_codes": [
+    "E-EFF-UNDECLARED",
+    "E-EFF-UNDECLARED",
+    "E-EFF-UNDECLARED"
+   ],
+   "n_diags": 3,
+   "text_bytes": 948,
+   "json_bytes": 2033,
+   "json_diag_bytes": 1382,
+   "sarif_bytes": 1073,
+   "lsp_bytes": 1029,
+   "json_tokens_est": 508,
+   "deterministic_5_runs": true,
+   "cli_notes": 6,
+   "seeded_faults": 1
+  },
+  {
+   "case": "08_multi_phase.rv",
+   "exit": 1,
+   "codes": [
+    "E-RES-UNKNOWN",
+    "E-TYP-MISMATCH",
+    "E-TYP-RETURN"
+   ],
+   "lsp_codes": [
+    "E-RES-UNKNOWN",
+    "E-TYP-MISMATCH",
+    "E-TYP-RETURN"
+   ],
+   "n_diags": 3,
+   "text_bytes": 541,
+   "json_bytes": 1729,
+   "json_diag_bytes": 1090,
+   "sarif_bytes": 990,
+   "lsp_bytes": 708,
+   "json_tokens_est": 432,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 2
+  },
+  {
+   "case": "09_top_level_masks.rv",
+   "exit": 1,
+   "codes": [
+    "E-RES-UNKNOWN"
+   ],
+   "lsp_codes": [
+    "E-RES-UNKNOWN"
+   ],
+   "n_diags": 1,
+   "text_bytes": 272,
+   "json_bytes": 1008,
+   "json_diag_bytes": 361,
+   "sarif_bytes": 435,
+   "lsp_bytes": 229,
+   "json_tokens_est": 252,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 2
+  },
+  {
+   "case": "10_missing_main.rv",
+   "exit": 1,
+   "codes": [
+    "E-TYP-MAIN-MISSING"
+   ],
+   "lsp_codes": [
+    "E-TYP-MAIN-MISSING"
+   ],
+   "n_diags": 1,
+   "text_bytes": 323,
+   "json_bytes": 1018,
+   "json_diag_bytes": 377,
+   "sarif_bytes": 464,
+   "lsp_bytes": 258,
+   "json_tokens_est": 254,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 1
+  },
+  {
+   "case": "11_missing_field.rv",
+   "exit": 1,
+   "codes": [
+    "E-TYP-MISSING-FIELD",
+    "E-TYP-FIELD"
+   ],
+   "lsp_codes": [
+    "E-TYP-MISSING-FIELD",
+    "E-TYP-FIELD"
+   ],
+   "n_diags": 2,
+   "text_bytes": 416,
+   "json_bytes": 1359,
+   "json_diag_bytes": 716,
+   "sarif_bytes": 706,
+   "lsp_bytes": 462,
+   "json_tokens_est": 339,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 2
+  },
+  {
+   "case": "12_unknown_type_uses.rv",
+   "exit": 1,
+   "codes": [
+    "E-RES-UNKNOWN",
+    "E-RES-UNKNOWN",
+    "E-RES-UNKNOWN",
+    "E-RES-UNKNOWN"
+   ],
+   "lsp_codes": [
+    "E-RES-UNKNOWN",
+    "E-RES-UNKNOWN",
+    "E-RES-UNKNOWN",
+    "E-RES-UNKNOWN"
+   ],
+   "n_diags": 4,
+   "text_bytes": 711,
+   "json_bytes": 2094,
+   "json_diag_bytes": 1443,
+   "sarif_bytes": 1158,
+   "lsp_bytes": 907,
+   "json_tokens_est": 523,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 1
+  },
+  {
+   "case": "pkg_bad_edition",
+   "exit": 1,
+   "codes": [
+    "E-UNSUPPORTED-EDITION"
+   ],
+   "lsp_codes": [
+    "E-UNSUPPORTED-EDITION"
+   ],
+   "n_diags": 1,
+   "text_bytes": 306,
+   "json_bytes": 1031,
+   "json_diag_bytes": 405,
+   "sarif_bytes": 502,
+   "lsp_bytes": 295,
+   "json_tokens_est": 257,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 1
+  },
+  {
+   "case": "pkg_module_error",
+   "exit": 1,
+   "codes": [
+    "E-TYP-MISMATCH",
+    "E-TYP-RETURN"
+   ],
+   "lsp_codes": [
+    "E-TYP-MISMATCH",
+    "E-TYP-RETURN"
+   ],
+   "n_diags": 2,
+   "text_bytes": 396,
+   "json_bytes": 1362,
+   "json_diag_bytes": 714,
+   "sarif_bytes": 716,
+   "lsp_bytes": 472,
+   "json_tokens_est": 340,
+   "deterministic_5_runs": true,
+   "cli_notes": 0,
+   "seeded_faults": 1
+  }
+ ],
+ "totals": {
+  "n_diags": 31,
+  "seeded_faults": 18,
+  "text_bytes": 6916,
+  "json_bytes": 20732,
+  "json_diag_bytes": 11752,
+  "sarif_bytes": 10850,
+  "lsp_bytes": 7838,
+  "json_tokens_est": 5178
+ },
+ "lsp_scenarios": {
+  "A_closed_file_diagnostics_cleared": {
+   "first": [
+    [
+     "main.rv",
+     0
+    ],
+    [
+     "util.rv",
+     2
+    ]
+   ],
+   "after_fix": []
+  },
+  "A2_fixed_on_disk": {
+   "cli_exit_after_fix": 0,
+   "publishes_after_fix": []
+  },
+  "C_secondary_location": {
+   "cli_json_notes": [
+    "premier d\u00e9placement effectu\u00e9 ici (06_use_after_move.rv:3:13)"
+   ],
+   "cli_json_labels": [],
+   "lsp_message": "d\u00e9placement multiple de `s`\n\nnote: premier d\u00e9placement effectu\u00e9 ici",
+   "lsp_relatedInformation": null,
+   "sarif_keys": [
+    "level",
+    "locations",
+    "message",
+    "ruleId"
+   ]
+  },
+  "B_unchanged_set_after_edit": {
+   "publishes_v1": 1,
+   "publishes_v2": 0,
+   "publish_has_version_field": false
+  }
+ },
+ "messages": {
+  "01_lex_string.rv": [
+   "E-LEX-STRING 2:13 unterminated string literal",
+   "E-PARSE-EXPECTED 3:1 expected `;`, found `}`"
+  ],
+  "02_parse_semi.rv": [
+   "E-PARSE-EXPECTED 3:5 expected `;`, found keyword `let`",
+   "E-PARSE-EXPECTED 4:5 expected `;`, found identifier `drop`"
+  ],
+  "03_parse_cascade.rv": [
+   "E-PARSE-EXPECTED 1:13 expected `,` or `)`, found `->`",
+   "E-PARSE-EXPECTED 1:13 expected a parameter or `)`, found `->`",
+   "E-PARSE-EXPECTED 1:20 expected `,` or `)`, found keyword `effects`",
+   "E-PARSE-EXPECTED 1:20 expected `:` and a parameter type, found keyword `effects`",
+   "E-PARSE-EXPECTED 1:20 expected a parameter or `)`, found keyword `effects`",
+   "E-PARSE-EXPECTED 1:27 expected a parameter or `)`, found `(`"
+  ],
+  "04_unknown_name.rv": [
+   "E-RES-UNKNOWN 6:14 unknown name `ad`"
+  ],
+  "05_type_mismatch.rv": [
+   "E-TYP-MISMATCH 2:12 return: expected `i64`, found `bool`",
+   "E-TYP-RETURN 2:12 `return` type `bool` does not match `i64`"
+  ],
+  "06_use_after_move.rv": [
+   "E-OWN-DOUBLE-MOVE 4:13 d\u00e9placement multiple de `s`"
+  ],
+  "07_effect_undeclared.rv": [
+   "E-EFF-UNDECLARED 3:1 function `shout` has inferred effects not covered by its declaration",
+   "E-EFF-UNDECLARED 7:1 function `mid` has inferred effects not covered by its declaration",
+   "E-EFF-UNDECLARED 11:1 function `main` has inferred effects not covered by its declaration"
+  ],
+  "08_multi_phase.rv": [
+   "E-RES-UNKNOWN 2:5 unknown name `inconnu`",
+   "E-TYP-MISMATCH 6:12 return: expected `i64`, found `bool`",
+   "E-TYP-RETURN 6:12 `return` type `bool` does not match `i64`"
+  ],
+  "09_top_level_masks.rv": [
+   "E-RES-UNKNOWN 2:8 unknown type `Inconnu`"
+  ],
+  "10_missing_main.rv": [
+   "E-TYP-MAIN-MISSING 1:1 binary crate requires exactly one `fn main()`"
+  ],
+  "11_missing_field.rv": [
+   "E-TYP-MISSING-FIELD 4:13 missing field(s): y",
+   "E-TYP-FIELD 5:16 no field `z` on type `P`"
+  ],
+  "12_unknown_type_uses.rv": [
+   "E-RES-UNKNOWN 1:9 unknown type `Foo`",
+   "E-RES-UNKNOWN 1:17 unknown type `Foo`",
+   "E-RES-UNKNOWN 5:9 unknown type `Foo`",
+   "E-RES-UNKNOWN 5:17 unknown type `Foo`"
+  ],
+  "pkg_bad_edition": [
+   "E-UNSUPPORTED-EDITION 1:1 unsupported edition `core-9.9`: this toolchain accepts only `edition = \"core-1.0\"`"
+  ],
+  "pkg_module_error": [
+   "E-TYP-MISMATCH 2:12 return: expected `i64`, found `bool`",
+   "E-TYP-RETURN 2:12 `return` type `bool` does not match `i64`"
+  ]
+ },
+ "success_checks": {
+  "calculator": {
+   "status": "success",
+   "json_bytes": 831,
+   "summary_bytes": 455,
+   "text_bytes": 131
+  },
+  "dsp-gain-iir": {
+   "status": "success",
+   "json_bytes": 994,
+   "summary_bytes": 616,
+   "text_bytes": 133
+  }
+ }
+}

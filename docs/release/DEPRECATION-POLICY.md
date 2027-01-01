@@ -220,7 +220,7 @@ jamais dans Core 1.0 ». Le seul chemin réel est une **nouvelle édition majeur
 réaffecté à un autre défaut rendrait tout historique ininterprétable.
 
 **Avertissements.** La liste est **fermée** (DIAG-1.6 : `W-RES-UNUSED-IMPORT`,
-`W-OWN-UNUSED-VARIABLE`). Ajouter un `W-*` n'est donc **pas** un ajout de code
+`W-OWN-UNUSED-VARIABLE`, `W-DEPRECATED`, `W-TYP-CERTAIN-PANIC`, `W-CONC-DROPPED-HANDLE`). Ajouter un `W-*` n'est donc **pas** un ajout de code
 ordinaire : c'est une modification normative, réservée à l'humain (§8.2). C'est
 la contrainte qui rend le §3.3 non trivial.
 
@@ -358,7 +358,7 @@ documentation** : un diagnostic, un champ JSON, un message d'outil. Aujourd'hui,
 
 | Canal | État réel | Pourquoi |
 |---|---|---|
-| Diagnostic `W-*` | **implémenté le 2026-11-18** : `W-DEPRECATED` (DIAG-1.10), décision du responsable [D-18-3](../decision/DECISIONS-2026-11-18.md) | registre machine `crates/ravum-lang-sema/src/deprecation.rs` (vide en Core 1.0), émis à chaque usage d'un chemin inscrit, sans changer le verdict ; tests `deprecation::tests` |
+| Diagnostic `W-*` | **implémenté le 2026-11-18** : `W-DEPRECATED` (DIAG-1.10), décision du responsable [D-18-3](../archive/decision/DECISIONS-2026-11-18.md) | registre machine `crates/ravum-lang-sema/src/deprecation.rs` (vide en Core 1.0), émis à chaque usage d'un chemin inscrit, sans changer le verdict ; tests `deprecation::tests` |
 | Champ JSON `deprecated` | **non implémenté** | proposé par Q-COMPAT-5 (`compatibility.md` §9) ; `crates/ravum-lang-cli/src/json.rs` n'émet aucun champ de ce type ; ajout additif possible **après** décision |
 | Message d'outil (stderr) | **non implémenté** | aucun code ne mentionne `deprecat` (fichiers `*.rs` du dépôt, 0 occurrence) ; les messages texte sont hors contrat (DIAG-6.6) mais restent un canal lisible |
 | `window/showMessage` LSP | **non implémenté** | aucune occurrence dans `crates/ravum-lang-lsp/src` |

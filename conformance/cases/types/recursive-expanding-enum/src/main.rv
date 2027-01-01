@@ -1,0 +1,6 @@
+enum Tree<T, U> {
+    Leaf(T),
+    Node(Vec<Tree<U, (T, U)>>),
+}
+
+fn main() {}

@@ -1,0 +1,43 @@
+{
+ "id": "t6-parallel-chunks",
+ "category": "concurrency",
+ "visible": [
+  {
+   "args": [
+    "2",
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "stdout": "chunk 0 5\nchunk 1 25\ntotal 30\nmax 1\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "2",
+    "5",
+    "0",
+    "3"
+   ],
+   "stdout": "chunk 0 25\nchunk 1 9\ntotal 34\nmax 0\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "1",
+    "2",
+    "-2"
+   ],
+   "stdout": "chunk 0 4\nchunk 1 4\ntotal 8\nmax 0\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "3"
+   ],
+   "stdout": "total 0\n",
+   "exit": 0
+  }
+ ]
+}

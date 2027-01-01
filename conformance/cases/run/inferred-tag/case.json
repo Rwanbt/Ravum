@@ -1,0 +1,5 @@
+{
+  "id": "run/inferred-tag",
+  "mode": "run-pass",
+  "stdout_contains": "4\n5\n6\n"
+}

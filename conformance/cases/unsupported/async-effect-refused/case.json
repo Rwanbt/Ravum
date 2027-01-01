@@ -1,0 +1,14 @@
+{
+  "id": "unsupported/async-effect-refused",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt",
+    "--rt-entry",
+    "process"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "CONC-1.3: the rt profile refuses the async effect reachable from its entry."
+}

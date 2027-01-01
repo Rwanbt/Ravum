@@ -1,0 +1,48 @@
+use std::env;
+use std::io;
+use std::string;
+
+fn binary(stack: &mut Vec<i64>, op: &str) -> bool {
+    if stack.len() < 2 {
+        return false;
+    }
+    let b = stack[stack.len() - 1];
+    let a = stack[stack.len() - 2];
+    let _top = stack.pop();
+    let last = stack.len() - 1;
+    if op == "+" {
+        stack[last] = a + b;
+    } else if op == "-" {
+        stack[last] = a - b;
+    } else {
+        stack[last] = a * b;
+    }
+    true
+}
+
+fn step(stack: &mut Vec<i64>, token: &str) -> Result<bool, Error> {
+    if token == "+" || token == "-" || token == "*" {
+        return Ok(binary(stack, token));
+    }
+    stack.push(string::parse_i64(token)?);
+    Ok(true)
+}
+
+fn main() -> Result<(), Error> {
+    let args = env::args();
+    let mut stack: Vec<i64> = Vec::new();
+    let mut i: usize = 1;
+    while i < args.len() {
+        if !step(&mut stack, &args[i])? {
+            io::println("error");
+        } else if stack.is_empty() {
+            io::println("empty");
+        } else {
+            io::println(&stack[stack.len() - 1].to_string());
+        }
+        i = i + 1;
+    }
+    io::print("depth ");
+    io::println(&stack.len().to_string());
+    Ok(())
+}

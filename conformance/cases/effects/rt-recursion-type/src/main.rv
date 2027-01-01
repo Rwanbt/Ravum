@@ -1,0 +1,7 @@
+struct Node { kids: Vec<Node> }
+
+fn count(node: &Node) -> usize effects() {
+    node.kids.len()
+}
+
+fn main() -> () effects() {}

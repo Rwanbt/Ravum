@@ -1,0 +1,11 @@
+use std::io;
+
+fn eat(s: String) { }
+
+fn main() {
+    let s = String::new();
+    eat(s);
+    let n: i64 = true;
+    io::println(&n.to_string());
+    io::println(&s);
+}

@@ -371,7 +371,7 @@ running 0 tests (doctests)   ... ok
 | F0c | Spec/design mis à jour : `unsafe`/`extern`/`ffi` documentés comme supportés dans le cadre FFI-1..7 ; `UNSUPPORTED` réduit aux pointeurs bruts, `unsafe fn`, `extern fn` avec corps, ABI non-C, types composés. | `spec/language/{grammar,effects,unsupported,features,diagnostics}.md`, `RAVUM-CORE-DESIGN.md` §3.7 bis |
 | F1 | Contrat conservé : le CLI compile toujours avec `-C overflow-checks=on` ; documenté, à couvrir par un test CLI dédié. | `docs/architecture/RAVUM-CORE-DESIGN.md`, `BACKEND-AUDIT` F1 |
 | F3 | Exception documentée : l'affectation évalue la valeur avant la place (règle Rust), contrairement à l'énoncé « gauche→droite » ; à trancher en ADR si un jour observable. | §3.3 du design (note) |
-| F4/F5/F6 | Documentés (`exit` dans un test, `panic=abort` interdit pour `test`, `unused_must_use` masqué) ; aucun changement de code. | `docs/CLI-WATCH-WASM.md`, `BACKEND-AUDIT` |
+| F4/F5/F6 | Documentés (`exit` dans un test, `panic=abort` interdit pour `test`, `unused_must_use` masqué) ; aucun changement de code. | `docs/guide/CLI-WATCH-WASM.md`, `BACKEND-AUDIT` |
 
 Verdict après correctifs : **PARTIAL+** — « safe Rust only » redevient
 vérifiable (zéro `unsafe` hors wrappers FFI), l'ABI est refusée au backend si

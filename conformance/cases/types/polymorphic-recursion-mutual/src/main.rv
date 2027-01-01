@@ -1,0 +1,3 @@
+fn f<T>(x: T, n: i64) { if n > 0 { g(x, n - 1); } }
+fn g<U>(x: U, n: i64) { let mut v: Vec<U> = Vec::new(); v.push(x); f(v, n); }
+fn main() { f(1, 2); }

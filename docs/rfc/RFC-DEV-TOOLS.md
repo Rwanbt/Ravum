@@ -2,7 +2,7 @@
 
 > **Statut : `ACCEPTED` — approuvée par le responsable, 2026-11-14 (A4).**
 > Décision enregistrée dans
-> [`docs/decision/DECISIONS-2026-11-14.md`](../decision/DECISIONS-2026-11-14.md).
+> [`docs/archive/decision/DECISIONS-2026-11-14.md`](../archive/decision/DECISIONS-2026-11-14.md).
 > Cette RFC ne modifie ni le langage, ni la sémantique, ni les gates. Elle
 > autorise l'installation **locale** de deux outils déjà utilisés par
 > la CI, pour rejouer localement les deux dernières qualifications `NOT_RUN` ;

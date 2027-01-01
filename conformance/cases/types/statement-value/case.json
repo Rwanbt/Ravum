@@ -4,5 +4,5 @@
   "expect_codes": [
     "E-TYP-STATEMENT-VALUE"
   ],
-  "notes": "F-EXPR-013 (EXPR-5.6): a non-() expression used as a statement is E-TYP-STATEMENT-VALUE."
+  "notes": "F-EXPR-013 (EXPR-5.6): a non-() block-like expression without `;` used as a statement is E-TYP-STATEMENT-VALUE."
 }

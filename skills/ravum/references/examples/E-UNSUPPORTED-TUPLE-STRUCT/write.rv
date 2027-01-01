@@ -1,0 +1,8 @@
+struct Meters {
+    value: f64,
+}
+
+fn main() {
+    let m = Meters { value: 1.5 };
+    let _v = m.value;
+}

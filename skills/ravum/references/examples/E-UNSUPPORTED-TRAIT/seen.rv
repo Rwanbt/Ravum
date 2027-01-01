@@ -1,0 +1,6 @@
+trait Area {
+    fn area(&self) -> i32;
+}
+
+fn main() {
+}

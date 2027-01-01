@@ -1,0 +1,10 @@
+use std::io;
+
+fn take(n: i64) { }
+
+fn main() {
+    let n: i64 = 1;
+    take(n);
+    take(n);
+    io::println(&n.to_string());
+}

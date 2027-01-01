@@ -1,0 +1,37 @@
+use std::io;
+
+fn main() {
+    let mut i = 0;
+    let mut hits = 0;
+    while i < 10 {
+        i += 1;
+        while { if i == 3 { continue; } if i == 6 { break; } hits < i } {
+            hits += 1;
+            if hits == 2 { continue; }
+        }
+    }
+    io::println(&i.to_string());
+    io::println(&hits.to_string());
+    let mut n = 0;
+    for k in 0..4 {
+        loop {
+            while match n { 1 => break, _ => n < k } { n += 1; }
+            while { while n > 100 { break; } n == 100 } {}
+            break;
+        }
+        n += 10;
+    }
+    io::println(&n.to_string());
+    let mut m = 0;
+    loop {
+        m += 1;
+        while { break; } {}
+    }
+    io::println(&m.to_string());
+    while m < 3 {
+        m += 1;
+        let mut s = String::from("x");
+        while { if m == 2 { continue; } s.len() < 2 } { s.push_str("z"); }
+        io::println(&s);
+    }
+}

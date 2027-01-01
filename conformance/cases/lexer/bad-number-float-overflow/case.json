@@ -1,0 +1,8 @@
+{
+  "id": "lexer/bad-number-float-overflow",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-LEX-NUMBER"
+  ],
+  "notes": "Malformed numeric literal: `1e999` overflows the float range."
+}

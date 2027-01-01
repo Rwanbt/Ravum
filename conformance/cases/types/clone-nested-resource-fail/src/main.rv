@@ -1,0 +1,11 @@
+use std::net;
+
+struct W<T> {
+    v: T,
+}
+
+fn f(s: W<W<TcpStream>>) -> () effects(alloc) {
+    let t = s.clone();
+}
+
+fn main() {}

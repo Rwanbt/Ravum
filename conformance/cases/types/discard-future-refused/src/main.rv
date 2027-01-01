@@ -1,0 +1,5 @@
+async fn later() -> () {}
+
+fn main() effects(async, alloc) {
+    later();
+}

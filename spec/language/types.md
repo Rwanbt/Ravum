@@ -29,6 +29,7 @@
 | TYP-1.5 | `bool` n'a que deux valeurs ; il n'existe **aucune** conversion implicite entier↔bool. | MUST |
 | TYP-1.6 | `!` est le **type Never** : aucune valeur, aucune taille. C'est le type des expressions divergentes (`return`, `break`, `continue`, `panic`, `process::exit`) et il **coerce implicitement vers tout type attendu** (aucun `E-TYP-MISMATCH` n'est émis pour `!`). Il n'est ni constructible, ni paramètre, ni champ, ni élément de `Vec`, ni retour d'une fonction non divergente. | MUST |
 | TYP-1.7 | La **profondeur d'imbrication** d'un type est bornée à **100** (`MAX_TYPE_DEPTH`) : un type scalaire a la profondeur 1 et chaque constructeur (`&`, `[T; N]`, `[T]`, tuple, `Vec`, `Option`, `Result`, struct/enum générique) ajoute un niveau. Un type plus profond, écrit ou inféré, est refusé (`E-TYP-DEPTH`). C'est l'unique borne de profondeur du vérificateur de types : la substitution et l'exhaustivité la suivent. Elle garantit que le Rust généré reste sous la limite de récursion de rustc (échec mesuré à 129 `Option` imbriqués). | MUST |
+| TYP-1.8 | La **taille** d'un type est bornée à **1000** composants (`MAX_TYPE_SIZE`) : chaque scalaire et chaque constructeur compte pour un, les champs d'un struct ou d'un enum nommé ne comptent pas (seuls ses arguments génériques). Un type plus grand, écrit ou inféré, est refusé (`E-TYP-SIZE`) : `(a, a)` double la taille à chaque niveau, et la profondeur seule ne la borne pas. La vérification d'exhaustivité d'un `match` a aussi un budget de travail ; au-delà, le `match` est refusé (`E-TYP-NONEXHAUSTIVE`) et demande un bras `_`. | MUST |
 
 ```rv
 // POSITIF
@@ -123,12 +124,13 @@ fn g(t: (String, i32)) -> i32 { let s = t.0; let n = t.1; return n + s.len() as 
 | TYP-5.6 | Une `&[T]` ne peut être ni stockée dans une variable, ni retournée, ni placée dans un champ ou un `Vec` (OWN-6) : elle est utilisable dans l'instruction (argument, récepteur, indexation) et expire avec elle. | MUST |
 | TYP-5.7 | Un tableau littéral `[e1, ..., en]` a la longueur du nombre d'éléments ; `[e; n]` exige `e: Copy` (`E-TYP-ARRAY-REPEAT` sinon) et `n` littéral > 0. | MUST |
 | TYP-5.8 | Parcourir une `&[T]` ou un `Vec<T>` se fait par index (`for i in 0..s.len()`). `for x in v` (forme collection) consomme un `Vec<T>` **possédé**, jamais une `&[T]`. | MUST |
+| TYP-5.9 | La taille d'un tableau (produit des longueurs par la taille des scalaires, tableaux imbriqués et tuples compris, un type nommé comptant pour un octet au moins) est bornée à `isize::MAX` d'une cible 32 bits (2 147 483 647 octets) : au-delà, `E-TYP-ARRAY-REPEAT`. | MUST |
 
 ```rv
 // POSITIF
 fn somme(a: [i32; 4]) -> i32 {
     let mut s = 0;
-    for i in 0..4 { s += a[i]; }
+    for i in 0..4usize { s += a[i]; }   // TYP-13.4 : pas d'inférence rétroactive
     return s;
 }
 
@@ -146,7 +148,7 @@ fn i() { let a = [String::from("x"); 3]; }
 |---|---|---|
 | TYP-6.1 | `&T` est une référence partagée (lecture seule) ; `&mut T` une référence exclusive (lecture/écriture). Toute référence est **non nulle** et **toujours valide** par construction. | MUST |
 | TYP-6.2 | Il n'existe **aucune** lifetime explicite, aucun `'a`, aucun `'static` nommable par l'utilisateur. Toute référence a une durée de vie **inférée et bornée** par le modèle de [`ownership.md`](ownership.md) OWN-5..OWN-7. | MUST |
-| TYP-6.3 | `Type::Str` est le **texte non possédé**, qui n'existe que derrière une référence : les seuls types nommables sont `&str` et `&'static str` (littéraux). `str` seul n'est pas un type (`E-RES-UNKNOWN`). Un `&str` est `Copy`, stockable, retournable et utilisable comme champ : c'est la **seule** référence qui échappe à OWN-6. | MUST |
+| TYP-6.3 | `Type::Str` est le **texte non possédé**, qui n'existe que derrière une référence : le seul type nommable est `&str` ; `&'static str` désigne le type d'un littéral et ne s'écrit pas dans un programme (TYP-6.2, G-5.6 ; DEC-1223-3). `str` seul n'est pas un type (`E-RES-UNKNOWN`). Un `&str` est `Copy`, stockable, retournable et utilisable comme champ : c'est la **seule** référence qui échappe à OWN-6. | MUST |
 | TYP-6.4 | `&str` (paramètre de texte) est une référence à du texte UTF-8 valide. Elle est `Copy` et utilisable dans tout le corps de la fonction ; elle ne peut être ni stockée dans une variable issue d'un emprunt local, ni retournée, ni mise dans un champ (sauf si elle vient d'un littéral `&'static str`). | MUST |
 | TYP-6.5 | `str` seul n'est **pas** un type (`E-RES-UNKNOWN`). `&mut str` n'existe pas. | MUST |
 | TYP-6.6 | `&&T`, `&mut &T` existent syntaxiquement mais une référence ne peut pas être empruntée au-delà de l'instruction (OWN-5) ; en pratique elles ne servent qu'à un appel immédiat. | MUST |
@@ -207,8 +209,8 @@ fn g(x: &str, y: &str) -> bool { return x == y; }
 
 // NÉGATIF — E-TYP-MISMATCH (types différents)
 fn h(a: i32, b: i64) -> i64 { return a + b; }
-// NÉGATIF — E-TYP-EQ (égalité structurelle sur String)
-fn i(a: String, b: String) -> bool { return a == b; }
+// NÉGATIF — E-TYP-EQ (égalité structurelle sur Vec)
+fn i(a: Vec<i32>, b: Vec<i32>) -> bool { return a == b; }
 // NÉGATIF — E-TYP-CMP (ordre sur &str)
 fn j(a: &str, b: &str) -> bool { return a < b; }
 // NÉGATIF — E-TYP-MISMATCH (négation d'un non signé)
@@ -224,7 +226,7 @@ fn k(a: u32) -> u32 { return -a; }
 | TYP-8.1 | Un `String` contient **toujours** de l'UTF-8 valide. Il ne peut pas exister de `String` invalide, y compris après mutation (`push`, `push_str`). | MUST |
 | TYP-8.2 | `s.len()` est le nombre d'**octets** UTF-8, pas le nombre de caractères. Aucune API de comptage de caractères n'est fournie en Core 1.0 (voir [`stdlib.md`](stdlib.md)). | MUST |
 | TYP-8.3 | `String` n'est **pas** indexable : `s[0]` est `E-TYP-INDEX`. Accès au texte via `.as_str()` (référence non échappante) ou `.bytes()` n'existe pas. | MUST |
-| TYP-8.4 | `String` n'est pas comparable avec `==` (TYP-7.3) ; comparer `s.as_str()` à une `&str`. | MUST |
+| TYP-8.4 | `String` est comparable avec `==`/`!=` par **contenu** (TYP-7.3, Q-TYP-7), avec un `String` ou une `&str` ; la comparaison lit ses opérandes sans les déplacer. L'**ordre** (`<`, `<=`, `>`, `>=`) n'est pas défini sur le texte (`E-TYP-CMP`). | MUST |
 | TYP-8.5 | La conversion `&str → String` est explicite (`String::from(s)`), jamais implicite. La conversion `String → &str` est explicite (`.as_str()`). | MUST |
 | TYP-8.6 | Il n'y a **aucun** littéral de type `String` : `"x"` a le type `&'static str`. `let s: String = "x";` est `E-TYP-MISMATCH`. | MUST |
 | TYP-8.7 | `String` n'a pas de `Drop` utilisateur ; sa destruction est celle du runtime (`DROP` interne, `E-UNSUPPORTED-DROP-IMPL` pour toute tentative d'implémentation). | MUST |
@@ -289,6 +291,7 @@ fn h(v: Vec<String>) -> String { return v[0]; }
 | TYP-10.6 | Aucun `unwrap` implicite ; `.unwrap()` est un panic explicite (`panic: called Option::unwrap on None`), jamais une erreur silencieuse. | MUST |
 | TYP-10.7 | Il n'existe **aucun** type somme récursif sans indirection : `struct Node { next: Option<Node> }` est `E-TYP-RECURSIVE` (pas de `Box` en Core 1.0). Un type se contenant lui-même, directement ou via un agrégat non-indexé, est refusé. Un `Vec<T>` n'introduit pas de récursion de taille (indirection interne). | MUST |
 | TYP-10.8 | `Result<T, E>` n'est pas `Copiable` si `E` ne l'est pas ; une erreur `Error` contient un `String` et est donc mobile. `?` déplace l'erreur. | MUST |
+| TYP-10.9 | Un type récursif **à expansion infinie** est `E-TYP-RECURSIVE`, même derrière un `Vec` : ses champs ou variantes nomment des instances toujours plus grandes de lui-même (`struct N<T> { kids: Vec<N<Vec<T>>> }`), directement ou par plusieurs types (DEC-1223-5). Critère : on relie le paramètre `i` d'un type utilisateur au paramètre `j` de tout type `E` nommé dans ses champs quand l'argument `j` contient ce paramètre ; le lien est *expansif* si l'argument est plus que ce paramètre seul ; le type est refusé si un lien expansif appartient à un cycle. La récursion régulière (`Vec<N<T>>`, arguments permutés, `N<Vec<i32>>`, `N<T, U>` vers `N<U, T>`) est acceptée. Les champs ne sont pas parcourus à travers les arguments de `Handle`, `Channel`, `Sender`, `Receiver` et `Future`, ni à travers un paramètre qu'un type utilisateur ne détient pas : ces positions ne contiennent aucune valeur. | MUST |
 
 ```rv
 // POSITIF
@@ -318,6 +321,7 @@ struct Node { next: Option<Node>, value: i32 }
 | TYP-11.1 | Un paramètre de type `T` est **opaque** dans le corps d'une fonction générique : il ne peut être ni copié implicitement, ni comparé, ni utilisé avec un opérateur arithmétique, ni recevoir d'appel de méthode (aucune borne, donc aucune méthode résoluble). | MUST |
 | TYP-11.2 | Les seules opérations permises sur une valeur de type `T` sont : la lier, la déplacer, la rendre, la stocker dans un agrégat générique (`Vec<T>`, tuple, `Option<T>`), et la passer à une fonction générique acceptant `T`. | MUST |
 | TYP-11.3 | Le compilateur **monomorphise** : chaque instanciation concrète est vérifiée après substitution. Une erreur qui n'apparaît qu'après substitution est rapportée sur l'instanciation et sur l'appel (`E-TYP-MISMATCH`, note « dans l'instanciation de `f<i32>` »). | MUST |
+| TYP-11.8 | Une **expansion infinie d'instanciations** est `E-TYP-RECURSIVE` (la monomorphisation de TYP-11.3 ne terminerait pas) : `fn f<T>(x: T) { f(Some(x)) }`, directement, par plusieurs fonctions ou par les méthodes d'un type générique. Même critère que TYP-10.9 : un appel relie le paramètre `i` de l'appelant au paramètre `j` de l'appelé quand l'argument de type `j` contient ce paramètre ; le lien est *expansif* si l'argument est plus que ce paramètre seul ; l'appel est refusé si son lien expansif appartient à un cycle. La règle porte sur les déclarations, que la fonction soit appelée depuis `main` ou non. Paramètres permutés, arguments fermés et récursion à arguments inchangés restent acceptés. | MUST |
 | TYP-11.4 | L'arité des paramètres génériques doit correspondre exactement (`E-TYP-ARITY`). Aucune valeur par défaut de paramètre de type. | MUST |
 | TYP-11.5 | Un `impl<T> Foo<T>` ne peut implémenter que des méthodes sur `Foo<T>` ; les méthodes ne peuvent pas ajouter de paramètres génériques non déclarés par l'`impl` (`E-TYP-ARITY`). | MUST |
 | TYP-11.6 | Il n'y a **aucune** borne, aucun `where`, aucun `impl Trait`, aucun `dyn` (`E-UNSUPPORTED-TRAIT`, `-WHERE`, `-IMPL-TRAIT`, `-DYN`). Conséquence assumée : `fn dup<T>(x: T) -> (T, T)` est **impossible** en Core 1.0 (il faudrait `T: Copy`), voir Q-TYP-5. | MUST |
@@ -406,6 +410,7 @@ fn j(c: bool) { let x = if c { 1 } else { "a" }; }
 | TYP-13.7 | `as` se chaîne à gauche : `x as u8 as i64` = `(x as u8) as i64` (donc troncature puis extension). | MUST |
 | TYP-13.8 | `as` ne s'applique **jamais** à un type composé ni à une référence ; il n'existe aucun `as` de conversion de texte. Les conversions texte passent par [`stdlib.md`](stdlib.md) (`parse_*`, `*_to_string`). | MUST |
 | TYP-13.9 | Un `as` vers le même type est accepté et sans effet (`x as i32` où `x: i32`). | MUST |
+| TYP-13.10 | La négation d'un littéral égal au minimum de son type signé (`-(-2147483648)`) ne tient pas dans ce type : `E-TYP-LITERAL-RANGE`. | MUST |
 
 ```rv
 // POSITIF
@@ -429,7 +434,7 @@ fn l(s: String) -> u64 { return s as u64; }
 | TYP-14.1 | Sont `Copy` : tous les primitifs (`i* u* f* bool char ()`), les références (`&T`, `&mut T`, `&str`), les tuples et tableaux dont tous les éléments sont `Copy`, les structs/enums dont **tous** les champs sont `Copy`. | MUST |
 | TYP-14.2 | Sont **mobiles** (non `Copy`) : `String`, `Vec<T>`, `Option<T>`/`Result<T, E>` si `T`/`E` mobile, les structs/enums contenant au moins un champ mobile, `Error`. | MUST |
 | TYP-14.3 | `Copy` n'est **pas** un trait utilisateur et ne se déclare pas : il est calculé structurellement. Il n'existe aucun `impl Copy`, aucun `#[derive(Copy)]`. | MUST |
-| TYP-14.4 | Il n'existe **aucun** `Clone` utilisateur. Les types mobiles du prélude fournissent une méthode `.clone()` inhérente explicite (`String::clone`, `Vec::clone`) ; les types utilisateur n'ont **pas** de `.clone()` (`E-RES-UNKNOWN`) — la duplication se fait par reconstruction explicite, voir Q-TYP-6. | MUST |
+| TYP-14.4 | Il n'existe **aucun** trait `Clone` utilisateur. `.clone()` est **structurel** ([`ownership.md`](ownership.md) OWN-6.14, RFC-UI-LANG-1 P5) : il existe sur tout type, prélude ou utilisateur, dont tous les composants sont clonables, et jamais sur une ressource ni sur ce qui en contient (`E-RES-UNKNOWN`). Une méthode `clone` définie par l'utilisateur dans un `impl` prime. | MUST |
 | TYP-14.5 | Un type générique `T` n'est **pas** `Copy` par défaut : on ne peut pas copier une valeur `T` (TYP-11.1). | MUST |
 
 ```rv
@@ -449,7 +454,7 @@ fn g(d: Doc) { let e = d; io::println(d.titre.as_str()); }
 - **Q-TYP-3** — TYP-3.2 refuse les méthodes `&mut self` sur un receveur temporaire. C'est une conséquence du modèle d'emprunt borné à l'instruction, mais c'est une restriction notable (`Point::new(..).set_x(1.0)`). Confirmer.
 - **Q-TYP-4** — `[T; 0]` refusé (G-5.5). Utile pour des buffers génériques ; à confirmer.
 - **Q-TYP-5** — Sans bornes, `fn dup<T>(x: T) -> (T, T)` et tout code générique copiant une valeur sont impossibles. C'est cohérent avec le design (« génériques sans bornes ») mais limite fortement l'usage. Faut-il un `Copy` magique (implicite pour les types Copy) sans trait ? Cela introduirait une règle non prévue par le design : **décision humaine requise**.
-- **Q-TYP-6** — Absence de `Clone` utilisateur (TYP-14.4) : dupliquer un `struct Doc { String }` demande de reconstruire chaque champ. Faut-il un `impl Doc { fn clone(&self) -> Doc }` **manuel** (possible aujourd'hui) ou un `#[derive(Clone)]` (impossible, attributs UNSUPPORTED) ? Le manuel fonctionne mais doit être écrit à la main ; à documenter dans les guides.
+- **Q-TYP-6 (résolue par RFC-UI-LANG-1 P5, OWN-6.14)** — Absence de `Clone` utilisateur (TYP-14.4) : dupliquer un `struct Doc { String }` demande de reconstruire chaque champ. Faut-il un `impl Doc { fn clone(&self) -> Doc }` **manuel** (possible aujourd'hui) ou un `#[derive(Clone)]` (impossible, attributs UNSUPPORTED) ? Le manuel fonctionne mais doit être écrit à la main ; à documenter dans les guides.
 - **Q-TYP-7 (résolue par le Lead)** — L'égalité texte est étendue (TYP-7.3) : `String`/`&str` et mélanges. Les agrégats restent non comparables (`E-TYP-EQ`). Une égalité structurelle restreinte aux types scalaires reste une extension non retenue.
 - **Q-TYP-8** — TYP-1.2 : `usize` dépend de la cible. Faut-il l'exclure des signatures publiques de la stdlib pour la portabilité ? En l'état `len()` rend `usize`, ce qui est indispensable.
 - **Q-TYP-9** — L'arrondi entier→flottant (round-half-to-even) est celui de Rust ; il doit être vérifié par la conformance sur des valeurs exactes à mi-chemin (`2^53+1`).

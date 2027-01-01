@@ -1,0 +1,55 @@
+// Scene graph stored in a generational arena.
+use std::io;
+
+struct Node {
+    name: String,
+    parent: Option<Handle<Node>>,
+}
+
+fn depth(tree: &Arena<Node>, start: Handle<Node>) -> i64 {
+    let mut d: i64 = 0;
+    let mut cur = start;
+    while true {
+        match tree.get(cur) {
+            Some(n) => match n.parent {
+                Some(p) => {
+                    cur = p;
+                    d += 1;
+                }
+                None => return d,
+            },
+            None => return d,
+        }
+    }
+    d
+}
+
+fn add(tree: &mut Arena<Node>, name: &str, parent: Option<Handle<Node>>) -> Handle<Node> {
+    tree.insert(Node {
+        name: String::from(name),
+        parent: parent
+    })
+}
+
+fn main() {
+    let mut tree: Arena<Node> = Arena::new();
+    let root = add(&mut tree, "root", None);
+    let arm = add(&mut tree, "arm", Some(root));
+    let hand = add(&mut tree, "hand", Some(arm));
+    io::println(depth(&tree, hand).to_string().as_str());
+    let gone = tree.remove(arm);
+    drop(gone);
+    io::println(depth(&tree, hand).to_string().as_str());
+    for (_h, n) in &tree {
+        io::println(n.name.as_str());
+    }
+}
+
+test fn stale_handle_is_rejected() {
+    let mut tree: Arena<Node> = Arena::new();
+    let a = add(&mut tree, "a", None);
+    let gone = tree.remove(a);
+    drop(gone);
+    let _b = add(&mut tree, "b", None);
+    assert(!tree.contains(a));
+}

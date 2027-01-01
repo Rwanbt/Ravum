@@ -1,4 +1,5 @@
 fn main() {
     let t = (loop {
+        break;
     }, 1);
 }

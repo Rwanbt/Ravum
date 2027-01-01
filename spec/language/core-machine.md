@@ -3,7 +3,7 @@
 > **Statut : DRAFT — CANDIDATE, non ratifiée.**
 > **Version : `core-1.0-draft.1`** · **Date : 2026-11-09** · **Portée : noyau pur de Ravum Core 1.0 (profil `pure`)** · **Base : `dev` @ `5408d9b`** · **Source de conception : `docs/architecture/RAVUM-CORE-DESIGN.md` §3.3, §3.4, §3.6 ; `docs/architecture/PROJECT_INVARIANTS.md` INV-12.**
 >
-> Ce document est une **candidate**. Il **ne ratifie aucun ADR**. **L'interpréteur de référence n'existe pas** : son état est `NOT_IMPLEMENTED` (§9). Ce document spécifie ce qu'il devra faire, pas ce qui a été fait. Aucune preuve, aucun résultat de test n'est revendiqué.
+> Ce document est une **candidate**. Il **ne ratifie aucun ADR**. L'interpréteur de référence existe depuis le 2026-11-19 (`crates/ravum-core-machine`) ; son état est `TESTED` (§9). Aucune preuve, aucun résultat de test n'est revendiqué.
 
 ## 1. Objet et statut
 
@@ -14,7 +14,7 @@ La machine abstraite fournit une **sémantique opérationnelle** indépendante d
 | MACH-1.1 | Le domaine de la machine est exactement le profil `pure` ([`effects.md`](effects.md) EFF-4.2) : valeurs `Copy` uniquement, aucune allocation, aucune E/S, aucun appel à `std` hors `math::*` et méthodes pures. | MUST |
 | MACH-1.2 | La machine est **déterministe** : aucune entrée externe, aucun temps, aucune adresse, aucune allocation ⇒ une configuration donnée a au plus une transition. | MUST |
 | MACH-1.3 | La machine est **indépendante de l'implémentation** : elle ne réutilise ni le parser, ni le checker, ni le codegen. Une divergence entre les deux est un défaut à instruire, jamais à contourner. | MUST |
-| MACH-1.4 | Son état est `NOT_IMPLEMENTED`. Aucun résultat de la machine ne peut être cité comme preuve. | MUST |
+| MACH-1.4 | Son état est `TESTED` : un interpréteur existe (`crates/ravum-core-machine`) et n'est mesuré que sur un corpus fini. Aucun résultat de la machine ne peut être cité comme preuve (MACH-8.5). | MUST |
 
 ## 2. Valeurs
 
@@ -85,7 +85,7 @@ L'évaluation est **de gauche à droite** ; les règles ci-dessous sont des sch�
 | ID | Règle | Niveau |
 |---|---|---|
 | MACH-4.1 | Chaque opérande est réduit **entièrement** avant l'opération ; l'ordre gauche→droite est observable via `panic` (un panic dans `a` empêche l'évaluation de `b`). | MUST |
-| MACH-4.2 | `&&`/`||` court-circuitent : l'opérande droit n'est **pas** réduit si le résultat est déterminé. | MUST |
+| MACH-4.2 | `&&`/`\|\|` court-circuitent : l'opérande droit n'est **pas** réduit si le résultat est déterminé. | MUST |
 | MACH-4.3 | Les arguments d'appel sont réduits de gauche à droite, **avant** l'appel. | MUST |
 | MACH-4.4 | Un `if`/`match` ne réduit **qu'une** branche. | MUST |
 | MACH-4.5 | Un `match` évalue les bras dans l'ordre et sélectionne le premier motif correspondant ; l'échec de tous les motifs est impossible sur un programme accepté (exhaustivité statique). S'il survient, `⟨fault: no-match⟩`. | MUST |
@@ -107,7 +107,7 @@ fn g(n: i32) -> i32 { if n == 2 { panic("x"); } n }
 |---|---|---|
 | `+ - *` entiers | arithmétique mathématique du type ; résultat hors bornes ⇒ trap | `⟨panic: attempt to ... with overflow⟩` |
 | `/` entiers | troncature vers zéro ; `MIN / -1` ⇒ trap ; `x / 0` ⇒ trap | `⟨panic: division by zero⟩` |
-| `%` entiers | reste de la division tronquée, signe du dividende ; `x % 0` ⇒ trap ; `MIN % -1` = `0` | `⟨panic: remainder by zero⟩` |
+| `%` entiers | reste de la division tronquée, signe du dividende ; `x % 0` ⇒ trap ; `MIN % -1` ⇒ trap, comme `MIN / -1` (décision D-19-2) | `⟨panic: remainder by zero⟩`, `⟨panic: attempt to calculate the remainder with overflow⟩` |
 | `<< >>` | `0 ≤ n < largeur` ; sinon trap | `⟨panic: shift out of range⟩` |
 | `& \| ^` entiers | bit à bit, complément à deux | — |
 | `!` entier / `bool` | complément / négation | — |
@@ -121,7 +121,7 @@ fn g(n: i32) -> i32 { if n == 2 { panic("x"); } n }
 | MACH-5.1 | Toute opération invalide produit un **état terminal** `⟨panic: msg⟩` ; il n'y a **pas** de valeur de repli, pas d'enroulement, pas de saturation silencieuse (sauf `as` flottant→entier, explicitement saturant). | MUST |
 | MACH-5.2 | `panic` est **terminal** : aucune continuation n'est exécutée après. | MUST |
 | MACH-5.3 | Les traps sont identiques dans tous les profils et toutes les optimisations (pas de mode release différent). | MUST |
-| MACH-5.4 | `math::sqrt` est IEEE correctement arrondi ; `floor`/`ceil`/`round` sont exacts (`round` : égalité loin de zéro) ; `min`/`max` suivent [`stdlib.md`](stdlib.md) STD-6.5. `sin`, `cos`, `tan`, `exp`, `ln`, `log10`, `pow`/`powf` sont **hors** du noyau vérifiable (libm, non correctement arrondis). | MUST |
+| MACH-5.4 | `math::sqrt` est IEEE correctement arrondi ; `floor`/`ceil`/`round` sont exacts (`round` : égalité loin de zéro) ; `min`/`max` suivent [`stdlib.md`](stdlib.md) STD-6.5. `sin`, `cos`, `tan`, `exp`, `ln`, `log10`, `pow`/`powf` sont **hors** du noyau vérifiable (libm, non correctement arrondis) : la machine de référence les refuse (`fault: unsupported-libm`). Décision D5 du responsable (2026-12-06, [`DECISIONS-2026-12-06.md`](../../docs/archive/decision/DECISIONS-2026-12-06.md)) : le moteur de développement (IR ≥ 1.21, interpréteur et JIT) les **admet sans garantie bit à bit** vis-à-vis de la voie de publication — interpréteur et JIT les évaluent par une seule et même fonction et concordent bit à bit entre eux ; l'écart avec la voie `rustc` est borné par une **tolérance déclarée** dans l'oracle, jamais présenté comme une identité. | MUST |
 | MACH-5.5 | La machine **MUST** refuser (`⟨fault: unsupported-libm⟩`) plutôt que produire un résultat non reproductible pour `sin`, `cos`, `tan`, `exp`, `ln`, `log10`, `pow`, `powf`. | MUST |
 
 ```rv
@@ -188,14 +188,14 @@ fn h(x: f64) -> bool { x != x }    // vrai ssi x est NaN (0.0/0.0)
 | Élément | État |
 |---|---|
 | Spécification de la machine (§2–§6) | `SPECIFIED` (ce document, candidate) |
-| Interpréteur de référence | **`NOT_IMPLEMENTED`** |
-| Corpus de conformance pur | **`NOT_COVERED`** (`conformance/` absent) |
-| Comparaison différentielle backend ↔ oracle | `NOT_RUN` |
-| Résultats / chiffres | **aucun** |
+| Interpréteur de référence | `TESTED` — `crates/ravum-core-machine` (lexer, parser et évaluateur propres, aucune dépendance) |
+| Corpus de conformance pur | `TESTED` — `crates/ravum-core-machine/corpus/` (59 programmes, O1 à O10) |
+| Comparaison différentielle backend ↔ oracle | `TESTED` — `crates/ravum-lang-cli/tests/core_machine_differential.rs` (54 programmes, 54 accords ; une divergence trouvée et tranchée, D-19-2) |
+| Résultats / chiffres | ceux de la ligne précédente, liés au commit et à la machine qui les mesurent ; aucun `PROVED` |
 
 | ID | Règle | Niveau |
 |---|---|---|
-| MACH-9.1 | Tant que l'interpréteur n'existe pas, aucun document ne doit affirmer qu'une sémantique Ravum est « vérifiée » au-delà de la relecture. | MUST |
+| MACH-9.1 | Une sémantique Ravum n'est dite « vérifiée » que pour les programmes du corpus que la machine de référence (`ravum-core-machine`) exécute avec le résultat attendu : `TESTED` sur ce corpus, jamais `PROVED` (MACH-8.5). (Réécrite par le responsable le 2026-11-21, V2-M1.) | MUST |
 | MACH-9.2 | Le futur interpréteur **MUST** être versionné avec la spécification (`core-1.0-draft.N`) et refuser une version inconnue. | MUST |
 | MACH-9.3 | Le futur interpréteur **MUST** être déterministe et sans dépendance réseau. | MUST |
 
@@ -232,4 +232,4 @@ fn boucle() -> i32 { let mut x = 0; loop { x += 1; } }
 - **Q-MACH-2 (résolue par le Lead)** — Les fonctions `libm` (`sin/cos/tan/exp/ln/log10/pow/powf`) sont exclues de l'oracle (MACH-5.5) : elles restent supportées par la toolchain, mais non vérifiables bit-à-bit.
 - **Q-MACH-3** — Le budget `N` n'est pas normatif (MACH-3.3) ; deux oracles avec des budgets différents peuvent différer sur un programme divergent. La conformance doit donc **exclure** les programmes non terminants plutôt que comparer `diverge`.
 - **Q-MACH-4** — Les littéraux `&str` entrent dans le domaine (MACH-2.2) mais leur comparaison exige une règle de texte ; faut-il les exclure pour un noyau strictement numérique ? Recommandation : les garder pour tester l'égalité texte (TYP-7.3).
-- **Q-MACH-5** — Aucun interpréteur n'existe : toute la section §8 est une **obligation future**. Elle ne doit pas être citée comme réalisée. Point de blocage pour T4 (« aucun programme safe du corpus de réfutation accepté ») tant que l'oracle n'existe pas.
+- **Q-MACH-5 (fermée, 2026-11-19)** — L'interpréteur existe (`crates/ravum-core-machine`) et la comparaison différentielle tourne en CI. Ses résultats restent `TESTED` sur un corpus fini (MACH-8.5).

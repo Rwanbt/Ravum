@@ -1,0 +1,10 @@
+fn main() -> () effects() {
+    let a = [1, 2, 3, 4];
+    let n: usize = 9;
+    let mut s: i32 = 0;
+    for i in 0..4usize {
+        match n {
+            i => { s = s.wrapping_add(a[i]); }
+        }
+    }
+}

@@ -43,6 +43,10 @@ jobs:
         working-directory: tools/vscode-ravum
         run: npm ci --no-audit --no-fund
 
+      - name: Server resolution tests
+        working-directory: tools/vscode-ravum
+        run: npm run test:unit
+
       - name: Run the suite inside a real VS Code instance
         working-directory: tools/vscode-ravum
         env:

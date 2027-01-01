@@ -1,0 +1,8 @@
+{
+  "id": "types/channel-of-inferred-arena-refused",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-CONC-NOT-TRANSFERABLE"
+  ],
+  "notes": "STD-21.13 holds when the element type comes from a later send."
+}

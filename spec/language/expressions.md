@@ -57,7 +57,7 @@ fn g(n: i32) -> bool { return n && true; }
 | EXPR-3.1 | Le débordement entier (`+ - *`, y compris `i32::MIN / -1` et `-i32::MIN`) provoque un **panic contrôlé** dans **tous** les profils, debug comme release (`-C overflow-checks=on`, design §3.3). Il n'existe **aucune** arithmétique enveloppante implicite. | MUST |
 | EXPR-3.2 | La division entière par zéro et le reste par zéro provoquent un **panic contrôlé** (`panic: division by zero` / `remainder by zero`). | MUST |
 | EXPR-3.3 | Un décalage dont la quantité est `>= largeur_bits(gauche)` provoque un **panic contrôlé**, y compris à droite. Les décalages ne sont **jamais** masqués (`& 31`) ni transformés en UB. | MUST |
-| EXPR-3.4 | La quantité de décalage peut avoir n'importe quel type entier ; elle est comparée à la largeur du type de gauche après conversion exacte. Une valeur négative (type signé) est `< largeur` mais représente un comportement non défini : elle est **refusée** (`E-TYP-SHIFT`), voir Q-EXPR-2. | MUST |
+| EXPR-3.4 | La quantité de décalage peut avoir n'importe quel type entier **non signé** ; elle est comparée à la largeur du type de gauche après conversion exacte. Une quantité doit être **prouvée positive ou nulle à la compilation** : un type non signé, ou une constante de littéraux (`3`, `1 + 2`) dont la valeur est `>= 0`. Toute autre quantité de type signé, variable comprise, est **refusée** (`E-TYP-SHIFT`) quelle que soit sa valeur à l'exécution ; de même pour `<<=` et `>>=` (décision D-19-1, `docs/archive/decision/DECISIONS-2026-11-19.md`). | MUST |
 | EXPR-3.5 | La division entière tronque vers zéro ; le reste a le signe du **dividende** (`-7 / 2 == -3`, `-7 % 2 == -1`). | MUST |
 | EXPR-3.6 | `i128`/`u128` suivent les mêmes règles ; aucun mode « wrapping » n'est exposé. | MUST |
 | EXPR-3.7 | Le panic est un **arrêt contrôlé** : message `panic: <msg>` sur stderr, code de sortie `1`. En mode **`run`**, le runtime installe un hook qui imprime puis appelle `exit(1)` : **aucun destructeur n'est exécuté** (l'ordre de drop est ignoré). En mode **`test`**, le runner capture le déroulement (*unwind*) et marque le test en échec sans tuer les autres tests. | MUST |
@@ -106,17 +106,19 @@ fn g(a: f32, b: f64) -> f64 { return a + b; }
 
 | ID | Règle | Niveau |
 |---|---|---|
-| EXPR-5.1 | Un bloc `{ ... }` est une expression ; sa valeur est sa *tail_expr* (dernière expression sans `;`), ou `()` s'il n'y en a pas. Une expression **block_like** (`{}`, `if`, `match`, `while`, `loop`, `for`) en position d'instruction n'exige pas `;` ([`grammar.md`](grammar.md) G-6.1) ; sa valeur est ignorée et doit être `()` (EXPR-5.6). | MUST |
+| EXPR-5.1 | Un bloc `{ ... }` est une expression ; sa valeur est sa *tail_expr* (dernière expression sans `;`), ou `()` s'il n'y en a pas. Une expression **block_like** (`{}`, `if`, `match`, `while`, `loop`, `for`) en position d'instruction n'exige pas `;` ([`grammar.md`](grammar.md) G-6.1) ; sans `;`, sa valeur doit être `()` (EXPR-5.6). | MUST |
 | EXPR-5.2 | Toutes les branches d'un `if` avec `else` et tous les bras d'un `match` **MUST** avoir le même type, sans conversion (`E-TYP-MISMATCH`). | MUST |
 | EXPR-5.3 | Un `if` sans `else` a le type `()` : il ne peut pas produire de valeur (`E-TYP-IF-NO-ELSE`). | MUST |
 | EXPR-5.4 | L'évaluation d'un `if`/`match` n'évalue **qu'une** branche : les autres ne produisent aucun effet. | MUST |
 | EXPR-5.5 | L'ordre d'examen des bras de `match` est l'ordre textuel ; le premier bras dont le pattern correspond l'emporte (les gardes n'existant pas, la correspondance est purement structurelle). | MUST |
-| EXPR-5.6 | Toute **instruction-expression** — y compris une block_like sans `;` — **MUST** avoir le type `()` ; une expression de type non-`()` utilisée en instruction est `E-TYP-STATEMENT-VALUE`. | MUST |
-| EXPR-5.7 | Un `match` ou un `if` de type non-`()` placé en instruction (hors *tail_expr*) est une erreur (EXPR-5.6) : le placer en *tail_expr* ou l'affecter (`let x = match ...;`). | MUST |
+| EXPR-5.6 | Une **instruction-expression terminée par `;`** **MUST** évaluer l'expression puis détruire sa valeur à la fin de l'instruction, quel que soit son type, sauf les refus de EXPR-5.12 (DEC-1227-3). Une place (`s;`) est **déplacée** (règles d'ownership), comme en Rust. Une block_like **sans** `;` en instruction **MUST** avoir le type `()` (`E-TYP-STATEMENT-VALUE`). | MUST |
+| EXPR-5.7 | Un `match` ou un `if` de type non-`()` en instruction sans `;` (hors *tail_expr*) est une erreur (EXPR-5.6) : ajouter `;`, le placer en *tail_expr* ou l'affecter (`let x = match ...;`). | MUST |
 | EXPR-5.8 | `match` est **exhaustif** (design §3.4) : enums, `bool`, `Option`, `Result` vérifiés par le checker (`E-TYP-NONEXHAUSTIVE`), entiers exigeant `_`. Un `match` non exhaustif est refusé à la compilation, pas seulement par `rustc`. Un **motif de constante** (`crate::T`, `m::K`) ne couvre aucune valeur pour l'exhaustivité : le checker n'évalue pas les constantes, donc `match b { crate::T => 1, false => 2 }` est refusé même si `T` vaut `true` (refus sûr ; évaluer les constantes est une extension future). | MUST |
 | EXPR-5.9 | Un bras inatteignable (après un `_` ou une couverture complète) n'est **pas** une erreur, n'est pas supprimé et ne produit **aucun diagnostic** (liste d'avertissements fermée, [`diagnostics.md`](diagnostics.md) §2). | MUST |
-| EXPR-5.10 | Un pattern de `match` qui déplace une valeur mobile déplace effectivement la valeur du scrutinee ; utiliser `&` n'existe pas en pattern (G-6.38), donc un `match` sur une valeur mobile **consomme** le scrutinee. `match v { ... }` puis usage de `v` → `E-OWN-USE-AFTER-MOVE`. | MUST |
-| EXPR-5.11 | `while`, `loop` et `for` sont des **expressions de contrôle** dans l'AST (`While`, `Loop`, `For`) et ont le type `()` : elles ne produisent pas de valeur et ne peuvent pas être la *tail_expr* d'un bloc de type non-`()`. | MUST |
+| EXPR-5.10 | Un pattern de `match` qui déplace une valeur mobile déplace effectivement la valeur du scrutinee ; utiliser `&` n'existe pas en pattern (G-6.38), donc un `match` sur une valeur mobile **consomme** le scrutinee. `match v { ... }` puis usage de `v` → `E-OWN-USE-AFTER-MOVE`. Pour lire sans consommer, matcher une référence : `match &v { ... }` lie des emprunts bornés ([`ownership.md`](ownership.md) OWN-6.8 à OWN-6.11). | MUST |
+| EXPR-5.11 | `while`, `loop` et `for` sont des **expressions de contrôle** dans l'AST (`While`, `Loop`, `For`). `while`, `for` et un `loop` visé par un `break` ont le type `()` : ils ne produisent pas de valeur et ne peuvent pas être la *tail_expr* d'un bloc de type non-`()`. Un `loop` qu'aucun `break` ne vise a le type `!` (EXPR-6.2) et se compatibilise avec tout type attendu (EXPR-11.3). | MUST |
+| EXPR-5.12 | `expr;` **MUST** être refusé (`E-TYP-STATEMENT-VALUE`) quand détruire la valeur peut perdre une erreur en silence : le type est, ou contient (`Option`, tuple, tableau, `Vec`, champ ou variante d'un type utilisateur, argument d'un type du prélude), un `Result`, un `Error`, un `Future` (jamais exécuté) ou un paramètre de type. Une référence ne perd rien (la valeur reste chez son propriétaire), ni un `Handle<T>`. La note propose de traiter la valeur ou d'écrire `let _ = ...;`. | MUST |
+| EXPR-5.13 | `let _ = expr;` (`let _: T = expr;`) ne lie rien, avec la règle de Rust : si `expr` est une **place** (liaison, champ, index, déréférencement), elle est évaluée (un index hors bornes panique) et **n'est pas déplacée** — elle doit être initialisée et non déplacée ; sinon la valeur est détruite **immédiatement**, à la fin de l'instruction. C'est la forme explicite pour ignorer un `Result`. `let _;` sans valeur et les patterns de tuple restent `E-PARSE-EXPECTED`. La destruction immédiate d'un `JoinHandle` attend la fin du thread (STD-18.6). | MUST |
 
 ```rv
 // POSITIF
@@ -131,8 +133,12 @@ fn signe(x: i32) -> i32 {
 
 // NÉGATIF — E-TYP-IF-NO-ELSE
 fn g(c: bool) -> i32 { let x = if c { 1 }; return x; }
-// NÉGATIF — E-TYP-STATEMENT-VALUE
+// POSITIF — la valeur est détruite (EXPR-5.6)
 fn h(c: bool) { if c { 1 } else { 2 }; }
+// NÉGATIF — E-TYP-STATEMENT-VALUE (un Result serait perdu, EXPR-5.12)
+fn h2(r: Result<i64, String>) { r; }
+// POSITIF — abandon explicite (EXPR-5.13)
+fn h3(r: Result<i64, String>) { let _ = r; }
 // NÉGATIF — E-OWN-USE-AFTER-MOVE (match consomme un mobile)
 fn i(s: String) -> usize { match s { _ => { } } return s.len(); }
 ```
@@ -142,13 +148,13 @@ fn i(s: String) -> usize { match s { _ => { } } return s.len(); }
 | ID | Règle | Niveau |
 |---|---|---|
 | EXPR-6.1 | `while cond { body }` : `cond` est réévaluée **avant chaque** itération ; le corps est un bloc de type `()`. | MUST |
-| EXPR-6.2 | `loop { body }` boucle jusqu'à `break;`. Un `loop` sans `break` atteignable **diverge** (il ne termine pas) ; ce n'est pas une erreur statique. | MUST |
+| EXPR-6.2 | `loop { body }` boucle jusqu'à `break;`. Un `loop` qu'**aucun** `break` ne vise (le `break` d'une boucle imbriquée ne le vise pas) **diverge** : il a le type `!` et n'est quitté que par `return`, `?` ou l'arrêt du processus. Il est accepté partout où une valeur est attendue ; comme toute expression de type `!`, il ne détermine jamais un argument générique (TYP-1.6, sinon `E-TYP-AMBIGUOUS`). Ce n'est pas une erreur statique (DEC-1223-2). La règle est syntaxique : un `break` inatteignable vise quand même sa boucle. | MUST |
 | EXPR-6.3 | `for x in a..b { body }` : `a` et `b` sont évalués **une seule fois**, dans cet ordre, avant la première itération ; `x` prend `a, a+1, ..., b-1` et si `a >= b` le corps n'est jamais exécuté. `for x in v { body }` où `v: Vec<T>` évalue `v` une fois puis le **consomme** ; `x` prend chaque `T` possédé dans l'ordre des indices. Dans les deux formes, `x` est une **nouvelle** liaison immuable. | MUST |
-| EXPR-6.4 | Forme plage : `a` et `b` doivent être du **même** type entier (`E-TYP-MISMATCH`) et `x` a ce type. Forme collection : `v` doit être un `Vec<T>` possédé (`E-TYP-MISMATCH` pour `&Vec<T>` ou `&[T]`) et `x: T`. | MUST |
+| EXPR-6.4 | Forme plage : `a` et `b` doivent être du **même** type entier (`E-TYP-MISMATCH`) et `x` a ce type. Forme collection : `v` est un `Vec<T>` possédé (`x: T`, le `Vec` est consommé) ou, depuis OWN-6.13, un emprunt `&Vec<T>` / `&mut Vec<T>` (`x: &T` / `&mut T`, emprunt borné au corps). Tout autre itérable (`&[T]`, `&[T; N]`, tableau) est `E-TYP-MISMATCH`. | MUST |
 | EXPR-6.9 | La forme plage exige les **deux** bornes (`E-TYP-RANGE`). Dans la clause d'un `for`, le `{` qui suit `..` ouvre le corps et n'est jamais lu comme borne : `for j in 1.. { }` est une plage ouverte, refusée avec un message dédié (« an open range is not allowed in a `for` ») au lieu d'une erreur de parse sur le corps. | MUST |
-| EXPR-6.5 | `break;` sort de la boucle **la plus interne** ; `continue;` passe à l'itération suivante. Aucune étiquette (`'outer`) n'existe (`E-UNSUPPORTED-TOKEN`). | MUST |
+| EXPR-6.5 | `break;` sort de la boucle **la plus interne** ; `continue;` passe à l'itération suivante. La condition d'un `while` ne fait pas partie de sa boucle : un `break`/`continue` écrit dans cette condition vise la boucle englobante. Aucune étiquette (`'outer`) n'existe (`E-UNSUPPORTED-TOKEN`). | MUST |
 | EXPR-6.6 | `break`/`continue` sont interdits hors boucle (`E-TYP-BREAK-OUTSIDE`). Un `break` dans une **fonction imbriquée** ne peut pas sortir d'une boucle de la fonction externe : les fonctions ne capturent rien. | MUST |
-| EXPR-6.7 | `while`/`loop`/`for` ont le type `()` ; ils ne produisent pas de valeur et ne sont pas des expressions de valeur. | MUST |
+| EXPR-6.7 | `while`, `for` et un `loop` visé par un `break` ont le type `()` ; ils ne produisent pas de valeur et ne sont pas des expressions de valeur (`E-TYP-STATEMENT-VALUE`). Un `loop` sans `break` a le type `!` (EXPR-6.2). | MUST |
 | EXPR-6.8 | Aucune garantie de terminaison générale n'est donnée (design, absence de `total`). Un programme peut ne pas terminer. | MUST |
 | EXPR-6.9 | Forme plage : `for i in a..b` ne modifie rien et la borne est figée à l'évaluation initiale (modifier un `Vec` pendant `for i in 0..v.len()` est autorisé). Forme collection : `for x in v` **déplace** `v` (OWN-5.10), donc toute modification ou réutilisation de `v` pendant/après la boucle est `E-OWN-USE-AFTER-MOVE`. | MUST |
 | EXPR-6.10 | La récursion est autorisée, sans garantie de profondeur : un débordement de pile n'est **pas** spécifié (il peut produire un arrêt du processus, voir [`concurrency.md`](concurrency.md) §7 et Q-EXPR-5). | MUST |
@@ -252,7 +258,7 @@ fn h(p: &str) -> Result<(), String> { let s = fs::read_to_string(p)?; return Res
 | EXPR-9.1 | `place = e;` exige une place **mutable**, un type identique (aucune conversion, `E-TYP-MISMATCH`), et évalue `e` **avant** d'écrire la place. | MUST |
 | EXPR-9.2 | L'assignation **remplace** la valeur : l'ancienne valeur est détruite selon l'ordre de drop, **immédiatement** (pas à la fin du bloc), si elle est mobile et non `Copy`. | MUST |
 | EXPR-9.3 | Assigner à une place **non initialisée** l'initialise (OWN-4.4) ; assigner à une place **déplacée** la **ré-initialise** (ce n'est pas une utilisation : voir OWN-4.4). Lire une place déplacée reste `E-OWN-USE-AFTER-MOVE`. | MUST |
-| EXPR-9.4 | La **famille complète** des opérateurs composés est acceptée : `+= -= *= /= %= &= |= ^= <<= >>=`. Chacun suit `place = place op e` avec **une seule** évaluation de `place` (pas de double évaluation d'un index ou d'un champ). | MUST |
+| EXPR-9.4 | La **famille complète** des opérateurs composés est acceptée : `+= -= *= /= %= &= \|= ^= <<= >>=`. Chacun suit `place = place op e` avec **une seule** évaluation de `place` (pas de double évaluation d'un index ou d'un champ). | MUST |
 | EXPR-9.5 | Une forme non reconnue (`**=`, `//=`, `&&=`) est `E-PARSE-UNEXPECTED`. La famille ci-dessus est fermée : aucune autre n'est acceptée. | MUST |
 | EXPR-9.6 | L'assignation d'un agrégat entier (`p = Point { .. }`) est valide si le type correspond ; l'assignation **partielle** d'un struct (`p.x = 1.0`) est valide si `p` est mutable et si `p` n'est pas emprunté. | MUST |
 | EXPR-9.7 | Une assignation ne peut pas cibler un *place* emprunté par un emprunt actif : conflit `E-OWN-BORROW-CONFLICT` (OWN-6). | MUST |
@@ -331,14 +337,14 @@ fn g() { assert_eq(1); }
 | `E-TYP-MISMATCH` | types d'opérandes/branches/arguments incompatibles |
 | `E-TYP-ARITY` | mauvais nombre d'arguments/paramètres génériques |
 | `E-TYP-IF-NO-ELSE` | `if` sans `else` utilisé en valeur |
-| `E-TYP-STATEMENT-VALUE` | expression non-`()` en position d'instruction |
+| `E-TYP-STATEMENT-VALUE` | valeur non-`()` d'une block_like sans `;`, ou valeur pouvant porter une erreur abandonnée par `;` (EXPR-5.6, EXPR-5.12) |
 | `E-TYP-NONEXHAUSTIVE` | `match` non exhaustif |
 | `E-TYP-FIELD` | champ inexistant |
 | `E-TYP-CALL` | appel d'une non-fonction |
 | `E-TYP-TRY` | `?` hors contexte compatible |
 | `E-TYP-INDEX` | indexation invalide (type ou type non indexable) |
 | `E-TYP-CAST` | `as` hors paires admises |
-| `E-TYP-SHIFT` | décalage négatif |
+| `E-TYP-SHIFT` | quantité de décalage négative ou non prouvée positive |
 | `E-TYP-LITERAL-RANGE` | littéral hors du type inféré |
 | `E-TYP-AMBIGUOUS` | inférence non résolue |
 | `E-OWN-IMMUTABLE` | affectation d'une place immuable |
@@ -351,7 +357,7 @@ fn g() { assert_eq(1); }
 ## 13. Questions ouvertes
 
 - **Q-EXPR-1 (résolue par le Lead)** — En mode `run`, panique = **arrêt sans destructeurs** (hook qui imprime puis `exit(1)`) ; en mode `test`, le runner capture l'*unwind* et marque le test en échec. Les destructeurs ne s'exécutent donc jamais sur un panic, et l'ordre de drop n'est pas observable (OWN-9.6).
-- **Q-EXPR-2** — EXPR-3.4 refuse statiquement un décalage négatif. Une alternative est un panic runtime. Le refus statique n'est possible que si la valeur est connue ; pour une valeur dynamique, la règle est un panic runtime (`panic: negative shift`). Clarifier la formulation finale.
+- **Q-EXPR-2 (fermée, D-19-1)** — Une quantité de décalage non prouvée positive à la compilation est refusée (`E-TYP-SHIFT`), y compris en variable de type signé ; il n'y a pas de panic runtime pour un décalage négatif.
 - **Q-EXPR-3** — Un `loop` sans `break` diverge ; aucun avertissement n'existe (liste fermée). Un futur lint exigerait un code `W-*` ratifié.
 - **Q-EXPR-4** — Sans `f64::to_bits`, l'identité bit-à-bit des flottants n'est **pas** observable ; l'oracle de conformance ne peut vérifier que des prédicats IEEE (`==`, `<`), pas la représentation de `NaN`. Si une vérification stricte est nécessaire, ajouter `math::to_bits(x: f64) -> u64` / `from_bits` — extension non prévue par le design.
 - **Q-EXPR-5** — Le débordement de pile (récursion profonde) n'est pas spécifié : le processus peut être tué par l'OS (code de sortie non déterministe). Le design ne le mentionne pas. Recommandation : documenter comme « non spécifié, ne pas s'y fier » et ne pas le tester en conformance.

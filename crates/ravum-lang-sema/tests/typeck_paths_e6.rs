@@ -103,7 +103,10 @@ fn constant_shifts_are_bounded() {
             ("E-TYP-CONST", "constant evaluation overflow"),
             ("E-TYP-CONST", "constant evaluation overflow"),
             // EXPR-3.4: a negative literal shift amount, as in an expression.
-            ("E-TYP-SHIFT", "shift amount must not be negative"),
+            (
+                "E-TYP-SHIFT",
+                "shift amount must be unsigned or a non-negative constant",
+            ),
         ],
     );
 }
@@ -584,7 +587,7 @@ fn a_binding_declared_without_a_value_is_assigned_once() {
         "fn main() { let e: i32; e = 2; e = 3; let r = e; }",
         &[(
             "E-OWN-IMMUTABLE",
-            "seconde affectation de la liaison immuable `e`",
+            "second assignment to the immutable binding `e`",
         )],
     );
 }
@@ -595,7 +598,7 @@ fn a_binding_declared_without_a_value_cannot_be_assigned_in_a_loop() {
         "fn main() { let e: i32; let mut i = 0; while i < 2 { e = i; i = i + 1; } }",
         &[(
             "E-OWN-IMMUTABLE",
-            "seconde affectation de la liaison immuable `e`",
+            "second assignment to the immutable binding `e`",
         )],
     );
 }
@@ -608,7 +611,7 @@ fn a_binding_declared_without_a_value_is_assigned_once_per_path() {
          fn main() { let a = f(true); let b = g(true); }",
         &[(
             "E-OWN-IMMUTABLE",
-            "seconde affectation de la liaison immuable `e`",
+            "second assignment to the immutable binding `e`",
         )],
     );
 }
@@ -714,7 +717,7 @@ fn unwrap_or_on_static_text_is_static_only_with_a_static_default() {
          fn main() { let a = f(None); }",
         &[(
             "E-OWN-REF-ESCAPE",
-            "une référence ne peut pas être retournée en Core 1.0",
+            "a reference cannot be returned in Core 1.0",
         )],
     );
 }
@@ -747,11 +750,11 @@ fn a_let_initialised_with_non_static_text_cannot_be_returned() {
         &[
             (
                 "E-OWN-REF-ESCAPE",
-                "une référence ne peut pas être stockée en Core 1.0",
+                "a reference cannot be stored in Core 1.0",
             ),
             (
                 "E-OWN-REF-ESCAPE",
-                "une référence ne peut pas être retournée en Core 1.0",
+                "a reference cannot be returned in Core 1.0",
             ),
         ],
     );
@@ -765,7 +768,7 @@ fn text_bound_by_a_tuple_pattern_is_not_returned_as_static() {
         "fn f(c: bool) -> &str { let t = (\"a\", \"b\"); match t { (x, y) => if c { x } else { y } } }\n\
          fn main() { let s = f(true); }",
         &[
-            ("E-OWN-REF-ESCAPE", "une référence ne peut pas être retournée en Core 1.0"),
+            ("E-OWN-REF-ESCAPE", "a reference cannot be returned in Core 1.0"),
         ],
     );
 }
@@ -778,7 +781,7 @@ fn text_bound_by_a_struct_variant_pattern_is_not_returned_as_static() {
          fn main() { let s = f(); }",
         &[(
             "E-OWN-REF-ESCAPE",
-            "une référence ne peut pas être retournée en Core 1.0",
+            "a reference cannot be returned in Core 1.0",
         )],
     );
 }
@@ -866,7 +869,7 @@ fn a_method_of_a_user_type_used_without_a_call_is_not_a_field() {
 #[test]
 fn a_static_text_function_inside_a_module_is_recognised() {
     assert_errors(
-        "mod m { pub fn f() -> &str { \"x\" } }\n\
+        "use std::io;\nmod m { pub fn f() -> &str { \"x\" } }\n\
          fn main() { io::println(m::f()); }",
         &[],
     );
@@ -880,7 +883,7 @@ fn text_returned_through_self_is_not_static() {
          impl S { fn f(&self) -> &str { \"x\" } fn g(&self) -> &str { self.f() } fn h(&self) -> &str { self.n.as_str() } }\n\
          fn main() { }",
         &[
-            ("E-OWN-REF-ESCAPE", "une référence ne peut pas être retournée en Core 1.0"),
+            ("E-OWN-REF-ESCAPE", "a reference cannot be returned in Core 1.0"),
         ],
     );
 }
@@ -1216,7 +1219,7 @@ fn the_stdlib_assert_eq_examples_report_their_documented_codes() {
 fn an_open_range_in_a_for_gets_a_dedicated_message() {
     const OPEN: &str = "an open range is not allowed in a `for`; give an upper bound: `start..end`";
     assert_errors(
-        "fn main() { for j in 1.. { io::println(\"x\"); } }",
+        "use std::io;\nfn main() { for j in 1.. { io::println(\"x\"); } }",
         &[("E-TYP-RANGE", OPEN)],
     );
     assert_errors("fn main() { for j in .. { } }", &[("E-TYP-RANGE", OPEN)]);
@@ -1319,5 +1322,200 @@ fn a_binding_starting_with_an_underscore_is_never_reported_unused() {
     assert_eq!(
         warnings("fn main() {\n    let z = 1;\n}\n"),
         ["variable `z` is never used"]
+    );
+}
+
+fn codes(source: &str) -> Vec<String> {
+    errors(source).into_iter().map(|(code, _)| code).collect()
+}
+
+#[test]
+fn thread_spawn_checks_its_shape_and_its_target() {
+    let spawn = |items: &str, args: &str| {
+        format!(
+            "{items}\nfn main() effects(thread, alloc) {{ let _a = std::thread::spawn({args}); }}"
+        )
+    };
+    let worker = "fn w(x: i64) -> i64 { x }";
+    let found = errors(&spawn(worker, "w"));
+    assert_eq!(
+        found[0],
+        (
+            "E-TYP-ARITY".to_string(),
+            "`std::thread::spawn` expects 2 argument(s), found 1".to_string()
+        )
+    );
+    for (items, args) in [
+        ("const C: i64 = 1;", "C, 1"),
+        ("", "1, 2"),
+        ("fn g<T>(x: T) {}", "g, 2"),
+    ] {
+        assert_eq!(
+            codes(&spawn(items, args)),
+            ["E-CONC-SPAWN-TARGET"],
+            "{args}"
+        );
+    }
+    assert_errors(
+        &spawn(worker, "w, true"),
+        &[(
+            "E-TYP-MISMATCH",
+            "argument 2 of `thread::spawn`: `w` expects `i64`, found `bool`",
+        )],
+    );
+    assert_eq!(
+        codes(
+            "fn w(a: &[i64]) -> i64 { 1 }\n\
+             fn f(a: &[i64]) effects(thread, alloc) { let _h = std::thread::spawn(w, a); }\n\
+             fn main() {}"
+        ),
+        ["E-CONC-NOT-TRANSFERABLE"]
+    );
+}
+
+#[test]
+fn contracts_are_refused_where_they_cannot_be_checked() {
+    assert_errors(
+        "async fn f(x: i64) -> i64 requires x > 0 { x }\nfn main() {}",
+        &[(
+            "E-CON-UNSUPPORTED",
+            "contracts on an `async fn` are not supported (RFC-CONTRACTS-1)",
+        )],
+    );
+    assert_errors(
+        "fn f() -> ! effects(panic) ensures true { panic(\"x\") }\nfn main() {}",
+        &[(
+            "E-CON-UNSUPPORTED",
+            "`ensures` on a function returning `!`: it never returns",
+        )],
+    );
+    assert!(codes("async fn f(x: &i64) -> &i64 { x }\nfn main() {}")
+        .iter()
+        .all(|code| code == "E-CONC-REF-ACROSS-AWAIT"));
+    assert_eq!(
+        errors("async fn f(x: &i64) -> &i64 { x }\nfn main() {}")[1].1,
+        "an `async fn` may not return the reference type `&i64`"
+    );
+}
+
+#[test]
+fn clone_says_why_a_value_cannot_be_cloned() {
+    for (source, why) in [
+        (
+            "fn f() effects(alloc) { let v: Vec<&i64> = Vec::new(); let _w = v.clone(); }",
+            "is a reference",
+        ),
+        (
+            "fn f(x: &[i64]) effects(alloc) { let _w = (x, 1).clone(); }",
+            "is a reference",
+        ),
+    ] {
+        let found = errors(&format!("{source}\nfn main() {{}}"));
+        assert!(
+            matches!(&found[..], [(code, message)] if code == "E-RES-UNKNOWN" && message.contains(why)),
+            "{source}: {found:?}"
+        );
+    }
+    // The prelude `Error` owns its text: cloning it allocates.
+    assert_errors(
+        "fn f(x: Error) effects(alloc) { let _y = x.clone(); }\nfn main() {}",
+        &[],
+    );
+    assert_eq!(
+        codes("fn f(x: Error) effects() { let _y = x.clone(); }\nfn main() {}"),
+        ["E-EFF-UNDECLARED"]
+    );
+}
+
+#[test]
+fn a_std_module_type_needs_its_use_and_built_in_enums_have_no_other_constructor() {
+    assert_errors(
+        "fn f(x: math::Foo) {}\nfn main() {}",
+        &[(
+            "E-RES-UNKNOWN",
+            "module `math` is not in scope (add `use std::math;`)",
+        )],
+    );
+    assert_errors(
+        "fn main() { let _x = Option::foo(1); let _y = Result::bar(); }",
+        &[
+            ("E-RES-UNKNOWN", "unknown name `foo`"),
+            ("E-RES-UNKNOWN", "unknown name `bar`"),
+        ],
+    );
+}
+
+#[test]
+fn matching_a_borrowed_temporary_is_accepted() {
+    assert_errors(
+        "fn mk() -> Option<i64> { Some(1) }\n\
+         fn main() { match &mk() { Some(_x) => {}, None => {} } }",
+        &[],
+    );
+}
+
+#[test]
+fn a_local_reference_cannot_be_stored_inside_an_aggregate() {
+    for (binding, value) in [
+        ("Option<Option<&i64>> = None", "Some(Some(&local))"),
+        ("Option<Result<i64, &i64>> = None", "Some(Err(&local))"),
+        ("Option<(&i64, i64)> = None", "Some((&local, 2))"),
+        ("Result<i64, (&i64, i64)> = Ok(1)", "Err((&local, 1))"),
+        ("(Option<&i64>, i64) = (None, 1)", "(Some(&local), 2)"),
+        ("[Option<&i64>; 1] = [None]", "[Some(&local)]"),
+    ] {
+        let source = format!(
+            "fn f() effects(alloc) {{ let local: i64 = 1; let mut a: {binding}; a = {value}; }}\n\
+             fn main() {{}}"
+        );
+        assert!(
+            codes(&source).iter().any(|c| c.starts_with("E-OWN-")),
+            "{source}: {:?}",
+            errors(&source)
+        );
+    }
+}
+
+#[test]
+fn map_views_and_c_handles_are_borrowed_and_cloned_without_allocation() {
+    // STD-20.3: the map stays borrowed while the arms hold the view, whether
+    // the receiver is written `m` or `&m`.
+    assert_errors(
+        "fn f(mut m: Map<i64, i64>) {\n\
+             let k: i64 = 1;\n\
+             match (&m).get(&k) { Some(_x) => {}, None => {} }\n\
+             match (&mut m).get_mut(&k) { Some(_x) => {}, None => {} }\n\
+         }\n\
+         fn main() {}",
+        &[],
+    );
+    assert_eq!(
+        codes(
+            "fn f(mut m: Map<i64, i64>) {\n\
+                 let k: i64 = 1;\n\
+                 match (&m).get(&k) { Some(_x) => { let _o = m.insert(k, 2); }, None => {} }\n\
+             }\n\
+             fn main() {}"
+        ),
+        ["E-OWN-BORROW-CONFLICT"]
+    );
+    assert_errors(
+        "extern \"C\" { fn open(p: &str) -> CHandle; }\n\
+         fn f(d: CHandle) effects() { let _x = d.clone(); }\n\
+         fn main() {}",
+        &[],
+    );
+}
+
+#[test]
+fn a_resource_held_through_a_generic_result_field_still_moves() {
+    assert_eq!(
+        codes(
+            "struct W<T> { r: Result<T, i64> }\n\
+             fn take(_x: W<TcpStream>) {}\n\
+             fn g(x: W<TcpStream>) { take(x); take(x); }\n\
+             fn main() {}"
+        ),
+        ["E-OWN-USE-AFTER-MOVE"]
     );
 }

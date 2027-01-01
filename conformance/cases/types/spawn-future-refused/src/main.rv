@@ -1,0 +1,16 @@
+use std::thread;
+
+struct Pending { value: Future<i64> }
+
+async fn one() -> i64 {
+    1
+}
+
+fn take(p: Pending) -> i64 effects() {
+    0
+}
+
+fn main() {
+    let h = thread::spawn(take, Pending { value: one() });
+    drop(h);
+}

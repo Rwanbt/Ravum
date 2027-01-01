@@ -1,0 +1,9 @@
+use std::sync;
+
+struct Job { out: Sender<i64> }
+
+fn copy_of(j: &Job) -> Job {
+    j.clone()
+}
+
+fn main() {}

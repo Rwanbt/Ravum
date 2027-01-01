@@ -30,7 +30,7 @@ use crate::facts::{
     Effect, EffectSet, EnumInfo, Facts, FieldInfo, FnSig, ParamSig, StructInfo, VariantInfo,
     VariantKind,
 };
-use crate::types::{contains_never, Type, MAX_TYPE_DEPTH};
+use crate::types::{contains_never, Type, MAX_ARRAY_BYTES, MAX_TYPE_DEPTH, MAX_TYPE_SIZE};
 use ravum_lang_syntax::ast::{
     self, ConstItem, EnumItem, Expr, FnItem, Item, ItemKind, Module, NodeId, Path, PathRoot,
     Receiver, StructItem, Type as AstType, TypeKind, UseItem, VariantDefFields, Vis,
@@ -113,11 +113,15 @@ pub(crate) struct ImportEntry {
     pub span: Span,
     pub display: String,
     pub used: Cell<bool>,
+    /// Number of uses so far: lets the checker attribute uses to the
+    /// function being checked (T13 step 2, unused-import warnings).
+    pub uses: Cell<u32>,
 }
 
 impl ImportEntry {
     pub fn mark_used(&self) {
         self.used.set(true);
+        self.uses.set(self.uses.get().saturating_add(1));
     }
 }
 
@@ -192,11 +196,17 @@ pub(crate) struct World<'a> {
     pub prelude_conflicts: Vec<(ModuleId, Ns, String, Span)>,
     pub test_fns: Vec<NodeId>,
     pub root: ModuleId,
+    /// Nearest-name searches asked for, answered up to
+    /// [`crate::suggest::MAX_SEARCHES`].
+    pub searches: Cell<u32>,
+    /// An `impl` target is being resolved: only a declared type fits there.
+    pub impl_target: Cell<bool>,
 }
 
 mod copy;
 mod header;
 mod paths;
+mod recursive;
 mod uses;
 mod world;
 
@@ -204,6 +214,7 @@ pub(crate) use copy::*;
 pub(crate) use header::*;
 pub use paths::resolve;
 pub(crate) use paths::*;
+pub(crate) use recursive::*;
 pub(crate) use uses::*;
 pub(crate) use world::*;
 pub(crate) use world::{PathError, PayloadCtor, ValuePath, OPTION_NONE};

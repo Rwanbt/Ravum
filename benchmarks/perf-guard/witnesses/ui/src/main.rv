@@ -1,0 +1,10 @@
+use std::io;
+use std::ui;
+
+fn main() -> () effects(io, ui, alloc) {
+    let root = ui::node(1);
+    ui::emit_begin(root);
+    ui::emit_text(root, "a");
+    ui::emit_end(root);
+    io::print(&ui::snapshot());
+}

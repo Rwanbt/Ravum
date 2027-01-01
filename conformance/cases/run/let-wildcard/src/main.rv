@@ -1,0 +1,16 @@
+use std::io;
+use std::sync;
+
+fn main() effects(io, alloc, thread) {
+    let s = String::from("kept");
+    let _ = s;
+    io::println(&s);
+    let c: Channel<i64> = sync::channel();
+    let tx = sync::sender(&c);
+    let _ = tx;
+    let _ = sync::receiver(c);
+    let sent = sync::send(&tx, 1);
+    io::println(&sent.to_string());
+    let r: Result<i64, String> = Result::Err(String::from("ignored"));
+    let _ = r;
+}

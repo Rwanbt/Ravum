@@ -342,7 +342,7 @@ fn diagnostics_of(message: &Value) -> &Vec<Value> {
 // Tests
 // ---------------------------------------------------------------------------
 
-const SOURCE: &str = "fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\nfn main() {\n    let total: i32 = add(1, 2);\n    io::println(&total.to_string());\n}\n";
+const SOURCE: &str = "use std::io;\nfn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\nfn main() {\n    let total: i32 = add(1, 2);\n    io::println(&total.to_string());\n}\n";
 
 #[test]
 fn initialize_advertises_a_real_language_server() {
@@ -503,8 +503,8 @@ fn definition_and_references_find_the_declaration() {
     assert_eq!(locations.len(), 1, "expected one definition: {locations:?}");
     assert_eq!(
         locations[0]["range"]["start"]["line"].as_u64(),
-        Some(0),
-        "the declaration of `add` is on line 0"
+        Some(1),
+        "the declaration of `add` is on line 1 (after `use std::io;`)"
     );
     assert_eq!(
         locations[0]["range"]["start"]["character"].as_u64(),
@@ -569,6 +569,37 @@ fn rename_rewrites_declaration_and_uses() {
         response.get("error").is_some(),
         "renaming to a keyword must be an error: {response}"
     );
+    client.shutdown_and_exit();
+}
+
+#[test]
+fn rename_to_a_name_already_in_use_is_refused() {
+    let package = TempPackage::new("rename-taken", SOURCE);
+    let mut client = LspClient::start();
+    client.initialize(package.dir());
+    client.open(&package.main_uri(), SOURCE);
+    let _ = client.wait_notification("textDocument/publishDiagnostics");
+
+    // Duplicate item, capture by a local, capture of a local, prelude name.
+    for (cursor, name) in [
+        ("add(1, 2)", "main"),
+        ("add(1, 2)", "total"),
+        ("total.to_string", "add"),
+        ("total.to_string", "Some"),
+    ] {
+        let response = client.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": package.main_uri() },
+                "position": position_of(SOURCE, cursor),
+                "newName": name,
+            }),
+        );
+        assert!(
+            response.get("error").is_some(),
+            "renaming `{cursor}` to `{name}` must be refused: {response}"
+        );
+    }
     client.shutdown_and_exit();
 }
 
@@ -759,7 +790,7 @@ fn symbols(client: &mut LspClient, uri: &str) -> Value {
 
 #[test]
 fn warm_incremental_edits_match_a_cold_analysis() {
-    // Oracle cold vs warm (`docs/specs/03-compilation-continue-hot-swap.md`).
+    // Oracle cold vs warm (`docs/archive/specs/03-compilation-continue-hot-swap.md`).
     //
     // A long sequence of incremental edits is applied to one buffer. After every
     // batch, the symbol tree served for that buffer must be **identical** to the
@@ -1189,4 +1220,40 @@ fn end_to_end_diagnostic_latency_on_the_thousand_line_corpus() {
     );
     export_latency("scale-1025", lines, times.len(), p50, p95);
     assert!(p50 > 0.0 && p95 >= p50, "invalid measurement");
+}
+
+#[test]
+fn an_unknown_name_carries_the_same_suggestion_as_the_command_line() {
+    let package = TempPackage::new("suggest", SOURCE);
+    let mut client = LspClient::start();
+    client.initialize(package.dir());
+    client.open(
+        &package.main_uri(),
+        &SOURCE.replace("add(1, 2)", "ad2d(1, 2)"),
+    );
+    let published = client.wait_notification("textDocument/publishDiagnostics");
+    let error = |published: &Value| {
+        diagnostics_of(published)
+            .iter()
+            .find(|d| d["severity"] == 1)
+            .expect("an error")["message"]
+            .to_string()
+    };
+    let without = error(&published);
+    assert!(!without.contains("similar name"), "{without}");
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": package.main_uri(), "version": 2 },
+            "contentChanges": [ { "text": SOURCE.replace("total.to", "totl.to") } ],
+        }),
+    );
+    let published = client.wait_notification("textDocument/publishDiagnostics");
+    let message = error(&published);
+    assert!(
+        message.contains("a similar name exists here: `total`"),
+        "{message}"
+    );
+    client.shutdown_and_exit();
 }

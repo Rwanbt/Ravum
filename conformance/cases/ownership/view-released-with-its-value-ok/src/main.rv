@@ -1,0 +1,15 @@
+use std::io;
+
+fn main() -> () effects(io, alloc) {
+    let mut s = String::from("abc");
+    let same = s.as_str() == "abc";
+    s.push_str("d");
+    if s.as_str() == "abcd" {
+        s.push_str("e");
+    }
+    let mut v: Vec<i32> = Vec::new();
+    v.push(1);
+    let last = v[v.len() - 1];
+    v.push(last);
+    io::println(s.as_str());
+}

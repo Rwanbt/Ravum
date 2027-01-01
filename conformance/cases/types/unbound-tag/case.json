@@ -1,0 +1,7 @@
+{
+  "id": "types/unbound-tag",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-AMBIGUOUS"
+  ]
+}

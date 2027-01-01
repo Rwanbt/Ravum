@@ -15,7 +15,7 @@
 //!   compilation errors/diagnostics, `2` usage or graph invalid, `3` uncertain
 //!   (cargo/rustc unavailable, sources changed during the analysis, stale).
 //!
-//! Exit codes are documented in `docs/mvp/MVP-0c-cli.md`; the JSON report is
+//! Exit codes are documented in `docs/archive/mvp/MVP-0c-cli.md`; the JSON report is
 //! versioned (`schema_version`).
 
 use crate::commands::work_dir;

@@ -71,7 +71,7 @@ const CHILD_KILLER: &str = "RAVUM_TEST_CRASH_KILLER";
 
 /// Crash tests share mutable harness artifacts in `target/ravum-tests` (the
 /// platform-specific kill helper, per-scenario pid/hook logs) and each test
-/// rewrites the shared helper through `ensure_kill_helper`. Running two crash
+/// used to rewrite the shared helper through `ensure_kill_helper`. Running two crash
 /// tests concurrently could let one test rewrite the helper while the other's
 /// hook is executing it, or race on the shared directory. The CI failure of
 /// `crash_in_commit_msg_hook_publishes_nothing_and_restarts_cleanly` (child
@@ -288,6 +288,13 @@ fn outcome_statuses(journal: &Path) -> Vec<String> {
 
 /// Platform-specific helper that logs the stage, then hard-kills the publishing PID.
 fn ensure_kill_helper() -> PathBuf {
+    // Every test shares this script: rewriting it while another test's hook
+    // runs it leaves that hook with an empty or busy file, and no kill.
+    static HELPER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HELPER.get_or_init(write_kill_helper).clone()
+}
+
+fn write_kill_helper() -> PathBuf {
     let root = tests_root();
     fs::create_dir_all(&root).expect("create tests root");
     #[cfg(windows)]

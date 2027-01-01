@@ -14,6 +14,18 @@ pub(super) enum FreeBuiltin {
     FsReadToString,
     FsWriteString,
     FsExists,
+    /// STD-3.8..3.20: `(rust function, arity)`.
+    FsDurable(&'static str, usize),
+    /// STD-23: `(rust function, arity)`.
+    Time(&'static str, usize),
+    /// `std::net::<name>`, emitted as `crate::rv_net_<name>(args)`
+    /// (RFC-E11-NET-HTTP §3).
+    Net(&'static str),
+    /// `std::thread::<name>` / `std::sync::<name>`, emitted as
+    /// `crate::rv_<module>_<name>(args)` (RFC-E11-CONCURRENCY §3).
+    Conc(&'static str),
+    /// `std::ui::<name>`, emitted as `crate::rv_ui_<name>(args)`.
+    Ui(&'static str),
     Exit,
     Panic,
     Assert,
@@ -45,6 +57,69 @@ pub(super) fn builtin_free(path: &str) -> Option<FreeBuiltin> {
         "fs::read_to_string" | "read_to_string" => FreeBuiltin::FsReadToString,
         "fs::write_string" | "write_string" => FreeBuiltin::FsWriteString,
         "fs::exists" | "exists" => FreeBuiltin::FsExists,
+        "fs::write_atomic" => FreeBuiltin::FsDurable("rv_fs_write_atomic", 2),
+        "fs::append_string" => FreeBuiltin::FsDurable("rv_fs_append_string", 2),
+        "fs::rename" => FreeBuiltin::FsDurable("rv_fs_rename", 2),
+        "fs::remove_file" => FreeBuiltin::FsDurable("rv_fs_remove_file", 1),
+        "fs::create_dir" => FreeBuiltin::FsDurable("rv_fs_create_dir", 1),
+        "time::now_ms" => FreeBuiltin::Time("rv_time_now_ms", 0),
+        "time::monotonic_ms" => FreeBuiltin::Time("rv_time_monotonic_ms", 0),
+        "time::sleep_ms" => FreeBuiltin::Time("rv_time_sleep_ms", 1),
+        "net::listen" => FreeBuiltin::Net("listen"),
+        "net::local_port" => FreeBuiltin::Net("local_port"),
+        "net::accept" => FreeBuiltin::Net("accept"),
+        "net::connect" => FreeBuiltin::Net("connect"),
+        "net::connect_timeout" => FreeBuiltin::Net("connect_timeout"),
+        "net::set_timeout" => FreeBuiltin::Net("set_timeout"),
+        "net::connect_timeout_async" => FreeBuiltin::Net("connect_timeout_async"),
+        "net::read_line" => FreeBuiltin::Net("read_line"),
+        "net::read_exact" => FreeBuiltin::Net("read_exact"),
+        "net::write_str" => FreeBuiltin::Net("write_str"),
+        "net::accept_async" => FreeBuiltin::Net("accept_async"),
+        "net::connect_async" => FreeBuiltin::Net("connect_async"),
+        "net::read_line_async" => FreeBuiltin::Net("read_line_async"),
+        "net::read_exact_async" => FreeBuiltin::Net("read_exact_async"),
+        "net::write_str_async" => FreeBuiltin::Net("write_str_async"),
+        "thread::spawn" => FreeBuiltin::Conc("thread_spawn"),
+        "task::block_on" => FreeBuiltin::Conc("task_block_on"),
+        "task::timeout" => FreeBuiltin::Conc("task_timeout"),
+        "task::spawn" => FreeBuiltin::Conc("task_spawn"),
+        "task::yield_now" => FreeBuiltin::Conc("task_yield_now"),
+        "http::read_request" => FreeBuiltin::Conc("http_read_request"),
+        "http::read_request_async" => FreeBuiltin::Conc("http_read_request_async"),
+        "http::method" => FreeBuiltin::Conc("http_method"),
+        "http::path" => FreeBuiltin::Conc("http_path"),
+        "http::header" => FreeBuiltin::Conc("http_header"),
+        "http::body" => FreeBuiltin::Conc("http_body"),
+        "http::respond" => FreeBuiltin::Conc("http_respond"),
+        "http::respond_async" => FreeBuiltin::Conc("http_respond_async"),
+        "http::get" => FreeBuiltin::Conc("http_get"),
+        "http::post" => FreeBuiltin::Conc("http_post"),
+        "http::get_async" => FreeBuiltin::Conc("http_get_async"),
+        "http::post_async" => FreeBuiltin::Conc("http_post_async"),
+        "http::status" => FreeBuiltin::Conc("http_status"),
+        "http::response_body" => FreeBuiltin::Conc("http_response_body"),
+        "ffi::null" => FreeBuiltin::Conc("ffi_null"),
+        "ffi::is_null" => FreeBuiltin::Conc("ffi_is_null"),
+        "thread::join" => FreeBuiltin::Conc("thread_join"),
+        "sync::channel" => FreeBuiltin::Conc("sync_channel"),
+        "sync::sender" => FreeBuiltin::Conc("sync_sender"),
+        "sync::clone_sender" => FreeBuiltin::Conc("sync_clone_sender"),
+        "sync::receiver" => FreeBuiltin::Conc("sync_receiver"),
+        "sync::send" => FreeBuiltin::Conc("sync_send"),
+        "sync::recv" => FreeBuiltin::Conc("sync_recv"),
+        "ui::node" => FreeBuiltin::Ui("node"),
+        "ui::retire" => FreeBuiltin::Ui("retire"),
+        "ui::emit_begin" => FreeBuiltin::Ui("emit_begin"),
+        "ui::emit_dir" => FreeBuiltin::Ui("emit_dir"),
+        "ui::emit_len" => FreeBuiltin::Ui("emit_len"),
+        "ui::emit_style" => FreeBuiltin::Ui("emit_style"),
+        "ui::emit_style_u32" => FreeBuiltin::Ui("emit_style_u32"),
+        "ui::emit_style3" => FreeBuiltin::Ui("emit_style3"),
+        "ui::emit_cursor" => FreeBuiltin::Ui("emit_cursor"),
+        "ui::emit_text" => FreeBuiltin::Ui("emit_text"),
+        "ui::emit_end" => FreeBuiltin::Ui("emit_end"),
+        "ui::snapshot" => FreeBuiltin::Ui("snapshot"),
         "process::exit" | "exit" => FreeBuiltin::Exit,
         "panic::panic" | "panic" => FreeBuiltin::Panic,
         "panic::assert" | "assert" => FreeBuiltin::Assert,
@@ -53,6 +128,10 @@ pub(super) fn builtin_free(path: &str) -> Option<FreeBuiltin> {
         "string::from" | "String::from" | "str::from" => FreeBuiltin::StringFrom,
         "Error::new" | "error::new" => FreeBuiltin::ErrorNew,
         "Vec::new" | "vec::new" => FreeBuiltin::RustPath("Vec::new"),
+        "Map::new" => FreeBuiltin::RustPath("crate::Map::new"),
+        "Arena::new" => FreeBuiltin::RustPath("crate::Arena::new"),
+        "string::join" | "std::string::join" => FreeBuiltin::RustPath("crate::rv_text_join"),
+        "math::sum_i64" | "std::math::sum_i64" => FreeBuiltin::RustPath("crate::rv_math_sum_i64"),
         "Vec::with_capacity" | "vec::with_capacity" => FreeBuiltin::RustPath("Vec::with_capacity"),
         "String::new" | "string::new" => FreeBuiltin::RustPath("String::new"),
         "string::parse_i64" | "parse_i64" | "str::parse_i64" => FreeBuiltin::ParseI64,
@@ -112,6 +191,17 @@ pub(super) fn builtin_const(path: &str) -> Option<String> {
 pub(super) fn builtin_method_special(owner: &str, method: &str, receiver: &str) -> Option<String> {
     let rendered = match (owner, method) {
         (_, "to_string") => format!("format!(\"{{}}\", {receiver})"),
+        // OWN-6.14: a structural clone is Rust's derived `Clone` (every user
+        // type derives it; the checker refused the non-clonable ones).
+        ("Clone", "clone" | "copy") => format!("{receiver}.clone()"),
+        // STD-11.2 (MUST): the panic texts are fixed and the `Err` content
+        // is not formatted; Rust's own `unwrap` prints neither.
+        ("Option", "unwrap") => format!(
+            "match {receiver} {{ Some(rv_v) => rv_v, None => panic!(\"called Option::unwrap on None\") }}"
+        ),
+        ("Result", "unwrap") => format!(
+            "match {receiver} {{ Ok(rv_v) => rv_v, Err(_) => panic!(\"called Result::unwrap on an Err value\") }}"
+        ),
         // `str::as_str` (STD-11.4) is the identity on a text reference: the
         // receiver is already a `&str`, and Rust's `str` has no such method.
         ("str", "as_str") => format!("({receiver})"),
@@ -120,10 +210,10 @@ pub(super) fn builtin_method_special(owner: &str, method: &str, receiver: &str) 
             format!("{receiver}.lines().map(|rv_line| rv_line.to_string()).collect::<Vec<String>>()")
         }
         ("String", "parse_i64") | ("str", "parse_i64") => format!(
-            "{receiver}.trim().parse::<i64>().map_err(|rv_error| crate::Error::new(&rv_error.to_string()))"
+            "crate::rv_parse_i64(({receiver}).as_ref()).map_err(crate::Error::new)"
         ),
         ("String", "parse_f64") | ("str", "parse_f64") => format!(
-            "{receiver}.trim().parse::<f64>().map_err(|rv_error| crate::Error::new(&rv_error.to_string()))"
+            "crate::rv_parse_f64(({receiver}).as_ref()).map_err(crate::Error::new)"
         ),
         _ => return None,
     };
@@ -149,6 +239,8 @@ pub(super) fn builtin_method_is_direct(owner: &str, method: &str) -> bool {
         "replace",
         "starts_with",
         "ends_with",
+        "find",
+        "is_char_boundary",
     ];
     const STR: &[&str] = &[
         "len",
@@ -159,11 +251,25 @@ pub(super) fn builtin_method_is_direct(owner: &str, method: &str) -> bool {
         "replace",
         "starts_with",
         "ends_with",
+        "find",
+        "is_char_boundary",
     ];
     const VEC: &[&str] = &[
-        "len", "is_empty", "push", "pop", "clear", "clone", "as_slice",
+        "len", "is_empty", "push", "pop", "clear", "clone", "as_slice", "contains",
     ];
     const SLICE: &[&str] = &["len", "is_empty"];
+    const MAP: &[&str] = &[
+        "len",
+        "is_empty",
+        "insert",
+        "remove",
+        "contains_key",
+        "get",
+        "get_mut",
+    ];
+    const ARENA: &[&str] = &[
+        "len", "is_empty", "insert", "contains", "get", "get_mut", "remove",
+    ];
     const OPTION: &[&str] = &["is_some", "is_none", "unwrap", "unwrap_or", "ok_or"];
     const RESULT: &[&str] = &["is_ok", "is_err", "unwrap", "unwrap_or", "ok", "err"];
     const FLOAT: &[&str] = &[
@@ -193,6 +299,8 @@ pub(super) fn builtin_method_is_direct(owner: &str, method: &str) -> bool {
         "String" => STRING.contains(&method),
         "str" => STR.contains(&method),
         "Vec" => VEC.contains(&method),
+        "Map" => MAP.contains(&method),
+        "Arena" => ARENA.contains(&method),
         "slice" | "Slice" | "[T]" => SLICE.contains(&method),
         "Option" => OPTION.contains(&method),
         "Result" => RESULT.contains(&method),

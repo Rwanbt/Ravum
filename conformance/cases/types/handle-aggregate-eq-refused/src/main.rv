@@ -1,0 +1,7 @@
+struct Job { out: Sender<i64> }
+
+fn same(a: &Job, b: &Job) -> bool {
+    a == b
+}
+
+fn main() {}

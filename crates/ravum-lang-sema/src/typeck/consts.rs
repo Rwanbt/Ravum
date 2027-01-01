@@ -128,6 +128,15 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     }
                     let (operand_ty, operand_value) = self.check_const_expr(operand, expected);
                     match operand_value {
+                        // TYP-7.2: whatever the value, even zero.
+                        Some(ConstValue::Int(_)) if !operand_ty.is_signed_int() => {
+                            self.error(
+                                "E-TYP-MISMATCH",
+                                expr.span,
+                                format!("cannot negate a value of type `{operand_ty}`"),
+                            );
+                            (operand_ty, None)
+                        }
                         Some(ConstValue::Int(v)) => {
                             // An integer value always comes with an integer type.
                             let ty = operand_ty.clone();
@@ -159,8 +168,17 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                     let (ty, value) = self.check_const_expr(operand, expected);
                     let out = match value {
                         Some(ConstValue::Bool(v)) => Some(ConstValue::Bool(!v)),
-                        Some(ConstValue::Int(v)) => Some(ConstValue::Int(!v)),
-                        _ => None,
+                        // The complement within the width of the type.
+                        Some(ConstValue::Int(v)) => Some(ConstValue::Int(truncate_int(!v, &ty))),
+                        Some(ConstValue::Char(_) | ConstValue::Str(_)) => {
+                            self.error(
+                                "E-TYP-MISMATCH",
+                                expr.span,
+                                format!("cannot apply `!` to a value of type `{ty}`"),
+                            );
+                            None
+                        }
+                        None => None,
                     };
                     (ty, out)
                 }
@@ -249,6 +267,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             (Some(ConstValue::Bool(a)), Some(ConstValue::Bool(b))) => Some((*a, *b)),
             _ => None,
         };
+        // Unsigned values are held as their bits: a `u128` above `i128::MAX`
+        // reads as a negative `i128`.
+        let unsigned = ty.is_int() && !ty.is_signed_int();
         // `==`/`!=` on every constant kind, `<`.. on integers and `char`
         // (TYP-7.3/7.4); typing already refused any other pair.
         let equal = match (&lhs, &rhs) {
@@ -256,6 +277,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             _ => None,
         };
         let ordering = match (&lhs, &rhs) {
+            (Some(ConstValue::Int(a)), Some(ConstValue::Int(b))) if unsigned => {
+                Some((*a as u128).cmp(&(*b as u128)))
+            }
             (Some(ConstValue::Int(a)), Some(ConstValue::Int(b))) => Some(a.cmp(b)),
             (Some(ConstValue::Char(a)), Some(ConstValue::Char(b))) => Some(a.cmp(b)),
             _ => None,
@@ -263,38 +287,70 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         let compare = |f: fn(std::cmp::Ordering) -> bool| {
             (Type::Bool, ordering.map(|o| ConstValue::Bool(f(o))))
         };
-        let shift = |a: i128, b: i128, f: fn(i128, u32) -> Option<i128>| {
-            if !(0..128).contains(&b) {
-                None
-            } else {
-                f(a, b as u32)
-            }
+        // `+ - * / %` in the domain of the type; `Some(None)` on overflow.
+        let arith = |signed: fn(i128, i128) -> Option<i128>,
+                     wide: fn(u128, u128) -> Option<u128>| {
+            ints.map(|(a, b)| {
+                if unsigned {
+                    wide(a as u128, b as u128)
+                        .filter(|v| int_value_fits(*v, ty))
+                        .map(|v| v as i128)
+                } else {
+                    signed(a, b).filter(|v| int_i128_fits(*v, ty))
+                }
+            })
+        };
+        // EXPR-3.3: an amount of at least the width is an overflow, both ways.
+        let amount = |b: i128| {
+            u32::try_from(b)
+                .ok()
+                .filter(|n| ty.int_bits().is_some_and(|bits| *n < bits))
         };
         match op {
-            B::Add => self.const_arith(expr, ty, ints.map(|(a, b)| a.checked_add(b))),
-            B::Sub => self.const_arith(expr, ty, ints.map(|(a, b)| a.checked_sub(b))),
-            B::Mul => self.const_arith(expr, ty, ints.map(|(a, b)| a.checked_mul(b))),
+            B::Add => self.const_arith(
+                expr,
+                ty,
+                "constant overflow",
+                arith(i128::checked_add, u128::checked_add),
+            ),
+            B::Sub => self.const_arith(
+                expr,
+                ty,
+                "constant overflow",
+                arith(i128::checked_sub, u128::checked_sub),
+            ),
+            B::Mul => self.const_arith(
+                expr,
+                ty,
+                "constant overflow",
+                arith(i128::checked_mul, u128::checked_mul),
+            ),
             B::Div | B::Rem => {
-                let result = ints.map(|(a, b)| {
-                    if b == 0 {
-                        let what = if op == B::Div {
-                            "division"
-                        } else {
-                            "remainder"
-                        };
-                        self.error(
-                            "E-TYP-CONST",
-                            expr.span,
-                            format!("{what} by zero in constant"),
-                        );
-                        None
-                    } else if op == B::Div {
-                        a.checked_div(b)
+                if ints.is_some_and(|(_, b)| b == 0) {
+                    let what = if op == B::Div {
+                        "division"
                     } else {
-                        a.checked_rem(b)
-                    }
-                });
-                self.const_arith(expr, ty, result)
+                        "remainder"
+                    };
+                    self.error(
+                        "E-TYP-CONST",
+                        expr.span,
+                        format!("{what} by zero in constant"),
+                    );
+                }
+                let result = if op == B::Div {
+                    arith(i128::checked_div, u128::checked_div)
+                } else {
+                    arith(i128::checked_rem, u128::checked_rem)
+                };
+                // D-19-2: `MIN % -1` overflows like `MIN / -1`, whose quotient
+                // is not a value of the type.
+                let overflows = !unsigned
+                    && ints.is_some_and(|(a, b)| {
+                        b == -1 && !a.checked_neg().is_some_and(|q| int_i128_fits(q, ty))
+                    });
+                let result = if overflows { Some(None) } else { result };
+                self.const_arith(expr, ty, "constant overflow", result)
             }
             B::Eq => (Type::Bool, equal.map(ConstValue::Bool)),
             B::Ne => (Type::Bool, equal.map(|e| ConstValue::Bool(!e))),
@@ -314,59 +370,53 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             B::BitXor if bools.is_some() => {
                 (Type::Bool, bools.map(|(a, b)| ConstValue::Bool(a ^ b)))
             }
-            B::BitAnd => self.const_bits(expr, ty, ints.map(|(a, b)| Some(a & b))),
-            B::BitOr => self.const_bits(expr, ty, ints.map(|(a, b)| Some(a | b))),
-            B::BitXor => self.const_bits(expr, ty, ints.map(|(a, b)| Some(a ^ b))),
-            B::Shl => self.const_bits(expr, ty, ints.map(|(a, b)| shift(a, b, i128::checked_shl))),
-            B::Shr => self.const_bits(expr, ty, ints.map(|(a, b)| shift(a, b, i128::checked_shr))),
+            // Two values of one type give a value of that type.
+            B::BitAnd => (ty.clone(), ints.map(|(a, b)| ConstValue::Int(a & b))),
+            B::BitOr => (ty.clone(), ints.map(|(a, b)| ConstValue::Int(a | b))),
+            B::BitXor => (ty.clone(), ints.map(|(a, b)| ConstValue::Int(a ^ b))),
+            B::Shl => {
+                // G-5.12 (DEC-1229-1): the result is `a * 2^n` exactly, so
+                // shifting it back must give `a`.
+                let result = ints.map(|(a, b)| {
+                    let n = amount(b)?;
+                    if unsigned {
+                        let bits = a as u128;
+                        let out = bits << n;
+                        (out >> n == bits && int_value_fits(out, ty)).then_some(out as i128)
+                    } else {
+                        a.checked_shl(n)
+                            .filter(|v| v >> n == a && int_i128_fits(*v, ty))
+                    }
+                });
+                self.const_arith(expr, ty, "constant evaluation overflow", result)
+            }
+            B::Shr => {
+                let result = ints.map(|(a, b)| {
+                    let n = amount(b)?;
+                    Some(if unsigned {
+                        ((a as u128) >> n) as i128
+                    } else {
+                        a >> n
+                    })
+                });
+                self.const_arith(expr, ty, "constant evaluation overflow", result)
+            }
         }
     }
 
-    /// Outcome of `+ - * / %` on two integer constants: `None` when an operand
-    /// is not a known integer, `Some(None)` when the operation failed.
+    /// Outcome of an operation on two integer constants: `None` when an operand
+    /// is not a known integer, `Some(None)` when the result is not a value of
+    /// the type.
     fn const_arith(
         &mut self,
         expr: &Expr,
         ty: &Type,
+        overflow: &str,
         result: Option<Option<i128>>,
     ) -> (Type, Option<ConstValue>) {
-        match result {
-            None => (ty.clone(), None),
-            Some(Some(v)) if int_i128_fits(v, ty) => (ty.clone(), Some(ConstValue::Int(v))),
-            Some(Some(_)) => {
-                self.error("E-TYP-CONST", expr.span, "constant overflow".to_string());
-                (ty.clone(), None)
-            }
-            Some(None) => {
-                self.error(
-                    "E-TYP-CONST",
-                    expr.span,
-                    "constant evaluation overflow".to_string(),
-                );
-                (ty.clone(), None)
-            }
+        if result == Some(None) {
+            self.error("E-TYP-CONST", expr.span, overflow.to_string());
         }
-    }
-
-    /// Outcome of `& | ^ << >>` on two integer constants (same encoding as
-    /// [`Self::const_arith`]); every failure is an evaluation overflow.
-    fn const_bits(
-        &mut self,
-        expr: &Expr,
-        ty: &Type,
-        result: Option<Option<i128>>,
-    ) -> (Type, Option<ConstValue>) {
-        match result {
-            None => (ty.clone(), None),
-            Some(Some(v)) if int_i128_fits(v, ty) => (ty.clone(), Some(ConstValue::Int(v))),
-            Some(_) => {
-                self.error(
-                    "E-TYP-CONST",
-                    expr.span,
-                    "constant evaluation overflow".to_string(),
-                );
-                (ty.clone(), None)
-            }
-        }
+        (ty.clone(), result.flatten().map(ConstValue::Int))
     }
 }

@@ -1,0 +1,5 @@
+fn main() -> () effects() {
+    let a: i64 = 1
+    let b: i64 = 2
+    drop(a + b);
+}

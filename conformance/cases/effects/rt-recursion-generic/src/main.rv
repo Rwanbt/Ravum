@@ -1,0 +1,11 @@
+fn f<T>(x: T, n: u32) effects() { g(x, n) }
+
+fn g<T>(x: T, n: u32) effects() {
+    if n > 0u32 {
+        f(x, n.wrapping_sub(1u32))
+    }
+}
+
+fn main() -> () effects() {
+    f(1i32, 3u32)
+}

@@ -1,0 +1,6 @@
+{
+  "id": "run/recursive-generic-regular",
+  "mode": "run-pass",
+  "stdout_contains": "2\n1\n",
+  "notes": "TYP-10.9 (DEC-1223-5): permuted and closed arguments stay finite; recursion behind a Handle holds no value."
+}

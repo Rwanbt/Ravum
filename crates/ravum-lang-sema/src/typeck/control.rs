@@ -66,23 +66,31 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 format!("`while` condition must be `bool`, found `{cond_ty}`"),
             );
         }
-        self.loop_depth += 1;
-        self.check_block(body, None);
-        self.loop_depth -= 1;
+        self.check_loop_body(body);
         Type::Unit
     }
 
     pub(super) fn check_loop(&mut self, body: &Block) -> Type {
-        // EXPR-5.11 / EXPR-6.7 / G-6.19 (MUST): `loop` has type `()`, even when
-        // it has no reachable `break` and diverges semantically (EXPR-6.2).
-        // Divergence is not used to widen the expression type.
+        // EXPR-6.2 (DEC-1223-2): without a `break` of its own a `loop` never
+        // yields, so it has type `!`.
+        if self.check_loop_body(body) {
+            Type::Unit
+        } else {
+            Type::Never
+        }
+    }
+
+    /// Checks a loop body and reports whether a `break` targets that loop.
+    fn check_loop_body(&mut self, body: &Block) -> bool {
+        let outer_broke = std::mem::replace(&mut self.broke, false);
         self.loop_depth += 1;
         self.check_block(body, None);
         self.loop_depth -= 1;
-        Type::Unit
+        std::mem::replace(&mut self.broke, outer_broke)
     }
 
     pub(super) fn check_for(&mut self, pat: &Pat, iter: &Expr, body: &Block) -> Type {
+        let mut by_ref: Option<bool> = None;
         let item_ty = if let ExprKind::Range {
             start,
             end,
@@ -96,6 +104,57 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             let iter_ty = self.check_expr(iter, None);
             match &iter_ty {
                 Type::Vec(elem) => (**elem).clone(),
+                // OWN-6.8 / P2: `for x in &v` / `&mut v` over a `Vec<T>` binds
+                // bounded references `&T` / `&mut T` to its elements.
+                // OWN-6.13 / STD-20.4: `for (k, v) in &m` / `&mut m` over a
+                // `Map<K, V>`, in increasing key order; keys are never
+                // mutable (`k: &K`), values follow the borrow (`&V` / `&mut V`).
+                Type::Ref { mutable, inner }
+                    if matches!(&**inner, Type::Nominal { def, args, .. }
+                        if *def == crate::builtins::PRELUDE_MAP_DEF && args.len() == 2) =>
+                {
+                    let Type::Nominal { args, .. } = &**inner else {
+                        unreachable!()
+                    };
+                    self.facts.ref_fors.insert(iter.id);
+                    Type::Tuple(vec![
+                        Type::Ref {
+                            mutable: false,
+                            inner: Box::new(args[0].clone()),
+                        },
+                        Type::Ref {
+                            mutable: *mutable,
+                            inner: Box::new(args[1].clone()),
+                        },
+                    ])
+                }
+                // HDL-5 / STD-21: `for (h, x) in &a` / `&mut a` over an
+                // `Arena<T>`, in increasing slot order: `h: Handle<T>` is a
+                // copied value, `x` follows the borrow (`&T` / `&mut T`).
+                Type::Ref { mutable, inner }
+                    if matches!(&**inner, Type::Nominal { def, args, .. }
+                        if *def == crate::builtins::PRELUDE_ARENA_DEF && args.len() == 1) =>
+                {
+                    let Type::Nominal { args, .. } = &**inner else {
+                        unreachable!()
+                    };
+                    self.facts.ref_fors.insert(iter.id);
+                    Type::Tuple(vec![
+                        crate::builtins::handle_type(args[0].clone()),
+                        Type::Ref {
+                            mutable: *mutable,
+                            inner: Box::new(args[0].clone()),
+                        },
+                    ])
+                }
+                Type::Ref { mutable, inner } if matches!(**inner, Type::Vec(_)) => {
+                    let Type::Vec(elem) = &**inner else {
+                        unreachable!()
+                    };
+                    self.facts.ref_fors.insert(iter.id);
+                    by_ref = Some(*mutable);
+                    (**elem).clone()
+                }
                 // EXPR-6.4 / TYP-5.8 (MUST): the collection form consumes an
                 // **owned** `Vec<T>`; `&Vec<T>` and `&[T]` are E-TYP-MISMATCH and
                 // are iterated by index (`for i in 0..s.len()`). The checker used
@@ -119,7 +178,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                         "E-TYP-MISMATCH",
                         iter.span,
                         format!(
-                            "`for` iterates a range or an owned `Vec<T>`, found `{other}`; a `&Vec<T>` or `&[T]` is iterated by index (EXPR-6.4)"
+                            "`for` iterates a range, a `Vec<T>` or a borrowed `Vec` (`&v`, `&mut v`), found `{other}`; an array or a slice is iterated by index (EXPR-6.4)"
                         ),
                     );
                     Type::Error
@@ -127,10 +186,10 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             }
         };
         self.push_scope();
+        let outer = std::mem::replace(&mut self.pat_by_ref, by_ref);
         self.check_pattern(pat, &item_ty);
-        self.loop_depth += 1;
-        self.check_block(body, None);
-        self.loop_depth -= 1;
+        self.pat_by_ref = outer;
+        self.check_loop_body(body);
         self.pop_scope();
         Type::Unit
     }
@@ -209,12 +268,32 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         arms: &[MatchArm],
         expected: Option<&Type>,
     ) -> Type {
-        let scrutinee_ty = self.check_value_expr(scrutinee, None);
+        let scrutinee_ref_ty = self.check_value_expr(scrutinee, None);
+        // OWN-6.8 / P1: a match on `&T` / `&mut T` (T not text: `&str` keeps
+        // its text patterns) matches `T`, binding references.
+        let (scrutinee_ty, by_ref) = match &scrutinee_ref_ty {
+            Type::Ref { mutable, inner } if !matches!(**inner, Type::Str) => {
+                ((**inner).clone(), Some(*mutable))
+            }
+            other => (other.clone(), None),
+        };
+        // OWN-6.8 / STD-20.3: `match m.get(&k)` (or `get_mut`) matches the
+        // instruction view `Option<&V>`: its bindings are bounded borrows.
+        let map_view = matches!(&scrutinee.kind, ExprKind::MethodCall { .. })
+            && matches!(
+                self.facts.methods.get(&scrutinee.id),
+                Some(MethodTarget::Builtin { path, .. }) if crate::builtins::is_view_method(path)
+            );
+        if by_ref.is_some() || map_view {
+            self.facts.ref_matches.insert(scrutinee.id);
+        }
         let mut result: Option<Type> = None;
         let mut patterns: Vec<Option<&Pat>> = Vec::with_capacity(arms.len());
         for arm in arms {
             self.push_scope();
+            let outer = std::mem::replace(&mut self.pat_by_ref, by_ref);
             self.check_pattern(&arm.pat, &scrutinee_ty);
+            self.pat_by_ref = outer;
             let body_expected: Option<&Type> = result.as_ref().or(expected);
             let body_ty = self.check_value_expr(&arm.body, body_expected);
             self.pop_scope();
@@ -246,13 +325,19 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         // G-6.22 / TYP-10.4 (MUST): the coverage check descends into variant
         // payloads and tuple components, so `Some(Some(n))` no longer counts as
         // covering `Some` and a complete `(bool, bool)` enumeration is accepted.
+        self.coverage_budget.set(super::coverage::MAX_COVERAGE_WORK);
         if !self.patterns_exhaustive(&scrutinee_ty, &patterns, 0) {
+            let message = if self.coverage_budget.get() == 0 {
+                format!("cannot verify that the arms cover every value of `{scrutinee_ty}`")
+            } else {
+                format!(
+                    "non-exhaustive match: the arms do not cover every value of `{scrutinee_ty}`"
+                )
+            };
             self.error_note(
                 "E-TYP-NONEXHAUSTIVE",
                 expr_span_match(scrutinee, arms),
-                format!(
-                    "non-exhaustive match: the arms do not cover every value of `{scrutinee_ty}`"
-                ),
+                message,
                 "cover every constructor and tuple element, or add a `_` arm",
                 None,
             );
@@ -268,6 +353,36 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             }
         }
         ty
+    }
+
+    /// `future.await` (CONC-6.1): only inside an `async fn`; `Future<T>` → `T`.
+    pub(super) fn check_await(&mut self, expr: &Expr, inner: &Expr) -> Type {
+        let inner_ty = self.check_expr(inner, None);
+        if !self.in_async_fn() {
+            self.error(
+                "E-CONC-AWAIT-OUTSIDE",
+                expr.span,
+                "`.await` is only valid inside an `async fn`; use `task::block_on` elsewhere"
+                    .to_string(),
+            );
+            return Type::Error;
+        }
+        match self.resolve_vars(&inner_ty) {
+            Type::Nominal { def, mut args, .. }
+                if def == crate::builtins::PRELUDE_FUTURE_DEF && args.len() == 1 =>
+            {
+                args.remove(0)
+            }
+            Type::Error => Type::Error,
+            other => {
+                self.error(
+                    "E-TYP-MISMATCH",
+                    inner.span,
+                    format!("`.await` expects a `Future<T>`, found `{other}`"),
+                );
+                Type::Error
+            }
+        }
     }
 
     pub(super) fn check_try(&mut self, expr: &Expr, inner: &Expr) -> Type {
@@ -424,11 +539,9 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         }
         // EXPR-5.11/6.7: control expressions are not values, so they cannot be
         // array elements either.
-        for item in items {
-            if matches!(
-                item.kind,
-                ExprKind::While { .. } | ExprKind::Loop { .. } | ExprKind::For { .. }
-            ) {
+        for (item, ty) in items.iter().zip(types.iter()) {
+            let found = self.facts.expr_types.get(&item.id).unwrap_or(ty);
+            if super::expr::is_unit_loop(item, found) {
                 self.error(
                     "E-TYP-STATEMENT-VALUE",
                     item.span,

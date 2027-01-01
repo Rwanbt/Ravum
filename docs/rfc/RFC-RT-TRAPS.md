@@ -11,7 +11,7 @@
 
 > **Ratification du 2026-11-14.** Le responsable a approuvé la règle des traps
 > `rt` **et** son amendement `--rt-entry` (S3) ; décision enregistrée dans
-> [`docs/decision/DECISIONS-2026-11-14.md`](../decision/DECISIONS-2026-11-14.md).
+> [`docs/archive/decision/DECISIONS-2026-11-14.md`](../archive/decision/DECISIONS-2026-11-14.md).
 > Le statut passe de `PROPOSED` à `ACCEPTED` ; les preuves restent celles du §6
 > et ne deviennent pas `PROVED`.
 

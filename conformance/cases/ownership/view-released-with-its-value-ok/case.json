@@ -1,0 +1,5 @@
+{
+  "id": "ownership/view-released-with-its-value-ok",
+  "mode": "compile-pass",
+  "notes": "OWN-3.18/3.19: a view ends with the value computed from it; a read index may read its base."
+}

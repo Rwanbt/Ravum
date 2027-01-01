@@ -233,7 +233,7 @@ mesure de débit DSP n'est donc rapportée ici.
 | Crossfade sans discontinuité au-delà de la référence sinusoïdale | **PARTIEL** | pire écart mesuré 0,0576 vs référence 0,0288 : le crossfade **réduit** l'écart immédiat (0,6426) mais ne l'annule pas ; aucune mesure perceptuelle |
 | Aucun panic sur le chemin audio | **NON COUVERT** | aucun test n'injecte de panic dans un module chargé ; le harnais ne mesure pas les `catch_unwind` |
 | Blocage (locks, I/O) dans le callback | **PARTIEL** | prouvé par construction du code de l'hôte (garde non possédante, pas de verrou tenu pendant le rendu) et par « l'audio n'attend jamais l'écrivain » ; **aucun instrument ne mesure les blocages** (pas de détecteur de lock) |
-| Bornes de pile / d'itérations | **NON COUVERT** | aucune analyse ; `rt` ne vérifie pas RT-bounded (`docs/specs/04-temps-reel.md`) |
+| Bornes de pile / d'itérations | **NON COUVERT** | aucune analyse ; `rt` ne vérifie pas RT-bounded (`docs/archive/specs/04-temps-reel.md`) |
 | WCET | **NON COUVERT** | aucune méthode, aucune plateforme qualifiée |
 | Périphérique audio réel, XRUN, WASAPI/ASIO/JACK | **NON COUVERT** | cadence **simulée** (`frames / sample_rate`) ; aucun pilote |
 | Priorité temps réel du thread | **NON COUVERT** | jamais demandée (le harnais le dit dans ses `limits`) |

@@ -1,0 +1,8 @@
+{
+  "id": "types/handle-aggregate-eq-refused",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-EQ"
+  ],
+  "notes": "TYP-7.3: user types have no ==, with or without handles."
+}

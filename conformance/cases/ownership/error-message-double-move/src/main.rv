@@ -1,0 +1,9 @@
+fn twice(e: Error) -> String {
+    let first = e.message;
+    let second = e.message;
+    first
+}
+
+fn main() {
+    let s = twice(Error::new("x"));
+}

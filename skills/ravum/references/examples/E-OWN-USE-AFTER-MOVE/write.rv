@@ -1,0 +1,9 @@
+fn size(s: &String) -> usize {
+    s.len()
+}
+
+fn main() {
+    let s = String::from("abc");
+    let _a = size(&s);
+    let _b = s.len();
+}

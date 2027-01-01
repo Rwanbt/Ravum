@@ -206,6 +206,7 @@ pub(super) fn load_crate_root(ctx: &mut CrateCtx<'_>, root_file: &Path) -> Optio
         return None;
     }
     check_path_no_symlinks(&ctx.src_root, &canonical, ctx.diags)?;
+    prefetch(ctx, &canonical);
     ctx.loaded.insert(canonical.clone());
     load_file_module(ctx, &canonical, None)
 }
@@ -216,18 +217,22 @@ pub(super) fn load_file_module(
     name: Option<Ident>,
 ) -> Option<Module> {
     let file_id = ensure_source(ctx, canonical)?;
-    let text = ctx.sources.file(file_id)?.text.clone();
-    let key = (content_hash(text.as_bytes()), file_id);
-    let (program, parsed_diags) = match ctx.parse_cache.get(&key) {
+    let text = &ctx.sources.file(file_id)?.text;
+    let (program, parsed_diags) = match ctx.parse_cache.get(file_id, text) {
         Some((program, diags)) => (program, diags),
         None => {
-            let parse_started = Instant::now();
-            let parsed = parse_file(file_id, &text);
-            *ctx.parse_time += parse_started.elapsed();
-            let diags = parsed.diags.into_vec();
+            let (program, diags) = ctx
+                .parse_cache
+                .take_prefetched(file_id, text)
+                .unwrap_or_else(|| {
+                    let parse_started = Instant::now();
+                    let parsed = parse_file(file_id, text);
+                    *ctx.parse_time += parse_started.elapsed();
+                    (parsed.program, parsed.diags.into_vec())
+                });
             ctx.parse_cache
-                .insert(key, parsed.program.clone(), diags.clone());
-            (parsed.program, diags)
+                .insert(file_id, text.clone(), program.clone(), diags.clone());
+            (program, diags)
         }
     };
     for diagnostic in parsed_diags {
@@ -347,6 +352,14 @@ pub(super) fn resolve_module_file(
             return None;
         }
     };
+
+    // MOD-2.6, MOD-1.6: a module name matches its file name exactly. On a
+    // case-insensitive file system `src/foo.rv` answers for `mod Foo;`; the
+    // directory listing is the only place where the stored name is visible,
+    // so a candidate counts only if an entry carries exactly that name.
+    let file_meta = file_meta.filter(|_| has_exact_entry(&dir, &format!("{name}.rv")));
+    let dir_meta = dir_meta
+        .filter(|_| has_exact_entry(&dir, name) && has_exact_entry(&dir.join(name), "mod.rv"));
 
     if file_meta
         .as_ref()
@@ -611,13 +624,23 @@ pub(super) fn merge_dependencies(program: &mut Program, graph: &DepGraph, ctx: &
         })
         .collect();
 
+    // DIAG-5.5: a diagnostic on a dependency points at its name in the root
+    // `ravum.toml` when the root declares it (a transitive one keeps no span).
+    let declared_span = |name: &str| -> Span {
+        graph
+            .packages
+            .first()
+            .and_then(|root| root.manifest.dependencies.iter().find(|d| d.name == name))
+            .map_or(Span::dummy(), |d| d.span)
+    };
     for package in packages {
         let name = package.manifest.name.clone();
+        let decl_span = declared_span(&name);
         if local_names.contains(&name) {
             err(
                 ctx.diags,
                 "E-MOD-DUPLICATE",
-                Span::dummy(),
+                decl_span,
                 format!(
                     "dependency `{name}` collides with a local module of the same name; \
                      rename one of them"
@@ -647,12 +670,12 @@ pub(super) fn merge_dependencies(program: &mut Program, graph: &DepGraph, ctx: &
             let module_id = next_synthetic(dep_ctx.synthetic);
             let mut module = module;
             module.id = module_id;
-            module.name = Some(Ident::new(name.clone(), Span::dummy()));
+            module.name = Some(Ident::new(name.clone(), decl_span));
             program.root.items.push(Item {
                 id: item_id,
-                vis: Vis::Public(Span::dummy()),
+                vis: Vis::Public(decl_span),
                 kind: ItemKind::Mod(module),
-                span: Span::dummy(),
+                span: decl_span,
             });
         }
     }

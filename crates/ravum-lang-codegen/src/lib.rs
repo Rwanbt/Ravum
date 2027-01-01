@@ -13,14 +13,21 @@
 
 use ravum_lang_sema::facts::CheckedProgram;
 
+pub mod bounded_read;
+pub mod durable_fs;
 pub mod emit;
 pub mod prelude;
+mod split;
 
 pub use emit::Generator;
+pub use split::{GeneratedRust, SplitRust, MODULE_DIR};
 
 /// Version of the generator, part of the CLI's deterministic build identity: a
 /// new generator version must never reuse an artifact produced by an older one.
-pub const GENERATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GENERATOR_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "+selective-runtime.3.split-modules.1.panic-lines.1"
+);
 
 #[derive(Debug, Clone)]
 pub struct GenOptions {
@@ -30,6 +37,12 @@ pub struct GenOptions {
     pub test_mode: bool,
     /// Name used in the generated banner (never used for logic).
     pub crate_name: String,
+    /// Build a reloadable module (RFC-E11-HOT-RELOAD): the reload runtime and
+    /// protocol entry point replace the user `main`.
+    pub reload: Option<ravum_lang_sema::reload::ReloadContract>,
+    /// Build a DSP block `cdylib` (RFC-E11-DSP-BLOCK): no `main`, the block ABI
+    /// wrapper is emitted in the root module.
+    pub dsp: Option<ravum_lang_sema::reload::DspContract>,
 }
 
 impl Default for GenOptions {
@@ -38,6 +51,8 @@ impl Default for GenOptions {
             source_comments: true,
             test_mode: false,
             crate_name: "ravum_program".to_string(),
+            reload: None,
+            dsp: None,
         }
     }
 }
@@ -57,6 +72,14 @@ impl std::error::Error for CodegenError {}
 
 /// Generate a complete Rust source file (prelude included).
 pub fn generate(checked: &CheckedProgram, options: &GenOptions) -> Result<String, CodegenError> {
+    generate_modules(checked, options).map(|generated| generated.text)
+}
+
+/// [`generate`], keeping where the modules are so the text can be split.
+pub fn generate_modules(
+    checked: &CheckedProgram,
+    options: &GenOptions,
+) -> Result<GeneratedRust, CodegenError> {
     Generator::new(checked, options).generate()
 }
 

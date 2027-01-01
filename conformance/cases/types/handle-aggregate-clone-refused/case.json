@@ -1,0 +1,8 @@
+{
+  "id": "types/handle-aggregate-clone-refused",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-RES-UNKNOWN"
+  ],
+  "notes": "OWN-6.14: a type holding a runtime handle has no clone."
+}

@@ -1,7 +1,7 @@
 # RFC — D2 : contrat du backend de référence (voie B), mesuré et testable
 
 > **Statut : `PROPOSED` · `PENDING_HUMAN_APPROVAL`** · **Date : 2026-11-11**
-> **Décision liée : D2** (`DECISIONS_REQUIRED.md`, `CORE-1.0-GATE-MATRIX.md` §4)
+> **Décision liée : D2** (`docs/archive/DECISIONS_REQUIRED.md`, `CORE-1.0-GATE-MATRIX.md` §4)
 > **Ce document ne ratifie rien.** Il définit le contrat
 > `source → frontend → CheckedProgram → émission → binaire`, mesure ce qui est
 > vrai aujourd'hui, nomme ce qui manque, et propose les tests qui épinglent le
@@ -14,7 +14,7 @@
 > `scripts/evidence.ps1`) ; les six formes du §5.2 sont fermées (D-COERCE-1,
 > D13). Le §5.1 est conservé comme constat daté, pas comme contrat. La
 > ratification D2 reste ouverte
-> ([`HUMAN-DECISIONS-REQUIRED.md`](../reports/HUMAN-DECISIONS-REQUIRED.md)).
+> ([`HUMAN-DECISIONS-REQUIRED.md`](../archive/reports/HUMAN-DECISIONS-REQUIRED.md)).
 
 ## 1. Décision proposée (énoncé ratifiable)
 

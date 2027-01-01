@@ -35,6 +35,9 @@ struct FnEffects {
     direct: EffectSet,
     sources: Vec<(Effect, String)>,
     edges: Vec<NodeId>,
+    /// RFC-INVARIANTS-1: struct → its synthetic invariant methods. A struct
+    /// literal is a call of each (INV-2), an edge of the call graph.
+    invariants: std::rc::Rc<BTreeMap<NodeId, Vec<NodeId>>>,
 }
 
 /// Compose les effets de toutes les fonctions, vérifie les bornes déclarées et
@@ -53,35 +56,121 @@ pub fn infer_and_check(
     diags: &mut DiagnosticBag,
 ) -> BTreeMap<NodeId, Vec<NodeId>> {
     let fns = collect_fns(program);
+    let (invariants, inv_methods) = invariant_methods(program, facts);
+    let invariants = std::rc::Rc::new(invariants);
     let mut direct: BTreeMap<NodeId, FnEffects> = BTreeMap::new();
     for (id, f) in &fns {
-        let mut effects = FnEffects::default();
+        if let Some(r) = facts.reuse_bodies.get(id) {
+            // T13 step 2: the body is unchanged; its direct effects and calls
+            // are the previous check's.
+            direct.insert(
+                *id,
+                FnEffects {
+                    direct: r.direct.clone(),
+                    sources: Vec::new(),
+                    edges: r.edges.clone(),
+                    invariants: invariants.clone(),
+                },
+            );
+            continue;
+        }
+        let mut effects = FnEffects {
+            invariants: invariants.clone(),
+            ..FnEffects::default()
+        };
+        if f.is_async {
+            // CONC-6.4: an `async fn` carries the `async` effect.
+            effects.direct.insert(Effect::Async);
+            effects
+                .sources
+                .push((Effect::Async, "`async fn`".to_string()));
+        }
         walk_block(&f.body, facts, &mut effects);
         direct.insert(*id, effects);
     }
-    // Point fixe sur le graphe d'appels (monotone, borné par 10 effets).
-    let mut composed: BTreeMap<NodeId, EffectSet> = direct
-        .iter()
-        .map(|(id, e)| (*id, e.direct.clone()))
-        .collect();
-    loop {
-        let mut changed = false;
-        let ids: Vec<NodeId> = direct.keys().copied().collect();
-        for id in ids {
-            let mut set = direct[&id].direct.clone();
-            for callee in &direct[&id].edges {
+    // INV-3: a `&mut self` method of a struct with invariants calls them on
+    // exit. Recomputed from the program each time (never cached), deduped.
+    for (method, def) in &inv_methods {
+        if let (Some(e), Some(ms)) = (direct.get_mut(method), invariants.get(def)) {
+            e.edges.extend(ms.iter().copied());
+        }
+    }
+    for e in direct.values_mut() {
+        e.edges.sort_unstable();
+        e.edges.dedup();
+    }
+    for (id, e) in &direct {
+        facts.direct_effects.insert(*id, e.direct.clone());
+    }
+    let composed = compose_effects(&direct);
+    // STD-22.7: a spawned OS thread owns a separate thread-local UI queue.
+    // Forbid UI effects on the target transitively, even when it creates its
+    // own NodeId locally and no handle crosses the boundary.
+    for (&_call, &target) in &facts.spawn_targets {
+        if composed
+            .get(&target)
+            .is_some_and(|set| set.contains(Effect::Ui))
+        {
+            let (name, span) = fns
+                .get(&target)
+                .map(|f| (f.name.name.as_str(), f.span))
+                .unwrap_or(("thread::spawn target", Span::dummy()));
+            diags.push(ravum_lang_syntax::diag::Diagnostic::error(
+                "E-CONC-NOT-TRANSFERABLE",
+                span,
+                format!(
+                    "thread::spawn target `{name}` has effect `ui` and cannot cross threads (STD-22.7)"
+                ),
+            ));
+        }
+    }
+
+    // RFC-CONTRACTS-1 CON-2: a clause is pure (its own effects and those of
+    // the functions it calls); CON-7: no clause in profile `rt`, where a
+    // violation would be an implicit trap (RFC-RT-TRAPS-1).
+    for f in fns.values() {
+        // RFC-INVARIANTS-1 INV-5: no `invariant` in profile `rt` either.
+        if profile == Profile::Rt
+            && f.name
+                .name
+                .starts_with(ravum_lang_syntax::ast::INVARIANT_METHOD_PREFIX)
+        {
+            diags.push(ravum_lang_syntax::diag::Diagnostic::error(
+                "E-EFF-PROFILE",
+                f.span,
+                "`invariant` clauses are not allowed in profile `rt`: a violation is a trap (INV-5)"
+                    .to_string(),
+            ));
+        }
+        for c in &f.contracts {
+            if profile == Profile::Rt {
+                diags.push(ravum_lang_syntax::diag::Diagnostic::error(
+                    "E-EFF-PROFILE",
+                    c.span,
+                    "contract clauses are not allowed in profile `rt`: a violation is a trap (CON-7)"
+                        .to_string(),
+                ));
+                continue;
+            }
+            let mut ce = FnEffects::default();
+            walk_expr(&c.expr, facts, &mut ce);
+            let mut set = ce.direct.clone();
+            for callee in &ce.edges {
                 if let Some(callee_set) = composed.get(callee) {
                     set.extend(callee_set);
                 }
             }
-            let previous = composed.get(&id).cloned().unwrap_or_default();
-            if set != previous {
-                composed.insert(id, set);
-                changed = true;
+            if !set.effects.is_empty() {
+                let names = set.names();
+                diags.push(ravum_lang_syntax::diag::Diagnostic::error(
+                    "E-CON-EFFECT",
+                    c.span,
+                    format!(
+                        "a contract clause must be pure; it has effects {} (CON-2)",
+                        names.join(", ")
+                    ),
+                ));
             }
-        }
-        if !changed {
-            break;
         }
     }
     for (id, set) in &composed {
@@ -110,7 +199,8 @@ pub fn infer_and_check(
                     "E-EFF-UNDECLARED",
                     span,
                     format!(
-                        "function `{name}` has inferred effects not covered by its declaration"
+                        "function `{name}` has inferred effects not covered by its declaration: {}",
+                        names.join(", ")
                     ),
                 )
                 .with_note(
@@ -184,7 +274,9 @@ pub fn infer_and_check(
         .into_iter()
         .filter(|(id, _)| direct.contains_key(id))
     {
-        if let Some((chain, effect, source)) = find_violation(entry, &forbidden, &direct, facts) {
+        if let Some((chain, effect, source)) =
+            find_violation(entry, &forbidden, profile.forbidden_calls(), &direct, facts)
+        {
             let span = fns.get(&entry).map(|f| f.span).unwrap_or(Span::dummy());
             let chain_text: Vec<String> = chain
                 .iter()
@@ -200,11 +292,19 @@ pub fn infer_and_check(
                 ravum_lang_syntax::diag::Diagnostic::error(
                     "E-EFF-PROFILE",
                     span,
-                    format!(
-                        "profile `{}` forbids effect `{}` reachable from `{entry_name}`",
-                        profile.name(),
-                        effect.name()
-                    ),
+                    if forbidden.contains(effect) {
+                        format!(
+                            "profile `{}` forbids effect `{}` reachable from `{entry_name}`",
+                            profile.name(),
+                            effect.name()
+                        )
+                    } else {
+                        format!(
+                            "profile `{}` forbids reading an input it cannot replay \
+                             ({source}) reachable from `{entry_name}` (DET-1)",
+                            profile.name()
+                        )
+                    },
                 )
                 .with_note(format!("call chain: {}", chain_text.join(" -> ")), None)
                 .with_note(format!("offending call: {source}"), None),
@@ -232,6 +332,45 @@ pub fn reachable_from(graph: &BTreeMap<NodeId, Vec<NodeId>>, entry: NodeId) -> B
         }
     }
     reached
+}
+
+/// (struct → invariant methods, `&mut self` method → struct).
+type InvariantMethods = (BTreeMap<NodeId, Vec<NodeId>>, Vec<(NodeId, NodeId)>);
+
+/// RFC-INVARIANTS-1: struct → its synthetic invariant methods (clause
+/// order), and each `&mut self` method of such a struct → the struct.
+fn invariant_methods(program: &Program, facts: &Facts) -> InvariantMethods {
+    let mut inv: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    let mut exclusive = Vec::new();
+    let mut items = Vec::new();
+    ravum_lang_syntax::ast::walk_items(&program.root, &mut items);
+    for item in items {
+        let ItemKind::Impl(imp) = &item.kind else {
+            continue;
+        };
+        let Some(crate::types::Type::Nominal { def, .. }) = facts.type_nodes.get(&imp.self_ty.id)
+        else {
+            continue;
+        };
+        for (member, f) in imp.methods() {
+            if f.name
+                .name
+                .starts_with(ravum_lang_syntax::ast::INVARIANT_METHOD_PREFIX)
+            {
+                inv.entry(*def).or_default().push(member.id);
+            } else if f.params.iter().any(|p| {
+                matches!(
+                    p.kind,
+                    ravum_lang_syntax::ast::ParamKind::Receiver(
+                        ravum_lang_syntax::ast::Receiver::Exclusive
+                    )
+                )
+            }) {
+                exclusive.push((member.id, *def));
+            }
+        }
+    }
+    (inv, exclusive)
 }
 
 fn collect_fns(program: &Program) -> BTreeMap<NodeId, &FnItem> {
@@ -297,7 +436,12 @@ fn walk_expr(expr: &Expr, facts: &Facts, out: &mut FnEffects) {
                         out.edges.push(*item);
                     }
                 }
-                Some(crate::facts::CallTarget::BuiltinFn { path }) => add_builtin_path(path, out),
+                Some(crate::facts::CallTarget::BuiltinFn { path }) => {
+                    add_builtin_path(path, out);
+                    if let Some(worker) = facts.spawn_targets.get(&expr.id) {
+                        out.edges.push(*worker);
+                    }
+                }
                 Some(crate::facts::CallTarget::VariantCtor { .. })
                 | Some(crate::facts::CallTarget::Error)
                 | None => {}
@@ -325,7 +469,7 @@ fn walk_expr(expr: &Expr, facts: &Facts, out: &mut FnEffects) {
             walk_expr(base, facts, out);
             walk_expr(index, facts, out);
         }
-        ExprKind::Unary { expr, .. } => walk_expr(expr, facts, out),
+        ExprKind::Unary { expr, .. } | ExprKind::Await(expr) => walk_expr(expr, facts, out),
         ExprKind::Binary { lhs, rhs, .. } => {
             walk_expr(lhs, facts, out);
             walk_expr(rhs, facts, out);
@@ -377,9 +521,15 @@ fn walk_expr(expr: &Expr, facts: &Facts, out: &mut FnEffects) {
             walk_expr(value, facts, out);
             walk_expr(len, facts, out);
         }
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { path, fields } => {
             for field in fields {
                 walk_expr(&field.value, facts, out);
+            }
+            if let Some(crate::facts::Resolution::Item { item }) = facts.resolutions.get(&path.id) {
+                if let Some(ms) = out.invariants.get(item) {
+                    let ms = ms.clone();
+                    out.edges.extend(ms);
+                }
             }
         }
         ExprKind::Range { start, end, .. } => {
@@ -437,6 +587,7 @@ fn add_method_path(path: &str, out: &mut FnEffects) {
 fn find_violation(
     entry: NodeId,
     forbidden: &EffectSet,
+    forbidden_calls: &[&str],
     direct: &BTreeMap<NodeId, FnEffects>,
     facts: &Facts,
 ) -> Option<(Vec<NodeId>, Effect, String)> {
@@ -451,11 +602,12 @@ fn find_violation(
         // test or the `--rt-entry` function), and an edge is followed only
         // when its callee is one.
         let effects = &direct[&node];
-        if let Some((effect, source)) = effects
-            .sources
-            .iter()
-            .find(|(effect, _)| forbidden.contains(*effect))
-        {
+        if let Some((effect, source)) = effects.sources.iter().find(|(effect, source)| {
+            forbidden.contains(*effect)
+                || forbidden_calls
+                    .iter()
+                    .any(|path| *source == format!("call to `{path}`"))
+        }) {
             return Some((chain, *effect, source.clone()));
         }
         for callee in &effects.edges {
@@ -470,6 +622,48 @@ fn find_violation(
     None
 }
 
+fn compose_effects(direct: &BTreeMap<NodeId, FnEffects>) -> BTreeMap<NodeId, EffectSet> {
+    let mut composed: BTreeMap<_, _> = direct
+        .iter()
+        .map(|(&id, effects)| (id, effects.direct.clone()))
+        .collect();
+    let mut work: std::collections::VecDeque<_> = composed
+        .iter()
+        .filter_map(|(&id, effects)| (!effects.effects.is_empty()).then_some(id))
+        .collect();
+    if work.is_empty() {
+        return composed;
+    }
+
+    // Propagate only along reverse edges when an effect first reaches a
+    // function. This computes the same least fixed point for recursive calls.
+    let mut callers = BTreeMap::<NodeId, Vec<NodeId>>::new();
+    for (&id, effects) in direct {
+        for &callee in &effects.edges {
+            if composed.contains_key(&callee) {
+                callers.entry(callee).or_default().push(id);
+            }
+        }
+    }
+    while let Some(callee) = work.pop_front() {
+        let Some(dependents) = callers.get(&callee) else {
+            continue;
+        };
+        let effects = composed[&callee].clone();
+        for caller in dependents {
+            let set = composed
+                .get_mut(caller)
+                .expect("caller came from direct effects");
+            let previous = set.effects.len();
+            set.extend(&effects);
+            if set.effects.len() != previous {
+                work.push_back(*caller);
+            }
+        }
+    }
+    composed
+}
+
 #[cfg(test)]
 mod tests {
     //! The effect analysis trusts the checker's facts: every call edge names
@@ -480,6 +674,48 @@ mod tests {
     use super::*;
     use crate::facts::{CallTarget, CheckOptions, CheckedProgram};
     use ravum_lang_syntax::source::SourceMap;
+
+    #[test]
+    fn effects_reach_every_caller_in_a_recursive_component() {
+        let direct = BTreeMap::from([
+            (
+                1,
+                FnEffects {
+                    edges: vec![2],
+                    ..FnEffects::default()
+                },
+            ),
+            (
+                2,
+                FnEffects {
+                    edges: vec![3],
+                    ..FnEffects::default()
+                },
+            ),
+            (
+                3,
+                FnEffects {
+                    direct: EffectSet::new([Effect::Io]),
+                    edges: vec![2, 4],
+                    ..FnEffects::default()
+                },
+            ),
+            (
+                4,
+                FnEffects {
+                    direct: EffectSet::new([Effect::Alloc]),
+                    ..FnEffects::default()
+                },
+            ),
+            (5, FnEffects::default()),
+        ]);
+        let actual = compose_effects(&direct);
+        for id in 1..=3 {
+            assert_eq!(actual[&id], EffectSet::new([Effect::Io, Effect::Alloc]));
+        }
+        assert_eq!(actual[&4], EffectSet::new([Effect::Alloc]));
+        assert_eq!(actual[&5], EffectSet::default());
+    }
 
     fn checked(src: &str) -> CheckedProgram {
         let mut sources = SourceMap::new();
@@ -572,5 +808,141 @@ mod tests {
             .effects
             .values()
             .all(|set| set.effects.is_empty()));
+    }
+
+    #[test]
+    fn missing_signatures_still_produce_named_profile_diagnostics() {
+        let mut program = checked(SOURCE);
+        let main = program.facts.main_fn.expect("main fixture");
+        program.facts.fn_sigs.clear();
+
+        let mut explicit = DiagnosticBag::new();
+        infer_and_check(
+            &program.program,
+            &mut program.facts,
+            Profile::Pure,
+            Some(main),
+            &mut explicit,
+        );
+        assert!(explicit
+            .iter()
+            .any(|d| { d.code == "E-EFF-PROFILE" && d.message.contains("fn#") }));
+
+        let mut implicit = DiagnosticBag::new();
+        infer_and_check(
+            &program.program,
+            &mut program.facts,
+            Profile::Pure,
+            None,
+            &mut implicit,
+        );
+        assert!(implicit
+            .iter()
+            .any(|d| { d.code == "E-EFF-PROFILE" && d.message.contains("main") }));
+    }
+
+    #[test]
+    fn contract_call_edges_charge_the_callees_effects() {
+        let src = "use std::io;\n\
+            fn noisy() -> bool effects(io) { io::println(\"x\"); return true; }\n\
+            fn quiet() -> bool { return true; }\n\
+            fn f() -> i64 requires quiet() { return 1; }\n\
+            fn main() { let n = f(); drop(n); }\n";
+        let mut program = checked(src);
+        let id = |name: &str| {
+            program
+                .facts
+                .fn_sigs
+                .iter()
+                .find(|(_, sig)| sig.name == name)
+                .map(|(id, _)| *id)
+                .expect("named function")
+        };
+        let quiet = id("quiet");
+        let noisy = id("noisy");
+        for target in program.facts.calls.values_mut() {
+            if let CallTarget::UserFn { item } = target {
+                if *item == quiet {
+                    *item = noisy;
+                }
+            }
+        }
+        let mut diags = DiagnosticBag::new();
+        infer_and_check(
+            &program.program,
+            &mut program.facts,
+            Profile::Core,
+            None,
+            &mut diags,
+        );
+        assert!(diags.iter().any(|d| d.code == "E-CON-EFFECT"));
+    }
+
+    #[test]
+    fn an_impl_without_a_nominal_self_type_adds_no_invariant_edge() {
+        let mut program = checked("struct S; impl S { fn f(&self) {} } fn main() {}");
+        for item in &program.program.root.items {
+            if let ravum_lang_syntax::ast::ItemKind::Impl(imp) = &item.kind {
+                program
+                    .facts
+                    .type_nodes
+                    .insert(imp.self_ty.id, crate::types::Type::Error);
+            }
+        }
+        let diags = rerun(&mut program, Profile::Core);
+        assert!(!diags.has_errors());
+    }
+
+    /// Run the whole check of `src` under `profile`: the diagnostics.
+    fn check_under(src: &str, profile: Profile) -> Vec<(String, String)> {
+        let mut sources = SourceMap::new();
+        let file = sources.add("src/main.rv", src);
+        let parsed = ravum_lang_syntax::parser::parse_file(file, src);
+        assert!(parsed.diags.is_empty(), "the fixture must parse");
+        let options = CheckOptions {
+            profile,
+            ..CheckOptions::default()
+        };
+        let result = crate::check(&parsed.program, &sources, &options);
+        result
+            .diags
+            .iter()
+            .map(|d| (d.code.to_string(), d.message.clone()))
+            .collect()
+    }
+
+    /// DET-1: a forbidden *call* (`io::read_line`, whose `io` effect is
+    /// allowed) is refused under `det` with its own message; under the
+    /// record/replay profile it is allowed.
+    #[test]
+    fn det_refuses_a_forbidden_call_by_name_and_det_io_allows_it() {
+        let src = "use std::io;\n\
+            fn main() -> () effects(io, alloc) {\n    let l = io::read_line();\n}\n";
+        let det = check_under(src, Profile::Det);
+        assert!(
+            det.iter().any(|(code, msg)| code == "E-EFF-PROFILE"
+                && msg.contains("cannot replay")
+                && msg.contains("DET-1")),
+            "{det:?}"
+        );
+        let det_io = check_under(src, Profile::DetIo);
+        assert!(
+            det_io.iter().all(|(code, _)| code != "E-EFF-PROFILE"),
+            "{det_io:?}"
+        );
+    }
+
+    /// INV-5: an `invariant` clause is refused under `rt`.
+    #[test]
+    fn an_invariant_clause_is_refused_under_rt() {
+        let src = "struct R {\n    lo: i64,\n}\n    invariant self.lo >= 0\n\n\
+            fn main() -> () effects() {\n}\n";
+        let rt = check_under(src, Profile::Rt);
+        assert!(
+            rt.iter()
+                .any(|(code, msg)| code == "E-EFF-PROFILE" && msg.contains("invariant")),
+            "{rt:?}"
+        );
+        assert!(check_under(src, Profile::Core).is_empty());
     }
 }

@@ -1,0 +1,151 @@
+== build (native publication), check --reload, watch --reload
+scalars {"build": [0, []], "reload": [0, ""], "session": "FAIL timeout:                (A,) |  | error: aborting due to 2 previous errors |  | For more information about this error, try `rustc --explain E0277`. | "}
+struct {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 19bac457a019)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 27], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+enum {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 7a345e87d2b9)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 14], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+tuple {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema e0609582106a)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 13], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+array {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 996a1ba9da96)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 13], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+string {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 93ba399214c5)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 14], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+vec-scalar {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 31782582c6dc)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 11], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+vec-string {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 22916d3850bb)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 14], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+vec-struct {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 42ae4b631176)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 16], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+option {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 860e2d753f3d)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 9], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+result {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema ad0e1600bf09)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 9], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+nested {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema b4ebf8c077fb)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 29], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+map {"build": [0, []], "reload": [1, "error[E-HR-STATE-RESOURCE]: the state may not hold the resource `Map`: it does not survive a reload"]}
+arena {"build": [0, []], "reload": [1, "error[E-HR-STATE-RESOURCE]: the state may not hold the resource `Arena`: it does not survive a reload"]}
+generic {"build": [0, []], "reload": [1, "error[E-HR-STATE-TYPE]: the state may not contain the type `G`"]}
+ref-static {"build": [1, ["error[E-UNSUPPORTED-TOKEN]: lifetime parameters (`'a`) are not supported in Ravum Core 1.0"]], "reload": [1, "error[E-UNSUPPORTED-TOKEN]: lifetime parameters (`'a`) are not supported in Ravum Core 1.0"]}
+recursive {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 4a1a3dedd72d)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 12], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+channel {"build": [1, ["error[E-RES-UNKNOWN]: unknown name `Channel`"]], "reload": [1, "error[E-RES-UNKNOWN]: unknown name `Channel`"]}
+tcp-listener {"build": [0, []], "reload": [1, "error[E-HR-STATE-RESOURCE]: the state may not hold the resource `TcpListener`: it does not survive a reload"]}
+join-handle {"build": [0, []], "reload": [1, "error[E-HR-STATE-RESOURCE]: the state may not hold the resource `JoinHandle`: it does not survive a reload"]}
+large-array {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema cf08281358cd)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 10007], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+i32-f32-bool-arrays {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 190548e4bef9)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 56], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+i64-field {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 871861edc43c)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 6], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+enum-scalar {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema c6ad6854beed)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 12], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+option-scalar {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema ec2602bb354f)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 7], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+result-scalar {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 880646fde2b6)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 7], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+array-of-struct {"build": [0, []], "reload": [0, ""], "edit": ["same final state", ["[ravum] reload: started (state schema 4ced6f05f326)", "[ravum] reload: change detected", "[ravum] reload: applied (state kept)"], 17], "migrate": ["state preserved", ["[ravum] reload: applied (state migrated)"]]}
+== single types under watch --reload (scalars, tuple arity)
+i8 check 0 watch 0 ['[ravum] reload: final state {-1;1;}']
+u64 check 0 watch 0 ['[ravum] reload: final state {2;1;}']
+i128 check 0 watch 0 ['[ravum] reload: final state {-3;1;}']
+u128 check 0 watch 0 ['[ravum] reload: final state {3;1;}']
+isize check 0 watch 0 ['[ravum] reload: final state {1;1;}']
+usize check 0 watch 0 ['[ravum] reload: final state {1;1;}']
+f32 check 0 watch 0 ['[ravum] reload: final state {x3fc00000;1;}']
+f64 check 0 watch 0 ['[ravum] reload: final state {x4004000000000000;1;}']
+bool check 0 watch 0 ['[ravum] reload: final state {t;1;}']
+char check 0 watch 0 ['[ravum] reload: final state {"é";1;}']
+() check 0 watch 0 ['[ravum] reload: final state {u;1;}']
+Vec<char> check 0 watch 0 ['[ravum] reload: final state {[];1;}']
+Option<char> check 0 watch 0 ['[ravum] reload: final state {S"z";1;}']
+(i64,) check 0 watch 0 ['[ravum] reload: final state {(1;);1;}']
+(i64,i64) check 0 watch 0 ['[ravum] reload: final state {(1;1;);1;}']
+(i64,i64,i64,i64,i64,i64) check 0 watch 0 ['[ravum] reload: final state {(1;1;1;1;1;1;);1;}']
+(i64,i64,i64,i64,i64,i64,i64) check 0 watch 1 ['error[E0277]: the trait bound `(i64, i64, i64, i64, i64, i64, i64): RvCanon` is not satisfied', 'error[E0277]: the trait bound `(i64, i64, i64, i64, i64, i64, i64): RvCanon` is not satisfied']
+(i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64) check 0 watch 1 ["error[E0277]: `(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)` doesn't implement `Debug`", 'error[E0369]: binary operation `==` cannot be applied to type `(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)`']
+== resources
+Option<Sender<i64>> (1, 'error[E-HR-STATE-RESOURCE]: the state may not hold the resource `Sender`: it does not survive a reload')
+Option<Receiver<i64>> (1, 'error[E-HR-STATE-RESOURCE]: the state may not hold the resource `Receiver`: it does not survive a reload')
+Option<TcpStream> (1, 'error[E-HR-STATE-RESOURCE]: the state may not hold the resource `TcpStream`: it does not survive a reload')
+Option<CHandle> (1, 'error[E-HR-STATE-RESOURCE]: the state may not hold the resource `CHandle`: it does not survive a reload')
+Option<HttpRequest> (1, 'error[E-HR-STATE-RESOURCE]: the state may not hold the resource `HttpRequest`: it does not survive a reload')
+Option<Channel<i64>> (1, 'error[E-HR-STATE-RESOURCE]: the state may not hold the resource `Channel`: it does not survive a reload')
+&str (1, 'error[E-HR-STATE-RESOURCE]: the state may not hold a reference: it must be transferable (CONC-2.1)')
+&i64 (1, "error[E-OWN-REF-ESCAPE]: une référence ne peut pas être stockée dans un champ ou une charge utile d'énumération | error[E-TYP-MISMATCH]: field `v`: expected `&i64`, found `&i32`")
+== 13-tuple in a struct field, no reload involved
+12 check 0 build 0 []
+13 check 0 build 1 ['error: rustc failed:', "error[E0277]: `(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)` doesn't implement `Debug`"]
+== DSP block state (check --dsp-block, build --emit dsp-block)
+DSP scalars 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP struct 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP enum 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP tuple 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP array 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP string 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP vec-scalar 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP vec-string 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP vec-struct 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP option 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP result 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP nested 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP map 1 error[E-DSP-STATE-TYPE]: DSP state must have a finite, non-generic struct layout build None
+DSP arena 1 error[E-DSP-STATE-TYPE]: DSP state must have a finite, non-generic struct layout build None
+DSP generic 1 error[E-DSP-STATE-TYPE]: DSP state must have a finite, non-generic struct layout build None
+DSP ref-static 1 error[E-UNSUPPORTED-TOKEN]: lifetime parameters (`'a`) are not supported in Ravum Core 1.0 build None
+DSP recursive 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP channel 1 error[E-RES-UNKNOWN]: unknown name `Channel` build None
+DSP tcp-listener 1 error[E-DSP-STATE-TYPE]: DSP state must have a finite, non-generic struct layout build None
+DSP join-handle 1 error[E-DSP-STATE-TYPE]: DSP state must have a finite, non-generic struct layout build None
+DSP large-array 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP i32-f32-bool-arrays 0  build 0
+DSP i64-field 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP i128x3000 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP enum-scalar 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP option-scalar 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP result-scalar 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP array-of-struct 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP i32 0  build 0
+DSP u32 0  build 0
+DSP f64 0  build 0
+DSP bool 0  build 0
+DSP u8 1 error[E-DSP-STATE-TYPE]: DSP requires the fixed ABI 2 state or an initialized ABI 3 struct with supported scalar fields, arrays and nested structs build None
+DSP [f32;4] 0  build 0
+DSP [f32;20000] 0  build 0
+== watch --backend jit, heap state (CLI wording)
+0 [ravum] watching $G41_WORK/jitcli/src/lib.rv (backend: jit)
+[ravum] check: 0 bodies reused, 2 checked (full: first check)
+[ravum] refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature; no version active
+
+== state above 16 MiB across a reload
+[ravum] reload: applied (state kept)
+final state bytes 27000007 tail zzzzz";4;}
+     Running tests/jit_interp_probe.rs (target/release/deps/jit_interp_probe-8c2adf636076ed10)
+heap state read back: Ok([3.0, 3.0, 3.0])
+test interpreter_reads_heap_state_across_calls ... ok
+array: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 2, 3, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 2, 3, 2]] jit-migrate[pending true adopted true next 2 words 4->4]
+array-of-struct: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 2, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 2, 2]] jit-migrate[pending true adopted true next 2 words 3->3]
+enum: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+enum-scalar: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 4, 5, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 4, 5, 2]] jit-migrate[pending true adopted true next 2 words 4->4]
+i128x3000: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [7, 0, 7, 0, 7, 0]] ui[ok Value(Unit)/Value(Unit) words [7, 0, 7, 0, 7, 0]] jit-migrate[update refused: invalid IR: state larger than 4096 words cannot be migrated]
+i32-f32-bool-arrays: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [0, 0, 4294967297, 12884901890]] ui[ok Value(Unit)/Value(Unit) words [0, 0, 4294967297, 8589934594]] jit-migrate[pending true adopted true next 2 words 4->5]
+i64-field: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 2]] jit-migrate[pending true adopted true next 2 words 2->2]
+nested: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+option: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+option-scalar: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 3, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 3, 2]] jit-migrate[pending true adopted true next 2 words 3->3]
+recursive: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+result: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+result-scalar: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 140054588555267, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 3, 2]] jit-migrate[pending true adopted true next 2 words 3->3]
+scalars: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [255, 2, 18446744073709551613, 18446744073709551615, 1069547520, 9223372036854775808]] ui[ok Value(Unit)/Value(Unit) words [255, 2, 18446744073709551613, 18446744073709551615, 1069547520, 9223372036854775808]] jit-migrate[pending true adopted true next 2 words 10->10]
+string: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+struct: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 4612811918334230528, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 4612811918334230528, 2]] jit-migrate[pending true adopted true next 2 words 3->3]
+tuple: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+vec-scalar: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+vec-string: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+vec-struct: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+== library probe (jit_interp_probe.rs)
+heap state read back: Ok([3.0, 3.0, 3.0])
+array: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 2, 3, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 2, 3, 2]] jit-migrate[pending true adopted true next 2 words 4->4]
+array-of-struct: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 2, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 2, 2]] jit-migrate[pending true adopted true next 2 words 3->3]
+enum: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+enum-scalar: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 4, 5, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 4, 5, 2]] jit-migrate[pending true adopted true next 2 words 4->4]
+i128x3000: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [7, 0, 7, 0, 7, 0]] ui[ok Value(Unit)/Value(Unit) words [7, 0, 7, 0, 7, 0]] jit-migrate[update refused: invalid IR: state larger than 4096 words cannot be migrated]
+i32-f32-bool-arrays: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [0, 0, 4294967297, 12884901890]] ui[ok Value(Unit)/Value(Unit) words [0, 0, 4294967297, 8589934594]] jit-migrate[pending true adopted true next 2 words 4->5]
+i64-field: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 2]] jit-migrate[pending true adopted true next 2 words 2->2]
+nested: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+option: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+option-scalar: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 3, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 3, 2]] jit-migrate[pending true adopted true next 2 words 3->3]
+recursive: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+result: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+result-scalar: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 140054588555267, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 3, 2]] jit-migrate[pending true adopted true next 2 words 3->3]
+scalars: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [255, 2, 18446744073709551613, 18446744073709551615, 1069547520, 9223372036854775808]] ui[ok Value(Unit)/Value(Unit) words [255, 2, 18446744073709551613, 18446744073709551615, 1069547520, 9223372036854775808]] jit-migrate[pending true adopted true next 2 words 10->10]
+string: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+struct: interp[ok [1.0, 2.0]] jit-dsp[ok 1 2 swap 3 words [1, 4612811918334230528, 3]] ui[ok Value(Unit)/Value(Unit) words [1, 4612811918334230528, 2]] jit-migrate[pending true adopted true next 2 words 3->3]
+tuple: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+vec-scalar: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+vec-string: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+vec-struct: interp[ok [1.0, 2.0]] jit-dsp[refused: entry `process_sample: host-owned `State` contains a run-heap handle` changed signature] ui[refused: entry `run: host-owned `State` contains a run-heap handle` changed signature] jit-migrate[n/a]
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s

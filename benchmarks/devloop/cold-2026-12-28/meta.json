@@ -1,0 +1,27 @@
+{
+  "revisions": {
+    "base": "0fc834256cab7e2677a429d6056848cdbd10884d",
+    "dev": "af720d9d5a165da535af39c5d5f7871dd8f37d1f"
+  },
+  "compiler_sha256": {
+    "base": "d1c8159a135d94532f12426a7a78ea34b3c0e9da6055909021a1da258eba3844",
+    "dev": "93fe5f766c3ecfef01503fa96826b2e88fc8bc18c6353f54d7b939d56561a96c"
+  },
+  "ledger": "2506c892cfbba8b04038eb5b4b9ef7bf010e0f63",
+  "pairs": 8,
+  "os": "Linux",
+  "kernel": "7.0.0-44-generic",
+  "logical_cpus": 16,
+  "cpu": "AMD Ryzen 7 2700 Eight-Core Processor",
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "python": "3.14.4",
+  "max_foreign_cores": 1.0,
+  "compiler_profile": "release",
+  "program_profile": "debug",
+  "qualifying": false,
+  "programs": [
+    "hello",
+    "fib",
+    "ledger"
+  ]
+}

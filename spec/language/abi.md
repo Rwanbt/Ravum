@@ -16,7 +16,7 @@
 
 ### Pourquoi
 
-1. **Aucun besoin réel** : la seule frontière native est une **FFI minimale expérimentale** (`extern "C"` avec primitives scalaires, appelable dans `unsafe`), sans plugin, sans bibliothèque précompilée, sans registre public, et sans ABI Ravum stable. Les packages sont compilés **depuis la source** dans un seul programme ([`modules.md`](modules.md) MOD-6.6).
+1. **Aucun besoin réel** : la seule frontière native est une **FFI minimale expérimentale** (`extern "C"` avec primitives scalaires, appelable dans `unsafe`), sans plugin, sans registre public ; une bibliothèque précompilée n'entre que par `[native]`, épinglée par digest ([`modules.md`](modules.md) §5.1), et sans ABI Ravum stable. Les packages sont compilés **depuis la source** dans un seul programme ([`modules.md`](modules.md) MOD-6.6).
 2. **Le layout n'est pas observable** : sans pointeur, `size_of`, `transmute`, ni type FFI composé, aucun programme ne peut dépendre d'une disposition d'octets ([`types.md`](types.md) TYP-12). Figer un ABI n'apporterait aucune garantie utilisable et créerait une dette irréversible.
 3. **Le backend est provisoire** : la voie B (`rustc` comme générateur de code) est retenue pour cette itération, la voie C (IR propre → Cranelift) est expérimentale. Un ABI figé maintenant lierait le langage à un backend non ratifié.
 4. **Fail-closed** : un ABI implicite (« ça marche par accident ») est plus dangereux qu'une absence déclarée. L'absence est explicite et testable.
@@ -28,7 +28,7 @@
 |---|---|---|
 | ABI-2.1 | **Sémantique du source** : pour un programme accepté, le comportement observable (E/S, `panic`, code de sortie, valeurs rendues) est celui spécifié dans [`expressions.md`](expressions.md), [`stdlib.md`](stdlib.md) et [`core-machine.md`](core-machine.md). | MUST |
 | ABI-2.2 | **Déterminisme du compilateur** : mêmes sources + même configuration ⇒ mêmes diagnostics, même binaire fonctionnellement équivalent, même code Rust généré (hors commentaires de mapping si le chemin change). | MUST |
-| ABI-2.3 | **Auto-contenu** : le code généré est un **unique fichier Rust autonome**, prélude inclus, sans dépendance hors `std`, compilable par `rustc --edition 2021` (design §4). | MUST |
+| ABI-2.3 | **Auto-contenu** : le code généré est un **unique fichier Rust autonome**, prélude inclus, sans dépendance hors `std`, compilable par `rustc --edition 2021` (design §4). Seules les bibliothèques de `[native]` s'y ajoutent, à l'édition de liens (`-L native=`, `-l`). | MUST |
 | ABI-2.4 | **Auditabilité** : le code généré contient, avant chaque item/instruction, un commentaire `// rv: <fichier>:<ligne>` permettant de relier le Rust émis au source Ravum ; `--emit-rust FILE` l'écrit. | MUST |
 | ABI-2.5 | **Pas de `unsafe` généré hors frontière FFI** : pour un programme **sans `extern`**, le backend **MUST NOT** émettre de bloc `unsafe`, d'appel `unsafe`, ni de pointeur brut. Pour un programme avec `extern`, il émet **exactement** un wrapper `unsafe` par fonction `extern` (sous `deny(unsafe_code)`), et rien d'autre. | MUST |
 | ABI-2.6 | **Pas de contournement du checker** : le backend ne « répare » aucune erreur, n'insère aucune conversion implicite supplémentaire, ne réintroduit aucun effet non déclaré. | MUST |
@@ -39,6 +39,8 @@
 
 ```rv
 // POSITIF — seul contrat : la sémantique observable
+use std::io;
+
 fn main() { io::println("hello"); }        // affiche "hello\n", code 0
 ```
 
@@ -68,8 +70,11 @@ fn main() { io::println("hello"); }        // affiche "hello\n", code 0
 |---|---|---|
 | ABI-3.1 | Toute frontière native **hors** du sous-ensemble FFI minimal est refusée au parse ou à la résolution, jamais ignorée : ABI non-C, types composés/pointeurs dans une signature `extern`, attributs de linkage. | MUST |
 | ABI-3.2 | Le refus est un diagnostic explicite : `E-UNSUPPORTED-*` pour les formes syntaxiques, `E-FFI-TYPE` pour un type non FFI-sûr, avec la justification « aucune ABI stable en Core 1.0 ». | MUST |
-| ABI-3.3 | Le code généré ne contient **aucun** `extern`, `#[repr]`, ni `unsafe` **pour un programme sans `extern`** ; pour un programme avec `extern`, il contient uniquement les déclarations `extern "C"` et un bloc `unsafe` par wrapper, vérifiable par `--emit-rust` et par l'audit backend. | MUST |
-| ABI-3.4 | Les types admis à la frontière `extern "C"` sont **exactement** : `i8 i16 i32 i64`, `u8 u16 u32 u64`, `isize usize`, `f32 f64`, `bool`, `()`. `i128` et `u128` en sont **retirés** (APPROUVÉ par le responsable, 2026-11-14, décision S4) : aucune largeur C portable ne les couvre. Tout autre type — `char`, `String`, `Vec`, `&T`, `&str`, tuples, tableaux, structs/enums, `i128`, `u128` — est refusé `E-FFI-TYPE` à la résolution. | MUST |
+| ABI-3.3 | Le code généré ne contient **aucun** `extern`, `#[repr]`, ni `unsafe` **pour un programme sans `extern`** ; pour un programme avec `extern`, il contient uniquement les déclarations `extern "C"` et **un** bloc `unsafe` par wrapper (qui contient l'appel et, pour un retour `Option<String>`, la lecture de la chaîne C), vérifiable par `--emit-rust` et par l'audit backend. | MUST |
+| ABI-3.4 | Les types admis à la frontière `extern "C"` sont **exactement** : `i8 i16 i32 i64`, `u8 u16 u32 u64`, `isize usize`, `f32 f64`, `bool`, `()` et `CHandle`, en paramètre comme en retour ; en plus, `&str` en **paramètre** seulement (ABI-3.7) et `Option<String>` en **retour** seulement (ABI-3.8). `i128` et `u128` en sont **retirés** (APPROUVÉ par le responsable, 2026-11-14, décision S4) : aucune largeur C portable ne les couvre. `CHandle`, `&str` et `Option<String>` sont ajoutés par la décision D-19-4 (dépendances natives générales, [`RFC-E11-SQLITE`](../../docs/rfc/RFC-E11-SQLITE.md) NAT-3.3). Tout autre type — `char`, `String`, `Vec`, `&T` autre que `&str`, `&mut str`, tuples, tableaux, structs/enums, `Option` d'autre chose que `String`, `i128`, `u128` — est refusé `E-FFI-TYPE` à la résolution. | MUST |
+| ABI-3.6 | `CHandle` est un pointeur C **opaque** (`void *`), type du prélude et `Copy`. Le code Ravum ne peut que le recevoir d'une fonction `extern`, le passer à une autre, et le comparer au pointeur nul (`ffi::null()`, `ffi::is_null(h)`, sans effet). La validité du pointeur, sa durée de vie et sa libération sont des obligations de l'appelant, non vérifiées. | MUST |
+| ABI-3.7 | Un paramètre `&str` est passé à C comme **deux** arguments : un pointeur `const uint8_t *` vers les octets UTF-8 et leur longueur `size_t`. La chaîne n'est **pas** terminée par NUL, et un NUL intérieur fait partie des octets : il n'y a jamais de troncature. Le pointeur n'est valide que pendant l'appel. | MUST |
+| ABI-3.8 | Un retour `Option<String>` lit une chaîne C **terminée par NUL** (`const char *`) et la **copie** : `None` si le pointeur est nul ou si les octets ne sont pas de l'UTF-8 valide, jamais une substitution. La mémoire C n'est ni libérée ni conservée par Ravum. | MUST |
 | ABI-3.5 | Une fonction C qui déroule (exception C++/`longjmp`), lève un signal ou termine le processus est **hors contrat** (APPROUVÉ par le responsable, 2026-11-14, décision S4) : c'est une obligation de l'appelant, non vérifiée par la toolchain, et aucun comportement n'est spécifié vis-à-vis du hook de panic, du runner de tests ou du contrat de code de sortie. | MUST |
 
 ## 4. Contrat d'émission (backend)
@@ -86,12 +91,14 @@ codegen::generate(&CheckedProgram, GenOptions) -> Result<String, CodegenError>
 | ABI-4.4 | L'ordre d'évaluation spécifié (EXPR-1) est **préservé** : le backend ne peut pas réordonner des appels à effet, ni fusionner des opérations flottantes (pas de FMA, pas de réassociation). | MUST |
 | ABI-4.5 | Le backend **MUST** émettre les contrôles de débordement, division par zéro, décalage et bornes d'index, ou compiler avec `-C overflow-checks=on` et des accès vérifiés. Aucune optimisation ne peut les supprimer. | MUST |
 | ABI-4.6 | Le panic est un **arrêt contrôlé**, sans destructeurs : en mode `run`, hook qui imprime `panic: <msg>` puis `exit(1)` ; en mode `test`, le runner capture l'*unwind* et marque le test en échec. Le hook est installé **aussi en release** (design §3.8). | MUST |
-| ABI-4.7 | Le code généré **MUST** compiler sans avertissement bloquant ; un avertissement `rustc` est un défaut à corriger, pas à masquer (`#[allow]` interdit). | MUST |
+| ABI-4.7 | Le code généré **MUST** compiler sans avertissement bloquant. Un seul `#![allow(...)]` est permis, en tête du fichier, avec une **liste fermée** de lints : `dead_code`, `unused_variables`, `unused_mut`, `unused_assignments`, `unused_imports`, `unused_parens`, `unused_braces`, `unused_labels`, `unused_must_use`, `unused_comparisons`, `non_snake_case`, `non_camel_case_types`, `non_upper_case_globals`, `unreachable_code`, `unreachable_patterns` (ils signalent le style ou le code mort **du source Ravum**, que le checker juge seul), et `arithmetic_overflow`, `unconditional_panic` (sans eux, un débordement ou un indice hors bornes constant ferait échouer la compilation au lieu de paniquer à l'exécution, comme le spécifie [`expressions.md`](expressions.md)). Seuls autres `allow` permis : `#[allow(unsafe_code)]` local des enveloppes FFI et DSP ([`SAFETY.md`](../../docs/ffi/SAFETY.md)). Tout autre `allow` est un défaut (amendement du responsable, 2026-11-21, V2-M1). | MUST |
 | ABI-4.8 | Le temps de compilation n'est pas contractuel ; aucun chiffre n'est publié. | MUST |
 | ABI-4.9 | `--emit-rust` est un **outil d'audit**, pas une API : le contenu exact n'est pas stable et ne doit pas être parsé par des outils tiers. `--emit-ir` n'émet **pas** d'IR (la voie B n'en a pas) : c'est un **dump de faits de typage** de débogage, non stable et non contractuel (Q-ABI-4). | MUST |
 
 ```rv
 // POSITIF — source, et code généré attendu (extrait, non contractuel)
+use std::io;
+
 fn main() { io::println("ok"); }
 
 // // rv: src/main.rv:2
@@ -123,7 +130,7 @@ Aucune de ces étapes n'est franchie ; elles sont listées pour que l'absence so
 
 | ID | Règle | Niveau |
 |---|---|---|
-| ABI-5.1 | Tant que les étapes 1–6 ne sont pas faites, aucun `abi_version` n'est exposé et aucun engagement n'est pris. | MUST |
+| ABI-5.1 | Le seul ABI versionné est l'ABI DSP (`DSP_ABI_VERSION`, `DSP3_ABI_VERSION`, signature vérifiée au chargement, refus fail-closed) ; aucun autre `abi_version` n'est exposé ni promis. (Réécrite par le responsable le 2026-11-21, V2-M1.) | MUST |
 | ABI-5.2 | Un futur ABI **MUST** être versionné et refusé (`fail-closed`) en cas d'incompatibilité, jamais « meilleur effort ». | MUST |
 | ABI-5.3 | Un ABI ne peut pas être introduit sans que le layout devienne **observable** et spécifié (contradiction actuelle avec TYP-12). | MUST |
 

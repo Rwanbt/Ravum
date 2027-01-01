@@ -21,21 +21,76 @@ impl<'a> Emitter<'a> {
                 | ExprKind::Array(_)
                 | ExprKind::ArrayRepeat { .. }
                 | ExprKind::Try(_)
+                | ExprKind::Await(_)
         )
     }
 
     /// Wrap in parentheses when the expression cannot be used as a prefix or
     /// postfix operand as-is. Extra parentheses are always semantically neutral.
+    fn loop_text(&self, head: String, body: &Block, indent: usize) -> Result<String, CodegenError> {
+        self.loops.borrow_mut().labelled.push(false);
+        let body = self.block_text(indent, body);
+        let mut loops = self.loops.borrow_mut();
+        let used = loops.labelled.pop() == Some(true);
+        let text = format!("{head} {}", body?);
+        Ok(match used {
+            true => format!("'rv_loop{}: {text}", loops.labelled.len()),
+            false => text,
+        })
+    }
+
+    fn jump_text(&self, word: &str) -> String {
+        let mut loops = self.loops.borrow_mut();
+        let depth = loops.labelled.len();
+        if loops.condition != Some(depth) {
+            return word.to_string();
+        }
+        match loops.labelled.last_mut() {
+            Some(used) => {
+                *used = true;
+                format!("{word} 'rv_loop{}", depth - 1)
+            }
+            None => word.to_string(),
+        }
+    }
+
     pub(super) fn operand(&self, expr: &Expr, indent: usize) -> Result<String, CodegenError> {
         let text = self.expr(expr, indent)?;
         if Self::is_atomic(&expr.kind) {
             Ok(text)
         } else {
-            Ok(format!("({text})"))
+            Ok(enclose("(", &text, ")"))
         }
     }
 
+    /// The text of `expr`, after a marker when it is not on the line of the
+    /// text before it.
     pub(super) fn expr(&self, expr: &Expr, indent: usize) -> Result<String, CodegenError> {
+        if Self::never_panics(&expr.kind) {
+            return self.expr_text(expr, indent);
+        }
+        let mut text = self.line_change(expr.panic_point(), indent);
+        text.push_str(&self.expr_text(expr, indent)?);
+        Ok(text)
+    }
+
+    fn never_panics(kind: &ExprKind) -> bool {
+        matches!(
+            kind,
+            ExprKind::Unit
+                | ExprKind::Int { .. }
+                | ExprKind::Float { .. }
+                | ExprKind::Bool(_)
+                | ExprKind::Char(_)
+                | ExprKind::Str(_)
+                | ExprKind::SelfValue
+                | ExprKind::Path(_)
+                | ExprKind::Break
+                | ExprKind::Continue
+        )
+    }
+
+    fn expr_text(&self, expr: &Expr, indent: usize) -> Result<String, CodegenError> {
         match &expr.kind {
             ExprKind::Unit => Ok("()".to_string()),
             ExprKind::Int { value, suffix } => {
@@ -124,18 +179,18 @@ impl<'a> Emitter<'a> {
                 else_branch,
             } => self.if_text(cond, then_block, else_branch, indent),
             ExprKind::Match { scrutinee, arms } => self.match_text(scrutinee, arms, indent),
-            ExprKind::While { cond, body } => Ok(format!(
-                "while {} {}",
-                self.operand(cond, indent)?,
-                self.block_text(indent, body)?
-            )),
-            ExprKind::Loop { body } => Ok(format!("loop {}", self.block_text(indent, body)?)),
-            ExprKind::For { pat, iter, body } => Ok(format!(
-                "for {} in {} {}",
-                self.pattern(pat)?,
-                self.expr(iter, indent)?,
-                self.block_text(indent, body)?
-            )),
+            ExprKind::While { cond, body } => {
+                let depth = self.loops.borrow().labelled.len();
+                let outer = self.loops.borrow_mut().condition.replace(depth);
+                let cond = self.operand(cond, indent);
+                self.loops.borrow_mut().condition = outer;
+                self.loop_text(format!("while {}", cond?), body, indent)
+            }
+            ExprKind::Loop { body } => self.loop_text("loop".to_string(), body, indent),
+            ExprKind::For { pat, iter, body } => {
+                let head = format!("for {} in {}", self.pattern(pat)?, self.expr(iter, indent)?);
+                self.loop_text(head, body, indent)
+            }
             ExprKind::Block(block) => self.block_text(indent, block),
             ExprKind::Unsafe(block) => self.block_text(indent, block),
             ExprKind::Tuple(items) => {
@@ -163,18 +218,36 @@ impl<'a> Emitter<'a> {
             )),
             ExprKind::StructLit { path, fields } => {
                 let base = self.struct_literal_path(path)?;
-                if fields.is_empty() {
-                    return Ok(format!("{base} {{}}"));
+                let phantom = match self.facts().resolutions.get(&path.id) {
+                    Some(Resolution::Item { item }) => self.unmentioned_params(*item).is_some(),
+                    _ => false,
+                };
+                let lit = if fields.is_empty() && phantom {
+                    format!("{base} {{ rv_phantom: std::marker::PhantomData }}")
+                } else if fields.is_empty() {
+                    format!("{base} {{}}")
+                } else {
+                    let mut rendered = Vec::new();
+                    for field in fields {
+                        rendered.push(format!(
+                            "{}: {}",
+                            mangle_ident(&field.name.name),
+                            self.expr(&field.value, indent)?
+                        ));
+                    }
+                    format!("{base} {{ {} }}", rendered.join(", "))
+                };
+                // RFC-INVARIANTS-1 (INV-2): a constructed value is checked.
+                if let Some(Resolution::Item { item }) = self.facts().resolutions.get(&path.id) {
+                    let checks = self.invariant_checks(*item, "rv_inv_v");
+                    if !checks.is_empty() {
+                        let line = self.line_change(expr.span, indent);
+                        return Ok(format!(
+                            "{{ let rv_inv_v = {lit}; {line}{checks}rv_inv_v }}"
+                        ));
+                    }
                 }
-                let mut rendered = Vec::new();
-                for field in fields {
-                    rendered.push(format!(
-                        "{}: {}",
-                        mangle_ident(&field.name.name),
-                        self.expr(&field.value, indent)?
-                    ));
-                }
-                Ok(format!("{base} {{ {} }}", rendered.join(", ")))
+                Ok(lit)
             }
             ExprKind::Range {
                 start,
@@ -194,12 +267,13 @@ impl<'a> Emitter<'a> {
                 Ok(text)
             }
             ExprKind::Try(inner) => Ok(format!("{}?", self.operand(inner, indent)?)),
+            ExprKind::Await(inner) => Ok(format!("{}.await", self.operand(inner, indent)?)),
             ExprKind::Return(value) => match value {
                 Some(value) => Ok(format!("return {}", self.expr(value, indent)?)),
                 None => Ok("return".to_string()),
             },
-            ExprKind::Break => Ok("break".to_string()),
-            ExprKind::Continue => Ok("continue".to_string()),
+            ExprKind::Break => Ok(self.jump_text("break")),
+            ExprKind::Continue => Ok(self.jump_text("continue")),
         }
     }
 
@@ -283,6 +357,10 @@ impl<'a> Emitter<'a> {
             text.push_str(&body);
             text.push_str(",\n");
         }
+        if let Some(arm) = self.phantom_arm() {
+            text.push_str(&indent_text(indent + 2));
+            text.push_str(arm);
+        }
         text.push_str(&indent_text(indent + 1));
         text.push_str("}\n");
         text.push_str(&indent_text(indent));
@@ -305,6 +383,10 @@ impl<'a> Emitter<'a> {
             text.push_str(" => ");
             text.push_str(&body);
             text.push_str(",\n");
+        }
+        if let Some(arm) = self.phantom_arm() {
+            text.push_str(&indent_text(indent + 1));
+            text.push_str(arm);
         }
         text.push_str(&indent_text(indent));
         text.push('}');

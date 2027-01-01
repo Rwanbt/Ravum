@@ -7,15 +7,25 @@ use crate::json;
 use crate::pipeline::{self, AnalysisTimings, Frontend};
 use crate::util;
 
+#[allow(clippy::too_many_arguments)] // one parameter per CLI flag, passed through unchanged
 pub fn run(
     path: &Path,
     json_output: bool,
+    sarif: bool,
     profile: Profile,
     locked: bool,
     request_timings: bool,
     rt_entry: Option<&str>,
+    reload: bool,
+    dsp_block: bool,
+    request_facts: bool,
 ) -> i32 {
-    let (frontend, timings) = if request_timings {
+    let (mut frontend, timings) = if dsp_block {
+        (
+            pipeline::analyze_dsp(path, locked).0,
+            AnalysisTimings::default(),
+        )
+    } else if request_timings {
         pipeline::analyze_entry_with_timings(path, profile, locked, rt_entry)
     } else {
         (
@@ -23,9 +33,19 @@ pub fn run(
             AnalysisTimings::default(),
         )
     };
+    if reload {
+        let _ = pipeline::reload_contract(&mut frontend);
+    }
     let success = frontend.success();
 
-    if json_output {
+    if sarif {
+        let diagnostics = json::diagnostics(frontend.diags.as_slice(), &frontend.pkg.sources);
+        let contracts = frontend
+            .checked
+            .as_ref()
+            .and_then(|c| json::contracts(c, &frontend.pkg.sources));
+        println!("{}", json::sarif(&diagnostics, contracts.as_deref()));
+    } else if json_output {
         let diagnostics = json::diagnostics(frontend.diags.as_slice(), &frontend.pkg.sources);
         let summary = pipeline::base_summary(&frontend, profile);
         let meta = json::ReportMeta {
@@ -48,7 +68,7 @@ pub fn run(
             dependencies_digest: Some(frontend.pkg.dependencies_digest.clone()),
             lockfile_stale: lockfile_stale(&frontend),
         };
-        let envelope = json::envelope_with_timings(
+        let mut envelope = json::envelope_with_timings(
             meta,
             diagnostics,
             summary,
@@ -58,6 +78,16 @@ pub fn run(
                 None
             },
         );
+        envelope.contracts = frontend
+            .checked
+            .as_ref()
+            .and_then(|c| json::contracts(c, &frontend.pkg.sources));
+        if request_facts {
+            envelope.facts = frontend
+                .checked
+                .as_ref()
+                .map(|c| json::facts(c, &frontend.pkg.sources));
+        }
         json::print(&envelope);
     } else {
         print_human(&frontend, profile);

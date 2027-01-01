@@ -1,0 +1,9 @@
+use std::io;
+use std::net;
+
+fn main() -> Result<(), Error> effects(io, net, alloc) {
+    let listener = net::listen("127.0.0.1:0")?;
+    let port = net::local_port(&listener);
+    io::println(&port.to_string());
+    Ok(())
+}

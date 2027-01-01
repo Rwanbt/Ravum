@@ -1,0 +1,6 @@
+fn main() {
+    let a: i32 = missing;
+    let b = a + 1;
+    let c = b * 2;
+    let d: i32 = c + a;
+}

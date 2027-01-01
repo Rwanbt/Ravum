@@ -1,0 +1,8 @@
+use std::env;
+
+fn f() effects(io) {
+    let _a = env::args();
+}
+fn main() {
+    f();
+}

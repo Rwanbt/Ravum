@@ -1,0 +1,8 @@
+{
+  "id": "types/channel-future-refused",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-CONC-NOT-TRANSFERABLE"
+  ],
+  "notes": "STD-18.1 (DEC-1223-4): a channel element cannot hold a Future, including when it is inferred from send."
+}

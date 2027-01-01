@@ -4,5 +4,5 @@
   "expect_codes": [
     "E-TYP-RETURN"
   ],
-  "notes": "F-TYP-004 + EXPR-5.11/6.7/G-6.19: `loop` has type `()`, so a `loop` body cannot make a `-> !` function divergent. The program must be rejected (E-TYP-RETURN), and the diagnostic must not claim that `loop {}` completes normally."
+  "notes": "F-TYP-004 + EXPR-6.2/6.7 (DEC-1223-2): a `loop` with a `break` has type `()`, so it cannot make a `-> !` function divergent (E-TYP-RETURN)."
 }

@@ -13,7 +13,7 @@ collaboration multi-agents sur une même fixture Rust réelle :
 > Aucun token IA n'y est mesuré (aucune session DSH produite) et le temps de
 > supervision humaine n'y est pas mesuré. La campagne réelle avec subagents DSH
 > réutilise le même harnais en `--mode live` et mesure les tokens avec
-> `tools/agent-usage/usage.mjs` (voir `docs/mvp/MVP-0c-s8.md`, section 8).
+> `tools/agent-usage/usage.mjs` (voir `docs/archive/mvp/MVP-0c-s8.md`, section 8).
 
 ## Contenu
 
@@ -78,7 +78,7 @@ réelles — c'est le chemin recommandé pour la campagne IA.
 
 ## Campagne réelle (subagents IA)
 
-Procédure complète : `docs/mvp/MVP-0c-s8.md` section 8. Résumé :
+Procédure complète : `docs/archive/mvp/MVP-0c-s8.md` section 8. Résumé :
 
 ```powershell
 # 1. préparer une campagne (une stratégie x une répétition)
@@ -98,4 +98,4 @@ node benchmarks/s8-mvp0c/run.mjs --mode live --phase aggregate --campaigns C:\tm
 - échantillon restreint (3 répétitions), fixture locale, machine partagée ;
 - `cargo test` froid par répétition : le coût fixe de compilation amortit les écarts.
 
-Détails et critères pré-enregistrés : [`docs/mvp/MVP-0c-s8.md`](../../docs/mvp/MVP-0c-s8.md).
+Détails et critères pré-enregistrés : [`docs/archive/mvp/MVP-0c-s8.md`](../../docs/archive/mvp/MVP-0c-s8.md).

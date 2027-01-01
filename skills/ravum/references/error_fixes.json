@@ -1,0 +1,98 @@
+{
+  "_comment": "Données curées pour tools/gen_error_table.py. Chaque code a examples/<code>/seen.rv (émet le code) et write.rv (passe check).",
+  "entries": [
+    {
+      "code": "E-UNSUPPORTED-MACRO",
+      "check_args": [],
+      "write": "`io::println(\"…\")` avec `use std::io;` : pas de macro."
+    },
+    {
+      "code": "E-RES-UNKNOWN",
+      "check_args": [],
+      "write": "Chemin avec `::` : `io::println`, pas `io.println`."
+    },
+    {
+      "code": "E-UNSUPPORTED-CLOSURE",
+      "check_args": [],
+      "write": "Une fonction nommée, ou une boucle `for` à la place de l'adaptateur."
+    },
+    {
+      "code": "E-UNSUPPORTED-TRAIT",
+      "check_args": [],
+      "write": "Méthodes inhérentes (`impl S { … }`) ou un `enum` des variantes ; pas de trait."
+    },
+    {
+      "code": "E-UNSUPPORTED-ATTR",
+      "check_args": [],
+      "write": "Retirer l'attribut ; `test fn nom()` pour un test."
+    },
+    {
+      "code": "E-UNSUPPORTED-TUPLE-STRUCT",
+      "check_args": [],
+      "write": "Struct à champs nommés : `struct Meters { value: f64 }`."
+    },
+    {
+      "code": "E-TYP-IF-NO-ELSE",
+      "check_args": [],
+      "write": "Donner un `else` à tout `if` utilisé comme valeur."
+    },
+    {
+      "code": "E-TYP-MISMATCH",
+      "check_args": [],
+      "write": "Conversion explicite `as` : pas de promotion implicite entre entiers."
+    },
+    {
+      "code": "E-TYP-NONEXHAUSTIVE",
+      "check_args": [],
+      "write": "Couvrir chaque variante, ou finir par `_ =>`."
+    },
+    {
+      "code": "E-TYP-EQ",
+      "check_args": [],
+      "write": "Comparer par `match`/`is_some()` : `==` ne vaut que sur les scalaires et le texte."
+    },
+    {
+      "code": "E-OWN-USE-AFTER-MOVE",
+      "check_args": [],
+      "write": "Emprunter (`&s`) au lieu de déplacer, ou `.clone()` explicite."
+    },
+    {
+      "code": "E-OWN-IMMUTABLE",
+      "check_args": [],
+      "write": "Déclarer `let mut` la place modifiée."
+    },
+    {
+      "code": "E-OWN-REF-ESCAPE",
+      "check_args": [],
+      "write": "Rendre une valeur possédée (`String`), pas une référence : pas de durées de vie."
+    },
+    {
+      "code": "E-EFF-UNDECLARED",
+      "check_args": [],
+      "write": "Ajouter l'effet manquant à `effects(...)`, ou ôter `effects(...)` pour l'inférence."
+    },
+    {
+      "code": "E-EFF-PROFILE",
+      "check_args": [
+        "--profile",
+        "pure"
+      ],
+      "write": "Sous `--profile pure`, garder l'entrée sans effet : calcul seul, aucun `io`/`alloc`/`assert`."
+    },
+    {
+      "code": "E-CON-EFFECT",
+      "check_args": [],
+      "write": "Une clause ne lit que des valeurs pures ; sortir l'effet de la clause."
+    },
+    {
+      "code": "E-CON-NONCOPY",
+      "check_args": [],
+      "write": "Les clauses ne lisent que des `Copy` : passer la longueur, pas la `String`."
+    },
+    {
+      "code": "W-OWN-UNUSED-VARIABLE",
+      "check_args": [],
+      "write": "Utiliser la variable, ou la préfixer par `_`."
+    }
+  ]
+}

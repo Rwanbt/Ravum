@@ -144,6 +144,17 @@ La CI (`mvp.yml`) appelle `scripts/demo-m4-browser.ps1 -RequireBrowser -Screensh
 aucun navigateur = échec ; le rapport JSON et les captures sont publiés en artefact
 `browser-e2e-evidence` (conservés 7 jours), y compris si l'étape échoue.
 
+## Reprise unique (`net::ERR_NO_BUFFER_SPACE`)
+
+Sur les runners Windows, le navigateur refuse parfois une requête locale avec
+`net::ERR_NO_BUFFER_SPACE`. Un scénario est alors rejoué **une fois**, sur une
+base neuve, et seulement si c'est la seule anomalie relevée par ses onglets (les
+400/401 provoqués exprès par un scénario sont tolérés). La reprise est annoncée
+dans la sortie et dans le rapport JSON (`retry`, avec la première tentative ;
+`totals.retried`). Tout autre échec échoue comme avant. La cause n'est pas
+établie. Prédicat : `lib/retry.mjs`, testé par
+`node --test apps/ravum-todo/e2e/lib/retry.test.mjs`.
+
 ## Preuves et limites
 
 Le rapport JSON (`report.json`) contient : OS, Node, `git` (branche/commit), produit et
@@ -154,7 +165,7 @@ collectées, journaux du serveur, captures.
 Ce harnais **ne couvre pas** : accessibilité, TLS/HTTPS (le serveur de démonstration ne
 l'implémente pas), multi-utilisateur concurrent, navigateurs non testés (Firefox/WebKit),
 mobile, régressions visuelles, performance, ni une qualification de production. Le
-document de mission `docs/mvp/MVP-0b-browser-e2e.md` liste les résultats réels et les
+document de mission `docs/archive/mvp/MVP-0b-browser-e2e.md` liste les résultats réels et les
 limites honnêtes.
 
 ## Défauts réels trouvés par ce harnais (MVP-0b)

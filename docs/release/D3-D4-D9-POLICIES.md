@@ -16,7 +16,7 @@
 | Tags | **aucun** (`[]`) | API GitHub `GET /tags` |
 | CI sur `5d88ecb` | **12 runs** pour ce SHA ; celui de qualification Linux a été vérifié job par job : 7 `success` + TSan `skipped` | API GitHub `GET /runs?head_sha=…` et `/runs/42936163958/jobs` |
 | CI sur `c67f17e` (passe suivante) | **12 runs de workflow** ; le run Linux `43026622427` est vert (7 `success` + TSan `skipped`), les 12 sont rapportés verts | API GitHub ; détail `docs/qualification/LINUX-QUALIFICATION.md` §11 |
-| Licence | `MIT OR Apache-2.0`, 23/23 membres | `DECISIONS_REQUIRED.md` D1 (RÉSOLUE) |
+| Licence | `MIT OR Apache-2.0`, 23/23 membres | `docs/archive/DECISIONS_REQUIRED.md` D1 (RÉSOLUE) |
 | Signature | mécanisme `ssh-keygen -Y sign` qualifié, **clé absente** | `docs/qualification/SIGNATURES.md` |
 | Audit externe | **aucun** | matrices de gates T4/T10/T12 |
 
@@ -189,7 +189,7 @@ attestation de build, ni « built from source » vérifiable indépendamment.
 **P9.6 — Qui peut signer.** Une ou deux personnes nommées, désignées par le
 responsable ; un agent prépare les hashes et vérifie, il ne détient pas la clé et
 ne signe pas. Un agent qui générerait une clé et signerait lui-même produirait
-une preuve circulaire (déjà dit dans `DECISIONS_REQUIRED.md` D9).
+une preuve circulaire (déjà dit dans `docs/archive/DECISIONS_REQUIRED.md` D9).
 
 **P9.7 — Ce qui débloque T11.** T11 reste `PARTIAL` tant que P9.3/P9.4 ne sont
 pas vrais ; le mécanisme qualifié ne suffit pas (matrice T11).

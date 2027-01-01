@@ -1,0 +1,42 @@
+use std::env;
+use std::io;
+use std::string;
+
+fn line_total(item: &str) -> Result<i64, Error> {
+    let parts = item.split(":");
+    let qty = string::parse_i64(&parts[0])?;
+    let unit = string::parse_i64(&parts[1])?;
+    Ok(qty * unit)
+}
+
+fn discount(subtotal: i64) -> i64 {
+    if subtotal > 10000 {
+        return subtotal / 10;
+    }
+    0
+}
+
+fn shipping(subtotal: i64) -> i64 {
+    if subtotal < 9500 {
+        return 500;
+    }
+    0
+}
+
+fn main() -> Result<(), Error> {
+    let args = env::args();
+    let mut subtotal: i64 = 0;
+    let mut i: usize = 1;
+    while i < args.len() {
+        subtotal = subtotal + line_total(&args[i])?;
+        i = i + 1;
+    }
+    let off = discount(subtotal);
+    let net = subtotal - off;
+    let ship = shipping(subtotal);
+    io::println(&subtotal.to_string());
+    io::println(&off.to_string());
+    io::println(&ship.to_string());
+    io::println(&(net + ship).to_string());
+    Ok(())
+}
