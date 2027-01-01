@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -304,12 +305,48 @@ class RealRepositoryTests(unittest.TestCase):
 
     def test_real_spec_is_parsed_and_report_only_passes(self) -> None:
         report = must_audit.build_report(REPO)
-        self.assertEqual(report["denominators"]["featureids"], 215)
+        self.assertEqual(report["denominators"]["featureids"], 261)
         self.assertGreaterEqual(report["denominators"]["must_statements"], 800)
-        self.assertLessEqual(report["denominators"]["must_statements"], 900)
-        self.assertEqual(report["featureid_metric"]["strict_satisfied"], 215)
+        self.assertLessEqual(report["denominators"]["must_statements"], 1000)
+        self.assertEqual(report["featureid_metric"]["strict_satisfied"], 261)
         code, _ = run([], REPO)
         self.assertEqual(code, 0)
+
+    def test_declarative_list_names_real_unmapped_rules_only(self) -> None:
+        """V2-M1: every id of tools/must_declarative.txt is a MUST rule of the
+        specification that no FeatureId reaches; `--strict` ignores them."""
+        report = must_audit.build_report(REPO)
+        listed = must_audit.read_declarative(REPO)
+        self.assertGreater(len(listed), 0)
+        self.assertFalse(
+            [p for p in report["problems"] if must_audit.DECLARATIVE_LIST in p],
+            "an id of the declarative list is not a rule of the specification",
+        )
+        by_id = {record["id"]: record for record in report["statements"]}
+        for rule_id in listed:
+            self.assertIn(rule_id, by_id, rule_id)
+            self.assertTrue(by_id[rule_id]["declarative"], rule_id)
+            self.assertEqual(by_id[rule_id]["mapping"], [], f"{rule_id} is mapped: drop it from the list")
+
+    def test_strict_fails_when_a_testable_must_loses_its_featureid(self) -> None:
+        """The CI gate: `--strict` passes on the repository and fails as soon as
+        one testable MUST is no longer cited by any FeatureId."""
+        self.assertEqual(run(["--strict"], REPO)[0], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for tree in ("spec/language", "conformance/cases"):
+                shutil.copytree(REPO / tree, root / tree)
+            (root / "tools").mkdir()
+            for name in (must_audit.DECLARATIVE_LIST, "tools/coverage_exemptions.json"):
+                if (REPO / name).is_file():
+                    shutil.copy(REPO / name, root / name)
+            features = root / "spec" / "language" / "features.md"
+            text = features.read_text(encoding="utf-8")
+            self.assertIn("STD-22.5, ", text)
+            features.write_text(text.replace("STD-22.5, ", ""), encoding="utf-8")
+            code, output = run(["--strict"], root)
+            self.assertEqual(code, 1)
+            self.assertIn("STD-22.5", output)
 
 
 if __name__ == "__main__":

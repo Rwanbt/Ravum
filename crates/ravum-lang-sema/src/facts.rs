@@ -17,6 +17,7 @@ pub enum Effect {
     Io,
     Fs,
     Net,
+    Thread,
     Alloc,
     Panic,
     Unsafe,
@@ -24,6 +25,7 @@ pub enum Effect {
     Async,
     Rt,
     Nondet,
+    Ui,
 }
 
 impl Effect {
@@ -32,6 +34,7 @@ impl Effect {
             Effect::Io => "io",
             Effect::Fs => "fs",
             Effect::Net => "net",
+            Effect::Thread => "thread",
             Effect::Alloc => "alloc",
             Effect::Panic => "panic",
             Effect::Unsafe => "unsafe",
@@ -39,6 +42,7 @@ impl Effect {
             Effect::Async => "async",
             Effect::Rt => "rt",
             Effect::Nondet => "nondet",
+            Effect::Ui => "ui",
         }
     }
 
@@ -47,6 +51,7 @@ impl Effect {
             "io" => Effect::Io,
             "fs" => Effect::Fs,
             "net" => Effect::Net,
+            "thread" => Effect::Thread,
             "alloc" => Effect::Alloc,
             "panic" => Effect::Panic,
             "unsafe" => Effect::Unsafe,
@@ -54,13 +59,15 @@ impl Effect {
             "async" => Effect::Async,
             "rt" => Effect::Rt,
             "nondet" => Effect::Nondet,
+            "ui" => Effect::Ui,
             _ => return None,
         })
     }
 
-    /// Effects that are declared but cannot be produced in Core 1.0.
+    /// Effects that are declared but cannot be produced in Core 1.0. Empty
+    /// since `async` became producible (RFC-E11-CONCURRENCY phase 2, D-19-9).
     pub fn is_unsupported(&self) -> bool {
-        matches!(self, Effect::Async | Effect::Net)
+        false
     }
 }
 
@@ -111,6 +118,12 @@ pub enum Profile {
     Core,
     Pure,
     Rt,
+    /// RFC-DETERMINISTIC-PROFILE-1: replayable execution (DET-1).
+    Det,
+    /// `det` with `--record`/`--replay` (DET-9): the journaled inputs (`fs`,
+    /// `io::read_line`, `env::var`) are allowed. Never parsed from the
+    /// command line; reported as `det`.
+    DetIo,
 }
 
 impl Profile {
@@ -119,6 +132,7 @@ impl Profile {
             "core" => Some(Profile::Core),
             "pure" => Some(Profile::Pure),
             "rt" => Some(Profile::Rt),
+            "det" => Some(Profile::Det),
             _ => None,
         }
     }
@@ -128,6 +142,7 @@ impl Profile {
             Profile::Core => "core",
             Profile::Pure => "pure",
             Profile::Rt => "rt",
+            Profile::Det | Profile::DetIo => "det",
         }
     }
 
@@ -139,6 +154,7 @@ impl Profile {
                 Effect::Io,
                 Effect::Fs,
                 Effect::Net,
+                Effect::Thread,
                 Effect::Alloc,
                 Effect::Panic,
                 Effect::Unsafe,
@@ -146,18 +162,44 @@ impl Profile {
                 Effect::Async,
                 Effect::Rt,
                 Effect::Nondet,
+                Effect::Ui,
             ])),
             Profile::Rt => Some(EffectSet::new([
                 Effect::Io,
                 Effect::Fs,
                 Effect::Net,
+                Effect::Thread,
                 Effect::Alloc,
                 Effect::Panic,
                 Effect::Unsafe,
                 Effect::Ffi,
                 Effect::Async,
                 Effect::Rt,
+                Effect::Ui,
             ])),
+            // DET-1: external inputs and native code are not replayable;
+            // `thread`, `async`, `alloc`, `panic` and `io` output are allowed.
+            // The only nondet producer, task::timeout, uses the DET-2 clock.
+            Profile::Det => Some(EffectSet::new([
+                Effect::Fs,
+                Effect::Net,
+                Effect::Unsafe,
+                Effect::Ffi,
+            ])),
+            // `net` too: its blocking and asynchronous functions are journaled
+            // (DET-9).
+            Profile::DetIo => Some(EffectSet::new([Effect::Unsafe, Effect::Ffi])),
+        }
+    }
+
+    /// Library functions refused at the entry point although their effect is
+    /// allowed: under `det` (DET-1), the `io` functions that *read* an input
+    /// the profile cannot replay. `env::args` stays allowed: the arguments
+    /// are given by the command that runs the program.
+    pub fn forbidden_calls(&self) -> &'static [&'static str] {
+        match self {
+            Profile::Det => &["std::io::read_line", "std::env::var"],
+            _ => &[],
         }
     }
 }
@@ -180,6 +222,40 @@ pub struct FnSig {
     /// no Ravum body, is callable only inside `unsafe`, and carries the `ffi`
     /// and `unsafe` effects.
     pub is_extern: bool,
+}
+
+impl FnSig {
+    /// Generic parameters that no parameter or result type names
+    /// (`fn g<T>() -> i64`). No call can infer them and no value of them can
+    /// exist, so a back end may instantiate them with any type.
+    pub fn unused_generics(&self) -> std::collections::BTreeSet<usize> {
+        fn drop_named(ty: &Type, unused: &mut std::collections::BTreeSet<usize>) {
+            match ty {
+                Type::Param { index, .. } => {
+                    unused.remove(index);
+                }
+                Type::Ref { inner, .. }
+                | Type::Slice(inner)
+                | Type::Vec(inner)
+                | Type::Option(inner)
+                | Type::Array { elem: inner, .. } => drop_named(inner, unused),
+                Type::Tuple(items) | Type::Nominal { args: items, .. } => {
+                    items.iter().for_each(|t| drop_named(t, unused))
+                }
+                Type::Result(ok, err) => {
+                    drop_named(ok, unused);
+                    drop_named(err, unused);
+                }
+                _ => {}
+            }
+        }
+        let mut unused = (0..self.generics.len()).collect();
+        for p in &self.params {
+            drop_named(&p.ty, &mut unused);
+        }
+        drop_named(&self.ret, &mut unused);
+        unused
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,9 +283,11 @@ pub struct StructInfo {
     pub generics: Vec<String>,
     pub fields: Vec<FieldInfo>,
     pub is_copy: bool,
+    /// RFC-INVARIANTS-1: `(synthetic method, clause text)` per `invariant`.
+    pub invariants: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VariantKind {
     Unit,
     Tuple,
@@ -314,6 +392,19 @@ impl FileInfo {
             Err(i) => i.saturating_sub(1) as u32 + 1,
         }
     }
+
+    /// 1-based line and 1-based **byte** column of `offset` (STD-8.1 asks for
+    /// existing coordinates only; the publication path uses the line alone
+    /// until its panic text is aligned, see UI-D29).
+    pub fn line_col_of(&self, offset: u32) -> (u32, u32) {
+        let line = self.line_of(offset);
+        let start = self
+            .line_starts
+            .get(line as usize - 1)
+            .copied()
+            .unwrap_or(0);
+        (line, offset.saturating_sub(start) + 1)
+    }
 }
 
 /// How one expression uses its value (RFC-OWN-FACTS-1).
@@ -406,8 +497,50 @@ impl OwnFacts {
     }
 }
 
+/// A function whose body an incremental driver reuses (T13 step 2): the
+/// checker skips its body and assumes these effect facts, taken from the
+/// previous check of the same, unchanged function.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReusedBody {
+    pub direct: EffectSet,
+    pub edges: Vec<NodeId>,
+    /// Imports the body used (`module index:display`), marked used again.
+    pub used_imports: Vec<String>,
+    /// The function was in `Facts::static_str_fns`.
+    pub static_str: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
+    pub(crate) snapshot: std::sync::Arc<()>,
+    /// OWN-6.8 / P1: scrutinees (expression ids) of the `match`es on a
+    /// reference, whose bindings are bounded references.
+    pub ref_matches: BTreeSet<NodeId>,
+    /// OWN-6.8 / P2: iterables (expression ids) of the `for` loops over a
+    /// borrowed `Vec` (`&v`, `&mut v`), whose items are bounded references.
+    pub ref_fors: BTreeSet<NodeId>,
+    /// T13 step 2, set by an incremental driver **before** checking: bodies
+    /// not to check again. Their facts are absent from the result, which is
+    /// then good for diagnostics only (never for code generation).
+    pub reuse_bodies: BTreeMap<NodeId, ReusedBody>,
+    /// Effects a function's own body produces (without callees), per
+    /// function: what a driver stores to reuse the body later.
+    pub direct_effects: BTreeMap<NodeId, EffectSet>,
+    /// Functions that send one of their type parameters through a channel
+    /// (STD-18.1). What their callers may pass depends on every body, so an
+    /// incremental driver checks everything when there is one.
+    pub generic_transfer_fns: BTreeSet<NodeId>,
+    /// Functions whose body asked for a similar name. The answer depends on
+    /// the searches made before it, so a driver never reuses such a body.
+    pub name_search_fns: BTreeSet<NodeId>,
+    /// Functions whose calls pass their own type parameters on. TYP-11.8 reads
+    /// these links from every body, so a driver never reuses such a body.
+    pub generic_link_fns: BTreeSet<NodeId>,
+    /// Imports each checked function body used (`module index:display`).
+    pub fn_used_imports: BTreeMap<NodeId, Vec<String>>,
+    /// Function item id → user functions it calls (the effects phase's
+    /// call graph; T19 uses it to link a contract to the tests reaching it).
+    pub call_graph: BTreeMap<NodeId, Vec<NodeId>>,
     /// Type of every expression node id.
     pub expr_types: BTreeMap<NodeId, Type>,
     /// Type of every type syntax node id (resolved `Type`).
@@ -444,6 +577,12 @@ pub struct Facts {
     /// only interprocedural provenance `own::is_static_ref` accepts; no builtin
     /// (notably `String::as_str`) is ever a member.
     pub static_str_fns: BTreeSet<NodeId>,
+    /// `thread::spawn(f, arg)` call node -> the free function `f` it runs
+    /// (RFC-E11-CONCURRENCY CONC-3.1). Its effects flow to the caller.
+    pub spawn_targets: BTreeMap<NodeId, NodeId>,
+    /// `async fn` items (RFC-E11-CONCURRENCY phase 2). Their `FnSig::ret` is
+    /// `Future<T>`; the body is checked against `T`.
+    pub async_fns: BTreeSet<NodeId>,
     /// Test functions in declaration order.
     pub test_fns: Vec<NodeId>,
     pub main_fn: Option<NodeId>,
@@ -533,15 +672,322 @@ fn source_file_info(f: &ravum_lang_syntax::span::SourceFile) -> FileInfo {
     }
 }
 
+impl Facts {
+    /// Identity of the check that produced these facts, preserved by clones.
+    /// Compare with `Arc::ptr_eq`; this is not a digest of the contents.
+    pub fn snapshot_identity(&self) -> std::sync::Arc<()> {
+        self.snapshot.clone()
+    }
+
+    /// T13 (step 3): copy into `self` the facts of `old` about the nodes
+    /// `keep` accepts (the bodies a driver reused, in files whose parse — and
+    /// so whose `NodeId`s — did not change), where `self` has none.
+    ///
+    /// Item-level facts (signatures, structs, effects, entry points…) always
+    /// come from the new check, which runs those phases on every item. Every
+    /// field is listed: a new field is a compile error here, not a silently
+    /// stale fact.
+    /// [`Self::merge_reused`] taking `old` by value: kept entries are moved,
+    /// not cloned, and the new facts are inserted into the old maps (P0-A).
+    /// Same result; `tests::owned_merge_equals_borrowed_merge` compares them.
+    /// `ranges` are the kept nodes: sorted, disjoint, inclusive.
+    pub fn merge_reused_owned(&mut self, old: Facts, ranges: &[(NodeId, NodeId)]) {
+        // `old` is the large side: drop the nodes between the kept ranges,
+        // then let the new check's facts win. Cost: the gaps, not `old`.
+        fn gaps(ranges: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
+            let mut out = Vec::new();
+            let mut from = 0;
+            for (index, &(lo, hi)) in ranges.iter().enumerate() {
+                assert!(lo <= hi && lo >= from, "ranges must be sorted and disjoint");
+                if lo > from {
+                    out.push((from, lo - 1));
+                }
+                match hi.checked_add(1) {
+                    Some(next) => from = next,
+                    None => {
+                        assert_eq!(index + 1, ranges.len(), "range after NodeId::MAX");
+                        return out;
+                    }
+                }
+            }
+            out.push((from, NodeId::MAX));
+            out
+        }
+        let gaps = gaps(ranges);
+        fn merge<V>(
+            new: &mut BTreeMap<NodeId, V>,
+            mut old: BTreeMap<NodeId, V>,
+            gaps: &[(NodeId, NodeId)],
+        ) {
+            for &(lo, hi) in gaps {
+                let doomed: Vec<NodeId> = old.range(lo..=hi).map(|(k, _)| *k).collect();
+                for k in doomed {
+                    old.remove(&k);
+                }
+            }
+            // `append` rebuilds the whole map: insert a small side instead.
+            if new.len() * 16 < old.len() {
+                old.extend(std::mem::take(new));
+            } else {
+                old.append(new);
+            }
+            *new = old;
+        }
+        fn merge_set(
+            new: &mut BTreeSet<NodeId>,
+            mut old: BTreeSet<NodeId>,
+            gaps: &[(NodeId, NodeId)],
+        ) {
+            for &(lo, hi) in gaps {
+                let doomed: Vec<NodeId> = old.range(lo..=hi).copied().collect();
+                for k in doomed {
+                    old.remove(&k);
+                }
+            }
+            if new.len() * 16 < old.len() {
+                old.extend(std::mem::take(new));
+            } else {
+                old.append(new);
+            }
+            *new = old;
+        }
+        let keep = |n: NodeId| {
+            let i = ranges.partition_point(|(lo, _)| *lo <= n);
+            i > 0 && n <= ranges[i - 1].1
+        };
+        let Facts {
+            snapshot: _,
+            ref_matches,
+            ref_fors,
+            reuse_bodies: _,
+            direct_effects: _,
+            fn_used_imports: _,
+            generic_transfer_fns: _,
+            name_search_fns: _,
+            generic_link_fns: _,
+            call_graph: _,
+            expr_types,
+            type_nodes,
+            pat_types,
+            resolutions,
+            calls,
+            methods,
+            fn_sigs: _,
+            extern_symbols: _,
+            structs: _,
+            enums: _,
+            consts: _,
+            effects: _,
+            item_paths: _,
+            module_paths: _,
+            static_str_fns: _,
+            spawn_targets,
+            async_fns: _,
+            test_fns: _,
+            main_fn: _,
+            own,
+        } = self;
+        let Facts {
+            ref_matches: old_ref_matches,
+            ref_fors: old_ref_fors,
+            expr_types: old_expr_types,
+            type_nodes: old_type_nodes,
+            pat_types: old_pat_types,
+            resolutions: old_resolutions,
+            calls: old_calls,
+            methods: old_methods,
+            spawn_targets: old_spawn_targets,
+            own: old_own,
+            ..
+        } = old;
+        merge(expr_types, old_expr_types, &gaps);
+        merge(type_nodes, old_type_nodes, &gaps);
+        merge(pat_types, old_pat_types, &gaps);
+        merge(resolutions, old_resolutions, &gaps);
+        merge(calls, old_calls, &gaps);
+        merge(methods, old_methods, &gaps);
+        merge(spawn_targets, old_spawn_targets, &gaps);
+        merge_set(ref_matches, old_ref_matches, &gaps);
+        merge_set(ref_fors, old_ref_fors, &gaps);
+        let OwnFacts {
+            use_kind,
+            place,
+            element_reinit,
+            copy_type,
+            owned_position,
+            consumed,
+            binding_identity: _,
+            bindings: _,
+        } = own;
+        let OwnFacts {
+            use_kind: old_use_kind,
+            place: old_place,
+            element_reinit: old_element_reinit,
+            copy_type: old_copy_type,
+            owned_position: old_owned_position,
+            consumed: old_consumed,
+            binding_identity: old_binding_identity,
+            bindings: old_bindings,
+        } = old_own;
+        merge(use_kind, old_use_kind, &gaps);
+        merge(place, old_place, &gaps);
+        merge_set(element_reinit, old_element_reinit, &gaps);
+        merge_set(copy_type, old_copy_type, &gaps);
+        merge_set(owned_position, old_owned_position, &gaps);
+        merge_set(consumed, old_consumed, &gaps);
+        // Re-intern each reused identity once, moving its key (no clone).
+        let mut by_id: Vec<Option<(Span, String)>> = Vec::new();
+        for (key, id) in old_bindings {
+            let i = id.0 as usize;
+            if by_id.len() <= i {
+                by_id.resize_with(i + 1, || None);
+            }
+            by_id[i] = Some(key);
+        }
+        let mut remap: Vec<Option<BindingId>> = vec![None; by_id.len()];
+        for (node, id) in old_binding_identity {
+            if !keep(node) || own.binding_identity.contains_key(&node) {
+                continue;
+            }
+            let i = id.0 as usize;
+            let new_id = match remap.get(i).copied().flatten() {
+                Some(new_id) => new_id,
+                None => {
+                    let Some((span, name)) = by_id.get_mut(i).and_then(Option::take) else {
+                        continue;
+                    };
+                    let next = BindingId(u32::try_from(own.bindings.len()).unwrap_or(u32::MAX));
+                    let new_id = *own.bindings.entry((span, name)).or_insert(next);
+                    remap[i] = Some(new_id);
+                    new_id
+                }
+            };
+            own.binding_identity.insert(node, new_id);
+        }
+    }
+
+    /// Move every source span the body facts hold (T13: facts reused across
+    /// an edit that only moved text).
+    pub fn relocate_spans(&mut self, to: impl Fn(Span) -> Span) {
+        for r in self.resolutions.values_mut() {
+            if let Resolution::Local { decl, .. } = r {
+                *decl = to(*decl);
+            }
+        }
+        for p in self.own.place.values_mut() {
+            p.binding = to(p.binding);
+        }
+        self.own.bindings = std::mem::take(&mut self.own.bindings)
+            .into_iter()
+            .map(|((decl, name), id)| ((to(decl), name), id))
+            .collect();
+    }
+
+    pub fn merge_reused(&mut self, old: &Facts, keep: impl Fn(NodeId) -> bool) {
+        fn copy<V: Clone>(
+            new: &mut BTreeMap<NodeId, V>,
+            old: &BTreeMap<NodeId, V>,
+            keep: &impl Fn(NodeId) -> bool,
+        ) {
+            for (k, v) in old {
+                if keep(*k) {
+                    new.entry(*k).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        fn copy_set(
+            new: &mut BTreeSet<NodeId>,
+            old: &BTreeSet<NodeId>,
+            keep: &impl Fn(NodeId) -> bool,
+        ) {
+            new.extend(old.iter().copied().filter(|k| keep(*k)));
+        }
+        let Facts {
+            snapshot: _,
+            ref_matches,
+            ref_fors,
+            reuse_bodies: _,
+            direct_effects: _,
+            fn_used_imports: _,
+            generic_transfer_fns: _,
+            name_search_fns: _,
+            generic_link_fns: _,
+            call_graph: _,
+            expr_types,
+            type_nodes,
+            pat_types,
+            resolutions,
+            calls,
+            methods,
+            fn_sigs: _,
+            extern_symbols: _,
+            structs: _,
+            enums: _,
+            consts: _,
+            effects: _,
+            item_paths: _,
+            module_paths: _,
+            static_str_fns: _,
+            spawn_targets,
+            async_fns: _,
+            test_fns: _,
+            main_fn: _,
+            own,
+        } = self;
+        copy(expr_types, &old.expr_types, &keep);
+        copy(type_nodes, &old.type_nodes, &keep);
+        copy(pat_types, &old.pat_types, &keep);
+        copy(resolutions, &old.resolutions, &keep);
+        copy(calls, &old.calls, &keep);
+        copy(methods, &old.methods, &keep);
+        copy(spawn_targets, &old.spawn_targets, &keep);
+        copy_set(ref_matches, &old.ref_matches, &keep);
+        copy_set(ref_fors, &old.ref_fors, &keep);
+        let OwnFacts {
+            use_kind,
+            place,
+            element_reinit,
+            copy_type,
+            owned_position,
+            consumed,
+            binding_identity,
+            bindings: _,
+        } = own;
+        copy(use_kind, &old.own.use_kind, &keep);
+        copy(place, &old.own.place, &keep);
+        copy_set(element_reinit, &old.own.element_reinit, &keep);
+        copy_set(copy_type, &old.own.copy_type, &keep);
+        copy_set(owned_position, &old.own.owned_position, &keep);
+        copy_set(consumed, &old.own.consumed, &keep);
+        // Binding identities are numbered in check order: re-intern each
+        // reused one by its (declaration span, name), which a reused body
+        // keeps (its file did not change).
+        let by_id: BTreeMap<BindingId, &(Span, String)> =
+            old.own.bindings.iter().map(|(k, v)| (*v, k)).collect();
+        let reused: Vec<(NodeId, (Span, String))> = old
+            .own
+            .binding_identity
+            .iter()
+            .filter(|(k, _)| keep(**k) && !binding_identity.contains_key(k))
+            .filter_map(|(k, id)| by_id.get(id).map(|key| (*k, (*key).clone())))
+            .collect();
+        for (node, (span, name)) in reused {
+            let id = own.intern_binding(span, &name);
+            own.binding_identity.insert(node, id);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ravum_lang_syntax::source::SourceMap;
 
-    const ALL_EFFECTS: [Effect; 10] = [
+    const ALL_EFFECTS: [Effect; 12] = [
         Effect::Io,
         Effect::Fs,
         Effect::Net,
+        Effect::Thread,
         Effect::Alloc,
         Effect::Panic,
         Effect::Unsafe,
@@ -549,6 +995,7 @@ mod tests {
         Effect::Async,
         Effect::Rt,
         Effect::Nondet,
+        Effect::Ui,
     ];
 
     /// Effect names are part of the diagnostic and JSON contract (EFF-* notes,
@@ -572,14 +1019,12 @@ mod tests {
         }
     }
 
-    /// EFF-6.x: `async` and `net` are declared but cannot be produced in
-    /// Core 1.0; every other group is producible. The split is what
-    /// `E-UNSUPPORTED-*` classification keys on.
+    /// Every effect is producible: `net` since RFC-E11-NET-HTTP (D-18-2),
+    /// `async` since RFC-E11-CONCURRENCY phase 2 (D-19-9).
     #[test]
-    fn only_async_and_net_are_unsupported() {
+    fn no_effect_is_unsupported() {
         for effect in ALL_EFFECTS {
-            let expected = matches!(effect, Effect::Async | Effect::Net);
-            assert_eq!(effect.is_unsupported(), expected, "{effect:?}");
+            assert!(!effect.is_unsupported(), "{effect:?}");
         }
     }
 
@@ -615,6 +1060,34 @@ mod tests {
         assert_eq!(EffectSet::default().difference(&base), Vec::new());
     }
 
+    /// DET-1: `det` forbids exactly the non-replayable effects, keeps
+    /// `thread`/`async`/`alloc`/`panic`/`io` output, and refuses the `io`
+    /// reads by name; the other profiles refuse no call by name.
+    #[test]
+    fn det_forbids_inputs_it_cannot_replay() {
+        let det = Profile::Det.forbidden().expect("det forbids effects");
+        for e in [Effect::Fs, Effect::Net, Effect::Unsafe, Effect::Ffi] {
+            assert!(det.contains(e), "{e:?}");
+        }
+        for e in [
+            Effect::Io,
+            Effect::Thread,
+            Effect::Async,
+            Effect::Alloc,
+            Effect::Panic,
+            Effect::Nondet,
+        ] {
+            assert!(!det.contains(e), "{e:?}");
+        }
+        assert_eq!(
+            Profile::Det.forbidden_calls(),
+            &["std::io::read_line", "std::env::var"]
+        );
+        for p in [Profile::Core, Profile::Pure, Profile::Rt] {
+            assert!(p.forbidden_calls().is_empty());
+        }
+    }
+
     /// Profile names appear in diagnostics (`profile \`pure\` forbids ...`) and
     /// on the command line; the parser is the only accepted spelling.
     #[test]
@@ -623,6 +1096,7 @@ mod tests {
             ("core", Profile::Core),
             ("pure", Profile::Pure),
             ("rt", Profile::Rt),
+            ("det", Profile::Det),
         ] {
             assert_eq!(Profile::parse(text), Some(profile));
             assert_eq!(profile.name(), text);
@@ -696,5 +1170,196 @@ mod tests {
         assert_eq!(infos[2].path, "src/late.rv");
         assert_eq!(infos[2].line_of(12), 2);
         assert_eq!(infos[0].path, "<unknown>", "a hole has no source file");
+    }
+
+    /// T13 step 3: `merge_reused` copies the body facts of the kept nodes
+    /// only, never overwrites a fact the new check already has, and
+    /// re-interns reused binding identities.
+    #[test]
+    fn merge_reused_copies_kept_body_facts_only() {
+        // One `keep` type for every call: one instantiation of the generic
+        // `merge_reused` runs every scenario.
+        const KEEP_ALL: fn(NodeId) -> bool = |_| true;
+        const KEEP_NONE: fn(NodeId) -> bool = |_| false;
+        let src = "fn f(a: i32) -> i32 {\n    let b: i32 = a + 1;\n    return b;\n}\n\n\
+            fn main() {\n    let v: Vec<i32> = Vec::new();\n    let n: usize = v.len();\n    let x: i32 = f(2);\n}\n";
+        let mut sources = SourceMap::new();
+        let file = sources.add("src/main.rv", src);
+        let parsed = ravum_lang_syntax::parser::parse_file(file, src);
+        let old = crate::check(&parsed.program, &sources, &CheckOptions::default())
+            .checked
+            .expect("the fixture must check")
+            .facts;
+        assert!(!old.expr_types.is_empty() && !old.own.binding_identity.is_empty());
+
+        // Keep everything: every body fact is copied.
+        let mut all = Facts::default();
+        all.merge_reused(&old, KEEP_ALL);
+        assert_eq!(all.expr_types, old.expr_types);
+        assert_eq!(all.type_nodes, old.type_nodes);
+        assert_eq!(all.pat_types, old.pat_types);
+        assert_eq!(all.resolutions, old.resolutions);
+        assert_eq!(all.calls, old.calls);
+        assert_eq!(all.methods, old.methods);
+        assert_eq!(all.own.use_kind, old.own.use_kind);
+        assert_eq!(all.own.place, old.own.place);
+        assert_eq!(all.own.copy_type, old.own.copy_type);
+        assert_eq!(all.own.consumed, old.own.consumed);
+        assert_eq!(
+            all.own.binding_identity.len(),
+            old.own.binding_identity.len(),
+            "every reused binding is re-interned"
+        );
+
+        // Keep nothing: nothing is copied.
+        let mut none = Facts::default();
+        none.merge_reused(&old, KEEP_NONE);
+        assert!(none.expr_types.is_empty() && none.own.binding_identity.is_empty());
+
+        // A fact the new check already has is never overwritten.
+        let (&node, _) = old.expr_types.iter().next().unwrap();
+        let mut fresh = Facts::default();
+        fresh.expr_types.insert(node, Type::Bool);
+        let (&bound, _) = old.own.binding_identity.iter().next().unwrap();
+        fresh.own.binding_identity.insert(bound, BindingId(77));
+        fresh.merge_reused(&old, KEEP_ALL);
+        assert_eq!(fresh.expr_types[&node], Type::Bool);
+        assert_eq!(fresh.own.binding_identity[&bound], BindingId(77));
+
+        // A reused identity whose declaration is unknown is not invented.
+        let mut orphan = old.clone();
+        orphan
+            .own
+            .binding_identity
+            .insert(NodeId::MAX, BindingId(u32::MAX));
+        let mut target = Facts::default();
+        target.merge_reused(&orphan, KEEP_ALL);
+        assert!(!target.own.binding_identity.contains_key(&NodeId::MAX));
+    }
+
+    #[test]
+    fn owned_merge_handles_snapshot_identity_and_shared_or_missing_bindings() {
+        use std::sync::Arc;
+        let mut old = Facts::default();
+        let identity = old.snapshot_identity();
+        assert!(Arc::ptr_eq(&identity, &old.clone().snapshot_identity()));
+        assert!(!Arc::ptr_eq(
+            &identity,
+            &Facts::default().snapshot_identity()
+        ));
+
+        // Declaration order differs from the assigned identity order.
+        let z = old.own.intern_binding(Span::dummy(), "z");
+        let a = old.own.intern_binding(Span::dummy(), "a");
+        old.own.binding_identity.insert(1, z);
+        old.own.binding_identity.insert(2, z);
+        old.own.binding_identity.insert(3, a);
+        old.own.binding_identity.insert(4, BindingId(100));
+
+        let mut expected = Facts::default();
+        expected.merge_reused(&old, |_| true);
+        let mut actual = Facts::default();
+        actual.merge_reused_owned(old, &[(0, NodeId::MAX)]);
+        assert_eq!(actual.own.binding_identity, expected.own.binding_identity);
+        assert_eq!(actual.own.bindings, expected.own.bindings);
+        assert!(!actual.own.binding_identity.contains_key(&4));
+        assert_eq!(
+            actual.own.binding_identity[&1],
+            actual.own.binding_identity[&2]
+        );
+    }
+
+    #[test]
+    fn relocating_spans_moves_every_span_the_body_facts_hold() {
+        let at = |start| Span {
+            file: 1,
+            start,
+            end: start + 1,
+        };
+        let mut facts = Facts::default();
+        facts.resolutions.insert(
+            1,
+            Resolution::Local {
+                name: "x".to_string(),
+                decl: at(0),
+                mutable: false,
+            },
+        );
+        facts.resolutions.insert(2, Resolution::Module);
+        facts.own.place.insert(
+            1,
+            OwnPlace {
+                binding: at(0),
+                steps: Vec::new(),
+            },
+        );
+        let id = facts.own.intern_binding(at(0), "x");
+        facts.relocate_spans(|s| at(s.start + 5));
+        assert!(matches!(facts.resolutions[&1], Resolution::Local { decl, .. } if decl == at(5)));
+        assert_eq!(facts.own.place[&1].binding, at(5));
+        assert_eq!(facts.own.bindings.get(&(at(5), "x".to_string())), Some(&id));
+    }
+
+    #[test]
+    fn owned_merge_rejects_malformed_ranges() {
+        for ranges in [
+            vec![(3, 2)],
+            vec![(2, 4), (4, 5)],
+            vec![(0, NodeId::MAX), (NodeId::MAX, NodeId::MAX)],
+        ] {
+            let result = std::panic::catch_unwind(|| {
+                Facts::default().merge_reused_owned(Facts::default(), &ranges);
+            });
+            assert!(result.is_err(), "{ranges:?}");
+        }
+    }
+
+    #[test]
+    fn owned_merge_equals_borrowed_merge() {
+        let src = "fn f(a: i32) -> i32 {\n    let b: i32 = a + 1;\n    return b;\n}\n\n\
+            fn main() {\n    let v: Vec<i32> = Vec::new();\n    let n: usize = v.len();\n    let x: i32 = f(2);\n}\n";
+        let mut sources = SourceMap::new();
+        let file = sources.add("src/main.rv", src);
+        let parsed = ravum_lang_syntax::parser::parse_file(file, src);
+        let old = crate::check(&parsed.program, &sources, &CheckOptions::default())
+            .checked
+            .expect("the fixture must check")
+            .facts;
+        let keys: Vec<NodeId> = old.expr_types.keys().copied().collect();
+        let (a, b, c) = (keys[1], keys[keys.len() / 2], keys[keys.len() - 2]);
+        let cases: [Vec<(NodeId, NodeId)>; 5] = [
+            vec![(0, NodeId::MAX)],
+            vec![],
+            vec![(a, b)],
+            vec![(0, a), (b, c)],
+            vec![(a, a), (c, NodeId::MAX)],
+        ];
+        for (k, ranges) in cases.iter().enumerate() {
+            let keep = |n: NodeId| ranges.iter().any(|(lo, hi)| *lo <= n && n <= *hi);
+            let mut start = Facts::default();
+            start.expr_types.insert(keys[0], Type::Bool);
+            start.expr_types.insert(b, Type::Bool);
+            let (&bound, _) = old.own.binding_identity.iter().next().unwrap();
+            start.own.binding_identity.insert(bound, BindingId(0));
+            start.own.intern_binding(Span::dummy(), "fresh");
+            start.ref_matches.insert(NodeId::MAX);
+            let mut borrowed = start.clone();
+            borrowed.merge_reused(&old, keep);
+            let mut owned = start;
+            owned.merge_reused_owned(old.clone(), ranges);
+            assert_eq!(format!("{owned:?}"), format!("{borrowed:?}"), "case #{k}");
+        }
+    }
+
+    /// The record/replay profile (`DetIo`) refuses only `unsafe` and `ffi`.
+    #[test]
+    fn det_io_allows_the_journaled_inputs() {
+        let set = Profile::DetIo.forbidden().expect("det io forbids effects");
+        assert!(set.contains(Effect::Unsafe) && set.contains(Effect::Ffi));
+        for e in [Effect::Fs, Effect::Net, Effect::Io, Effect::Nondet] {
+            assert!(!set.contains(e), "{e:?}");
+        }
+        assert!(Profile::DetIo.forbidden_calls().is_empty());
+        assert_eq!(Profile::DetIo.name(), "det");
     }
 }

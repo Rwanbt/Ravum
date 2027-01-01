@@ -1426,6 +1426,8 @@ impl Env<'_> {
         let mut command = Command::new(self.toolchain);
         command
             .args(args)
+            // Every case must really run.
+            .env("RAVUM_TEST_CACHE", "0")
             .current_dir(cwd)
             .stdin(Stdio::from(stdin_file))
             .stdout(Stdio::from(stdout_file))
@@ -1701,6 +1703,23 @@ mod tests {
         assert_eq!(
             extraction.codes.into_iter().collect::<Vec<_>>(),
             vec!["E-LEX-CHAR".to_string(), "E-PARSE-EXPECTED".to_string()]
+        );
+    }
+
+    /// COMPAT-5.2 / DIAG-7.3: the consumer ignores unknown fields (envelope
+    /// and diagnostic) and tolerates a diagnostic code it has never seen.
+    #[test]
+    fn unknown_fields_and_unknown_codes_are_tolerated() {
+        let stdout = r#"{"schema_version":1,"future_field":{"x":[1,2]},"diagnostics":[
+            {"code":"E-FUTURE-NEVER-SEEN","severity":"error","new_hint":"y","primary":{"z":1}},
+            {"code":"W-FUTURE-WARNING","severity":"warning","extra":null}
+        ],"another":true}"#;
+        let extraction = extract_codes(stdout, "");
+        assert_eq!(extraction.source, "json");
+        assert!(extraction.structured_error.is_none(), "{:?}", extraction);
+        assert_eq!(
+            extraction.codes.into_iter().collect::<Vec<_>>(),
+            vec!["E-FUTURE-NEVER-SEEN".to_string()]
         );
     }
 

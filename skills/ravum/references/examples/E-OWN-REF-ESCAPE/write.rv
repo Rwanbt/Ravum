@@ -1,0 +1,9 @@
+fn first(v: &Vec<String>) -> String {
+    v[0].clone()
+}
+
+fn main() {
+    let mut v: Vec<String> = Vec::new();
+    v.push(String::from("a"));
+    let _f = first(&v);
+}

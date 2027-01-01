@@ -1,4 +1,5 @@
 use super::*;
+use ravum_lang_syntax::ast::BinOp;
 
 // ---------------------------------------------------------------------------
 // Aides libres
@@ -77,7 +78,8 @@ pub(super) fn int_i128_fits(value: i128, ty: &Type) -> bool {
     }
     let (min_magnitude, max, signed) = int_bounds(ty);
     if signed {
-        value >= -(min_magnitude as i128) && value <= max as i128
+        // `i128`: the magnitude of the minimum is the minimum itself.
+        value >= (min_magnitude as i128).wrapping_neg() && value <= max as i128
     } else {
         value >= 0 && value as u128 <= max
     }
@@ -97,7 +99,7 @@ pub(super) fn int_literal_to_i128(value: u128, ty: &Type) -> i128 {
     }
 }
 
-pub(super) fn deref_type(ty: &Type) -> Type {
+pub(crate) fn deref_type(ty: &Type) -> Type {
     let mut current = ty.clone();
     while let Type::Ref { inner, .. } = current {
         current = *inner;
@@ -141,14 +143,39 @@ pub(super) fn is_untyped_num_literal(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn is_negative_int_literal(expr: &Expr) -> bool {
-    matches!(
-        &expr.kind,
+/// EXPR-3.4: a shift amount must be provably non-negative at compile time.
+/// That holds for an unsigned amount and for a constant integer expression
+/// (literals combined with `+ - * / %`) whose value is non-negative. Any other
+/// amount of a signed type is refused, since its sign is only known at run time.
+pub(super) fn shift_amount_refused(amount: &Expr, amount_ty: &Type) -> bool {
+    match literal_int_value(amount) {
+        Some(value) => value < 0,
+        None => amount_ty.is_signed_int(),
+    }
+}
+
+/// The value of an integer expression made only of literals, or `None`.
+/// Overflow and division by zero also give `None` (not provably constant).
+fn literal_int_value(expr: &Expr) -> Option<i128> {
+    match &expr.kind {
+        ExprKind::Int { value, .. } => i128::try_from(*value).ok(),
         ExprKind::Unary {
             op: UnOp::Neg,
             expr,
-        } if matches!(expr.kind, ExprKind::Int { .. })
-    )
+        } => literal_int_value(expr)?.checked_neg(),
+        ExprKind::Binary { op, lhs, rhs } => {
+            let (l, r) = (literal_int_value(lhs)?, literal_int_value(rhs)?);
+            match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div => l.checked_div(r),
+                BinOp::Rem => l.checked_rem(r),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn method_self_kind(ty: &Type) -> Option<MethodSelfKind> {
@@ -158,6 +185,12 @@ pub(super) fn method_self_kind(ty: &Type) -> Option<MethodSelfKind> {
         Type::Ref { inner, .. } if matches!(**inner, Type::Str) => MethodSelfKind::StrRef,
         Type::Slice(_) => MethodSelfKind::Slice,
         Type::Vec(_) => MethodSelfKind::Vec,
+        Type::Nominal { def, .. } if *def == crate::builtins::PRELUDE_MAP_DEF => {
+            MethodSelfKind::Map
+        }
+        Type::Nominal { def, .. } if *def == crate::builtins::PRELUDE_ARENA_DEF => {
+            MethodSelfKind::Arena
+        }
         Type::Option(_) => MethodSelfKind::Option,
         Type::Result(_, _) => MethodSelfKind::Result,
         Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize => {
@@ -177,6 +210,20 @@ pub(super) fn method_self_kind(ty: &Type) -> Option<MethodSelfKind> {
 pub(super) fn method_env_for(ty: &Type) -> Vec<(&'static str, Type)> {
     match ty {
         Type::Vec(elem) => vec![("Self", ty.clone()), ("T", (**elem).clone())],
+        Type::Nominal { def, args, .. }
+            if *def == crate::builtins::PRELUDE_MAP_DEF && args.len() == 2 =>
+        {
+            vec![
+                ("Self", ty.clone()),
+                ("K", args[0].clone()),
+                ("V", args[1].clone()),
+            ]
+        }
+        Type::Nominal { def, args, .. }
+            if *def == crate::builtins::PRELUDE_ARENA_DEF && args.len() == 1 =>
+        {
+            vec![("Self", ty.clone()), ("T", args[0].clone())]
+        }
         Type::Option(inner) => vec![("Self", ty.clone()), ("T", (**inner).clone())],
         Type::Result(ok, err) => vec![
             ("Self", ty.clone()),
@@ -206,7 +253,7 @@ pub(super) fn nominal_subst(world: &World, def: &NodeId, args: &[Type]) -> BTree
     subst
 }
 
-pub(super) fn substitute(ty: &Type, subst: &BTreeMap<usize, Type>) -> Type {
+pub(crate) fn substitute(ty: &Type, subst: &BTreeMap<usize, Type>) -> Type {
     match ty {
         Type::Param { index, .. } => subst.get(index).cloned().unwrap_or_else(|| ty.clone()),
         Type::Ref { mutable, inner } => Type::Ref {
@@ -252,7 +299,7 @@ pub(super) fn has_unbound_param(ty: &Type) -> bool {
 /// Résout les variables d'inférence connues ; les variables libres restent
 /// telles quelles (elles peuvent être liées plus tard).
 pub(super) fn resolve_vars_keep(vars: &[Option<Type>], ty: &Type) -> Type {
-    resolve_vars_impl(vars, ty, None, 0)
+    resolve_vars_impl(vars, ty, None, 0, &mut (MAX_TYPE_SIZE + 1))
 }
 
 /// Résout les variables d'inférence pour de bon : une variable libre devient
@@ -262,7 +309,7 @@ pub(super) fn resolve_vars_final(
     ty: &Type,
     unresolved: &mut BTreeSet<usize>,
 ) -> Type {
-    resolve_vars_impl(vars, ty, Some(unresolved), 0)
+    resolve_vars_impl(vars, ty, Some(unresolved), 0, &mut (MAX_TYPE_SIZE + 1))
 }
 
 /// Substitutes the bound inference variables of `ty`.
@@ -270,6 +317,8 @@ pub(super) fn resolve_vars_final(
 /// The structural recursion stops past [`MAX_TYPE_DEPTH`]: the part below is
 /// replaced by `Error`, which keeps the type deeper than the bound, so
 /// `finalize_inference` still reports `E-TYP-DEPTH` on it. Links between
+/// `budget` bounds the nodes built the same way (TYP-1.8): a variable bound to
+/// a type that mentions another twice doubles at each link. Links between
 /// variables are followed in a loop and do not count as a level. The occurs
 /// check (`var_occurs`) makes the chains acyclic, so a chain visits each
 /// variable at most once; a longer walk is a forged cycle and yields `Error`.
@@ -278,10 +327,12 @@ pub(super) fn resolve_vars_impl(
     ty: &Type,
     mut unresolved: Option<&mut BTreeSet<usize>>,
     depth: usize,
+    budget: &mut usize,
 ) -> Type {
-    if depth >= MAX_TYPE_DEPTH {
+    if depth >= MAX_TYPE_DEPTH || *budget == 0 {
         return Type::Error;
     }
+    *budget -= 1;
     let mut ty = ty;
     let mut links = 0;
     while let Some(index) = infer_var_index(ty) {
@@ -305,10 +356,16 @@ pub(super) fn resolve_vars_impl(
     match ty {
         Type::Ref { mutable, inner } => Type::Ref {
             mutable: *mutable,
-            inner: Box::new(resolve_vars_impl(vars, inner, unresolved, depth + 1)),
+            inner: Box::new(resolve_vars_impl(
+                vars,
+                inner,
+                unresolved,
+                depth + 1,
+                budget,
+            )),
         },
         Type::Array { elem, len } => Type::Array {
-            elem: Box::new(resolve_vars_impl(vars, elem, unresolved, depth + 1)),
+            elem: Box::new(resolve_vars_impl(vars, elem, unresolved, depth + 1, budget)),
             len: *len,
         },
         Type::Slice(inner) => Type::Slice(Box::new(resolve_vars_impl(
@@ -316,11 +373,12 @@ pub(super) fn resolve_vars_impl(
             inner,
             unresolved,
             depth + 1,
+            budget,
         ))),
         Type::Tuple(items) => Type::Tuple(
             items
                 .iter()
-                .map(|t| resolve_vars_impl(vars, t, unresolved.as_deref_mut(), depth + 1))
+                .map(|t| resolve_vars_impl(vars, t, unresolved.as_deref_mut(), depth + 1, budget))
                 .collect(),
         ),
         Type::Vec(inner) => Type::Vec(Box::new(resolve_vars_impl(
@@ -328,12 +386,14 @@ pub(super) fn resolve_vars_impl(
             inner,
             unresolved,
             depth + 1,
+            budget,
         ))),
         Type::Option(inner) => Type::Option(Box::new(resolve_vars_impl(
             vars,
             inner,
             unresolved,
             depth + 1,
+            budget,
         ))),
         Type::Result(ok, err) => Type::Result(
             Box::new(resolve_vars_impl(
@@ -341,15 +401,16 @@ pub(super) fn resolve_vars_impl(
                 ok,
                 unresolved.as_deref_mut(),
                 depth + 1,
+                budget,
             )),
-            Box::new(resolve_vars_impl(vars, err, unresolved, depth + 1)),
+            Box::new(resolve_vars_impl(vars, err, unresolved, depth + 1, budget)),
         ),
         Type::Nominal { def, name, args } => Type::Nominal {
             def: *def,
             name: name.clone(),
             args: args
                 .iter()
-                .map(|t| resolve_vars_impl(vars, t, unresolved.as_deref_mut(), depth + 1))
+                .map(|t| resolve_vars_impl(vars, t, unresolved.as_deref_mut(), depth + 1, budget))
                 .collect(),
         },
         other => other.clone(),
@@ -423,3 +484,170 @@ pub(super) fn truncate_int(value: i128, target: &Type) -> i128 {
 // of each arm, so `Some(Some(n))` was taken as covering `Some` (accepting a
 // match that rustc rejects with E0004) while a fully enumerated `(bool, bool)`
 // tuple was rejected (E-TYP-NONEXHAUSTIVE on a program rustc accepts).
+
+/// RFC-UI-LANG-1 P5 (OWN-6.14): structural clonability. `Ok(alloc)` when
+/// every component of `ty` is clonable (`alloc`: the clone may allocate,
+/// effect `alloc`); `Err(why)` names the first component that is not.
+/// Clonability is a property of the type: a *resource* of `std` or of the
+/// runtime is never clonable, and neither is anything that contains one.
+pub(crate) fn clonability(facts: &Facts, ty: &Type) -> Result<bool, String> {
+    Clonability {
+        facts,
+        active: Vec::new(),
+        done: BTreeMap::new(),
+    }
+    .of(ty)
+}
+
+struct Clonability<'a> {
+    facts: &'a Facts,
+    /// The user types being decided: a recursive type meets itself.
+    active: Vec<Type>,
+    /// The user types already found clonable. Without it, two fields of the
+    /// same type at each level make the walk exponential. A failure ends the
+    /// whole walk, so only successes are kept.
+    done: BTreeMap<Type, bool>,
+}
+
+impl Clonability<'_> {
+    fn all<'t>(&mut self, types: impl IntoIterator<Item = &'t Type>) -> Result<bool, String> {
+        let mut alloc = false;
+        for ty in types {
+            alloc |= self.of(ty)?;
+        }
+        Ok(alloc)
+    }
+
+    fn of(&mut self, ty: &Type) -> Result<bool, String> {
+        use crate::builtins as b;
+        match ty {
+            Type::String => Ok(true),
+            Type::Vec(inner) => self.of(inner).map(|_| true),
+            Type::Option(inner) | Type::Array { elem: inner, .. } => self.of(inner),
+            Type::Result(ok, err) => Ok(self.of(ok)? | self.of(err)?),
+            Type::Tuple(items) => self.all(items),
+            Type::Ref { .. } => Err(format!(
+                "`{ty}` is a reference (clone the value it points to)"
+            )),
+            Type::Param { name, .. } => Err(format!(
+                "`{name}` is a type parameter: its clonability is unknown without trait bounds"
+            )),
+            Type::Slice(_) => Err(format!("`{ty}` is a borrowed view")),
+            Type::Nominal { def, args, name } => {
+                if b::RESOURCE_DEFS.contains(def) {
+                    return Err(format!("`{name}` is a resource, never clonable"));
+                }
+                if *def == b::PRELUDE_ERROR_DEF {
+                    return Ok(true);
+                }
+                // HDL-7: a handle is a value (copied, no allocation); an arena is
+                // clonable when its elements are (a new arena identifier).
+                if *def == b::PRELUDE_HANDLE_DEF || *def == b::PRELUDE_UI_NODE_ID_DEF {
+                    return Ok(false);
+                }
+                if *def == b::PRELUDE_ARENA_DEF || *def == b::PRELUDE_MAP_DEF {
+                    self.all(args)?;
+                    return Ok(true);
+                }
+                if *def == b::PRELUDE_CHANDLE_DEF {
+                    return Ok(false);
+                }
+                if let Some(alloc) = self.done.get(ty) {
+                    return Ok(*alloc);
+                }
+                if self.active.contains(ty) {
+                    // A recursive type: its own clonability is being decided.
+                    return Ok(true);
+                }
+                if ty.exceeds_size(MAX_TYPE_SIZE) || self.active.len() >= MAX_TYPE_DEPTH {
+                    return Err(format!("`{name}` expands into too large a type"));
+                }
+                // One argument per parameter in a well-formed nominal.
+                let subst: BTreeMap<usize, Type> = args.iter().cloned().enumerate().collect();
+                let fields: Vec<(String, Type)> = if let Some(info) = self.facts.structs.get(def) {
+                    info.fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.ty.clone()))
+                        .collect()
+                } else if let Some(info) = self.facts.enums.get(def) {
+                    info.variants
+                        .iter()
+                        .flat_map(|v| {
+                            v.tuple_types
+                                .iter()
+                                .map(move |t| (v.name.clone(), t.clone()))
+                                .chain(v.fields.iter().map(|f| (f.name.clone(), f.ty.clone())))
+                        })
+                        .collect()
+                } else {
+                    return Err(format!("`{name}` has no known layout"));
+                };
+                self.active.push(ty.clone());
+                let mut alloc = false;
+                for (part, t) in fields {
+                    alloc |= self
+                        .of(&substitute(&t, &subst))
+                        .map_err(|why| format!("`{name}.{part}`: {why}"))?;
+                }
+                self.active.pop();
+                self.done.insert(ty.clone(), alloc);
+                Ok(alloc)
+            }
+            Type::Error | Type::Never => Ok(false),
+            _ => Ok(false),
+        }
+    }
+}
+
+/// Whether discarding a value of type `ty` in an `expr;` statement could
+/// silently lose an error (EXPR-5.12): it is or holds a `Result`, an `Error`, a
+/// `Future` (never run) or a type parameter. A reference loses nothing: the
+/// value stays with its owner.
+pub(super) fn may_lose_error(world: &World, facts: &Facts, ty: &Type) -> bool {
+    use crate::builtins as b;
+    let mut seen: Vec<Type> = Vec::new();
+    let mut stack = vec![(ty.clone(), 0)];
+    while let Some((ty, depth)) = stack.pop() {
+        match &ty {
+            Type::Result(..) | Type::Param { .. } => return true,
+            Type::Vec(inner) | Type::Option(inner) | Type::Array { elem: inner, .. } => {
+                stack.push(((**inner).clone(), depth));
+            }
+            Type::Tuple(items) => stack.extend(items.iter().cloned().map(|t| (t, depth))),
+            Type::Nominal { def, args, .. } => {
+                if *def == b::PRELUDE_ERROR_DEF || *def == b::PRELUDE_FUTURE_DEF {
+                    return true;
+                }
+                // A handle is a copied index: its element stays in the arena.
+                if *def == b::PRELUDE_HANDLE_DEF || seen.contains(&ty) {
+                    continue;
+                }
+                // A type that keeps growing as it expands is refused.
+                if depth >= MAX_TYPE_DEPTH || ty.exceeds_size(MAX_TYPE_SIZE) {
+                    return true;
+                }
+                seen.push(ty.clone());
+                let child = |t| (t, depth + 1);
+                let subst = nominal_subst(world, def, args);
+                if let Some(info) = facts.structs.get(def) {
+                    stack.extend(info.fields.iter().map(|f| child(substitute(&f.ty, &subst))));
+                } else if let Some(info) = facts.enums.get(def) {
+                    for variant in &info.variants {
+                        let fields = variant.fields.iter().map(|f| &f.ty);
+                        stack.extend(
+                            variant
+                                .tuple_types
+                                .iter()
+                                .chain(fields)
+                                .map(|t| child(substitute(t, &subst))),
+                        );
+                    }
+                } else {
+                    stack.extend(args.iter().cloned().map(child));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}

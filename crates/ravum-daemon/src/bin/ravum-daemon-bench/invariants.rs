@@ -266,6 +266,7 @@ pub fn run(options: &InvariantOptions) -> Result<Value, String> {
             analysis_timeout_ms: 60_000,
             toolchain_override: Some(simulated),
             auto_gc: ravum_daemon::AutoGcPolicy::default(),
+            require_sandbox: false,
         })
         .map_err(|error| format!("cannot open toolchain daemon: {error}"))?;
         let first = suite.daemon_analyze(&other, "toolchain-a", &base)?;
@@ -578,6 +579,7 @@ pub fn run(options: &InvariantOptions) -> Result<Value, String> {
             analysis_timeout_ms: 60_000,
             toolchain_override: None,
             auto_gc: ravum_daemon::AutoGcPolicy::default(),
+            require_sandbox: false,
         })
         .map_err(|error| format!("cannot open memory daemon: {error}"))?;
         let mut state = base.clone();
@@ -622,6 +624,7 @@ pub fn run(options: &InvariantOptions) -> Result<Value, String> {
             analysis_timeout_ms: 1,
             toolchain_override: None,
             auto_gc: ravum_daemon::AutoGcPolicy::default(),
+            require_sandbox: false,
         })
         .map_err(|error| format!("cannot open timeout daemon: {error}"))?;
         let report = suite.daemon_analyze(&daemon_timeout, "timeout", &base)?;

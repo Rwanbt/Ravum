@@ -39,6 +39,198 @@ pub fn error_type() -> Type {
     }
 }
 
+/// `NodeId` réservés aux types opaques de `std::net` (RFC-E11-NET-HTTP).
+pub const PRELUDE_TCP_LISTENER_DEF: NodeId = NodeId::MAX - 1;
+pub const PRELUDE_TCP_STREAM_DEF: NodeId = NodeId::MAX - 2;
+
+/// `NodeId` réservés aux types opaques génériques de `std::thread` et
+/// `std::sync` (RFC-E11-CONCURRENCY §3). Chacun prend un argument de type.
+pub const PRELUDE_JOIN_HANDLE_DEF: NodeId = NodeId::MAX - 3;
+pub const PRELUDE_CHANNEL_DEF: NodeId = NodeId::MAX - 4;
+pub const PRELUDE_SENDER_DEF: NodeId = NodeId::MAX - 5;
+pub const PRELUDE_RECEIVER_DEF: NodeId = NodeId::MAX - 6;
+
+/// `NodeId` réservé au handle C opaque `CHandle` (RFC-E11-SQLITE NAT-3.3) :
+/// un pointeur C que le code Ravum ne peut ni lire ni déréférencer, seulement
+/// recevoir d'une fonction `extern`, rendre à une autre, et comparer à nul.
+/// C'est le seul type opaque `Copy` du prélude.
+pub const PRELUDE_CHANDLE_DEF: NodeId = NodeId::MAX - 7;
+
+/// `NodeId` réservés aux types opaques de `std::http` (RFC-E11-NET-HTTP §4).
+pub const PRELUDE_HTTP_REQUEST_DEF: NodeId = NodeId::MAX - 8;
+pub const PRELUDE_HTTP_RESPONSE_DEF: NodeId = NodeId::MAX - 9;
+
+/// `NodeId` réservé au type opaque générique `Future<T>` (RFC-E11-CONCURRENCY
+/// phase 2) : la valeur rendue par l'appel d'une `async fn`.
+pub const PRELUDE_FUTURE_DEF: NodeId = NodeId::MAX - 10;
+
+/// `NodeId` réservé au type prélude `Map<K, V>` (RFC-UI-LANG-1 P3,
+/// STD-20) : une table ordonnée par l'ordre total des clés. Deux arguments
+/// de type ; `K` est un entier, `bool`, `char` ou `String`.
+pub const PRELUDE_MAP_DEF: NodeId = NodeId::MAX - 11;
+
+/// Le type `Map<K, V>`.
+pub fn map_type(k: Type, v: Type) -> Type {
+    Type::Nominal {
+        def: PRELUDE_MAP_DEF,
+        name: "Map".to_string(),
+        args: vec![k, v],
+    }
+}
+
+/// STD-20.1 : types de clés admis (ordre total défini par la spec), plus
+/// `Handle<T>` (HDL-9, RFC-UI-LANG-2, UI-D20).
+pub fn is_map_key_type(t: &Type) -> bool {
+    t.is_int() || matches!(t, Type::Bool | Type::Char | Type::String) || is_handle_type(t)
+}
+
+/// `NodeId` réservé au type prélude `Arena<T>` (RFC-UI-LANG-2, STD-21).
+pub const PRELUDE_ARENA_DEF: NodeId = NodeId::MAX - 12;
+
+/// `NodeId` réservé au type prélude `Handle<T>` (RFC-UI-LANG-2, STD-21) :
+/// valeur `Copy` opaque (arène, place, génération), jamais une référence.
+pub const PRELUDE_HANDLE_DEF: NodeId = NodeId::MAX - 13;
+
+/// `NodeId` réservé au handle générationnel opaque de `std::ui` (UI-D23).
+pub const PRELUDE_UI_NODE_ID_DEF: NodeId = NodeId::MAX - 14;
+
+/// Le type opaque `NodeId` du prélude UI.
+pub fn ui_node_id_type() -> Type {
+    opaque_type(PRELUDE_UI_NODE_ID_DEF, "NodeId")
+}
+
+pub fn is_ui_node_id_type(t: &Type) -> bool {
+    matches!(t, Type::Nominal { def, .. } if *def == PRELUDE_UI_NODE_ID_DEF)
+}
+
+/// OWN-6.8 : méthodes qui rendent une **vue d'instruction** `Option<&V>` /
+/// `Option<&mut V>` (STD-20.3, HDL-6).
+pub fn is_view_method(path: &str) -> bool {
+    matches!(
+        path,
+        "Map::get" | "Map::get_mut" | "Arena::get" | "Arena::get_mut"
+    )
+}
+
+/// Vue exclusive (`Option<&mut V>`) : la table ou l'arène est empruntée en
+/// exclusivité pendant le bras.
+pub fn is_exclusive_view_method(path: &str) -> bool {
+    matches!(path, "Map::get_mut" | "Arena::get_mut")
+}
+
+/// Le type `Arena<T>`.
+pub fn arena_type(t: Type) -> Type {
+    Type::Nominal {
+        def: PRELUDE_ARENA_DEF,
+        name: "Arena".to_string(),
+        args: vec![t],
+    }
+}
+
+/// Le type `Handle<T>`.
+pub fn handle_type(t: Type) -> Type {
+    Type::Nominal {
+        def: PRELUDE_HANDLE_DEF,
+        name: "Handle".to_string(),
+        args: vec![t],
+    }
+}
+
+pub fn is_handle_type(t: &Type) -> bool {
+    matches!(t, Type::Nominal { def, .. } if *def == PRELUDE_HANDLE_DEF)
+}
+
+pub fn is_arena_type(t: &Type) -> bool {
+    matches!(t, Type::Nominal { def, .. } if *def == PRELUDE_ARENA_DEF)
+}
+
+/// Le type `CHandle`.
+pub fn chandle_type() -> Type {
+    opaque_type(PRELUDE_CHANDLE_DEF, "CHandle")
+}
+
+/// OWN-6.14: the opaque runtime resources of the prelude. Their Rust types are
+/// neither `Clone`, `PartialEq` nor `Debug`.
+pub(crate) const RESOURCE_DEFS: &[NodeId] = &[
+    PRELUDE_TCP_LISTENER_DEF,
+    PRELUDE_TCP_STREAM_DEF,
+    PRELUDE_JOIN_HANDLE_DEF,
+    PRELUDE_CHANNEL_DEF,
+    PRELUDE_SENDER_DEF,
+    PRELUDE_RECEIVER_DEF,
+    PRELUDE_HTTP_REQUEST_DEF,
+    PRELUDE_HTTP_RESPONSE_DEF,
+    PRELUDE_FUTURE_DEF,
+];
+
+/// Types opaques génériques du prélude : nom et `NodeId` réservé.
+pub const PRELUDE_GENERIC_OPAQUES: &[(&str, NodeId)] = &[
+    ("JoinHandle", PRELUDE_JOIN_HANDLE_DEF),
+    ("Channel", PRELUDE_CHANNEL_DEF),
+    ("Sender", PRELUDE_SENDER_DEF),
+    ("Receiver", PRELUDE_RECEIVER_DEF),
+    ("Future", PRELUDE_FUTURE_DEF),
+];
+
+/// Nom Rust du prélude pour un `NodeId` réservé à un type opaque.
+pub fn prelude_opaque_name(def: NodeId) -> Option<&'static str> {
+    if def == PRELUDE_TCP_LISTENER_DEF {
+        return Some("TcpListener");
+    }
+    if def == PRELUDE_TCP_STREAM_DEF {
+        return Some("TcpStream");
+    }
+    if def == PRELUDE_CHANDLE_DEF {
+        return Some("CHandle");
+    }
+    if def == PRELUDE_HTTP_REQUEST_DEF {
+        return Some("HttpRequest");
+    }
+    if def == PRELUDE_HTTP_RESPONSE_DEF {
+        return Some("HttpResponse");
+    }
+    if def == PRELUDE_MAP_DEF {
+        return Some("Map");
+    }
+    if def == PRELUDE_ARENA_DEF {
+        return Some("Arena");
+    }
+    if def == PRELUDE_HANDLE_DEF {
+        return Some("Handle");
+    }
+    if def == PRELUDE_UI_NODE_ID_DEF {
+        return Some("NodeId");
+    }
+    PRELUDE_GENERIC_OPAQUES
+        .iter()
+        .find(|(_, id)| *id == def)
+        .map(|(name, _)| *name)
+}
+
+/// Builtins typés par une règle dédiée du checker, pas par leur ligne de
+/// table : leur signature décrit la forme, elle n'est pas analysable comme un
+/// type. `thread::spawn` prend une **fonction nommée** (STD-18.2), et Ravum n'a
+/// pas de type fonction.
+pub const SPECIAL_FORM_FNS: &[&str] = &["std::thread::spawn"];
+
+/// Type opaque générique du prélude (`JoinHandle<T>`, `Sender<T>`, ...).
+pub fn generic_opaque(name: &str, arg: Type) -> Option<Type> {
+    let (name, def) = PRELUDE_GENERIC_OPAQUES.iter().find(|(n, _)| *n == name)?;
+    Some(Type::Nominal {
+        def: *def,
+        name: (*name).to_string(),
+        args: vec![arg],
+    })
+}
+
+fn opaque_type(def: NodeId, name: &str) -> Type {
+    Type::Nominal {
+        def,
+        name: name.to_string(),
+        args: Vec::new(),
+    }
+}
+
 /// Vrai si `ty` est le type prélude `Error`.
 pub fn is_error_type(ty: &Type) -> bool {
     matches!(ty, Type::Nominal { def, .. } if *def == PRELUDE_ERROR_DEF)
@@ -46,8 +238,41 @@ pub fn is_error_type(ty: &Type) -> bool {
 
 /// Noms de types réservés par le prélude (collision = `E-RES-CONFLICT`).
 pub const PRELUDE_TYPES: &[&str] = &[
-    "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "isize", "usize", "f32",
-    "f64", "bool", "char", "String", "Vec", "Option", "Result", "Error",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "isize",
+    "usize",
+    "f32",
+    "f64",
+    "bool",
+    "char",
+    "String",
+    "Vec",
+    "Option",
+    "Result",
+    "Error",
+    "TcpListener",
+    "TcpStream",
+    "JoinHandle",
+    "Channel",
+    "Sender",
+    "Receiver",
+    "CHandle",
+    "HttpRequest",
+    "HttpResponse",
+    "Future",
+    "Map",
+    "Arena",
+    "Handle",
+    "NodeId",
 ];
 
 /// Noms de valeurs réservés par le prélude (collision = `E-RES-CONFLICT`).
@@ -63,17 +288,28 @@ pub const PRELUDE_VALUES: &[&str] = &[
 ];
 
 /// Modules accessibles sans `use` (chemins canoniques).
-pub const PRELUDE_MODULES: &[&str] = &["io", "fs", "string", "math", "env", "process", "std"];
+pub const PRELUDE_MODULES: &[&str] = &[
+    "io", "fs", "net", "thread", "sync", "task", "ffi", "http", "string", "math", "env", "process",
+    "time", "ui", "std",
+];
 
 /// Module builtin canonique (`std::io`, ...) pour un nom racine non qualifié.
 pub fn builtin_root_module(name: &str) -> Option<&'static str> {
     Some(match name {
         "io" => "std::io",
         "fs" => "std::fs",
+        "net" => "std::net",
+        "thread" => "std::thread",
+        "sync" => "std::sync",
+        "task" => "std::task",
+        "ffi" => "std::ffi",
+        "http" => "std::http",
         "string" => "std::string",
         "math" => "std::math",
         "env" => "std::env",
         "process" => "std::process",
+        "time" => "std::time",
+        "ui" => "std::ui",
         "std" => "std",
         _ => return None,
     })
@@ -84,12 +320,20 @@ pub const BUILTIN_MODULES: &[&str] = &[
     "std",
     "std::io",
     "std::fs",
+    "std::net",
+    "std::thread",
+    "std::sync",
+    "std::ffi",
+    "std::http",
+    "std::task",
     "std::string",
     "std::math",
     "std::env",
     "std::process",
+    "std::time",
     "std::panic",
     "std::mem",
+    "std::ui",
 ];
 
 /// Sous-module canonique de `parent` (ou `None`).
@@ -118,7 +362,15 @@ const IO: &[Effect] = &[Effect::Io];
 const IO_ALLOC: &[Effect] = &[Effect::Io, Effect::Alloc];
 const FS: &[Effect] = &[Effect::Fs];
 const FS_ALLOC: &[Effect] = &[Effect::Fs, Effect::Alloc];
+const NET: &[Effect] = &[Effect::Net];
+const NET_ALLOC: &[Effect] = &[Effect::Net, Effect::Alloc];
+const THREAD: &[Effect] = &[Effect::Thread];
+const ASYNC: &[Effect] = &[Effect::Async];
+const NONDET: &[Effect] = &[Effect::Nondet];
+const NET_ASYNC: &[Effect] = &[Effect::Net, Effect::Async, Effect::Alloc];
+const THREAD_ALLOC: &[Effect] = &[Effect::Thread, Effect::Alloc];
 const ALLOC: &[Effect] = &[Effect::Alloc];
+const UI_ALLOC: &[Effect] = &[Effect::Ui, Effect::Alloc];
 const PANIC: &[Effect] = &[Effect::Panic];
 const PURE: &[Effect] = &[];
 
@@ -181,11 +433,378 @@ pub static BUILTIN_FNS: &[BuiltinFnSig] = &[
         effects: FS,
     },
     BuiltinFnSig {
+        path: "std::fs::write_atomic",
+        generics: &[],
+        params: &["&str", "&str"],
+        ret: "Result<(), Error>",
+        effects: FS,
+    },
+    BuiltinFnSig {
+        path: "std::fs::append_string",
+        generics: &[],
+        params: &["&str", "&str"],
+        ret: "Result<(), Error>",
+        effects: FS,
+    },
+    BuiltinFnSig {
+        path: "std::fs::rename",
+        generics: &[],
+        params: &["&str", "&str"],
+        ret: "Result<(), Error>",
+        effects: FS,
+    },
+    BuiltinFnSig {
+        path: "std::fs::remove_file",
+        generics: &[],
+        params: &["&str"],
+        ret: "Result<(), Error>",
+        effects: FS,
+    },
+    BuiltinFnSig {
+        path: "std::fs::create_dir",
+        generics: &[],
+        params: &["&str"],
+        ret: "Result<(), Error>",
+        effects: FS,
+    },
+    BuiltinFnSig {
         path: "std::fs::exists",
         generics: &[],
         params: &["&str"],
         ret: "bool",
         effects: FS,
+    },
+    // --- std::net (RFC-E11-NET-HTTP §3) ---
+    BuiltinFnSig {
+        path: "std::net::listen",
+        generics: &[],
+        params: &["&str"],
+        ret: "Result<TcpListener, Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::net::local_port",
+        generics: &[],
+        params: &["&TcpListener"],
+        ret: "u16",
+        effects: NET,
+    },
+    BuiltinFnSig {
+        path: "std::net::accept",
+        generics: &[],
+        params: &["&TcpListener"],
+        ret: "Result<TcpStream, Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::net::connect",
+        generics: &[],
+        params: &["&str"],
+        ret: "Result<TcpStream, Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::net::connect_timeout",
+        generics: &[],
+        params: &["&str", "u64"],
+        ret: "Result<TcpStream, Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::net::set_timeout",
+        generics: &[],
+        params: &["&mut TcpStream", "u64"],
+        ret: "Result<(), Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::net::read_line",
+        generics: &[],
+        params: &["&mut TcpStream"],
+        ret: "Result<Option<String>, Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::net::read_exact",
+        generics: &[],
+        params: &["&mut TcpStream", "usize"],
+        ret: "Result<String, Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::net::write_str",
+        generics: &[],
+        params: &["&mut TcpStream", "&str"],
+        ret: "Result<(), Error>",
+        effects: NET_ALLOC,
+    },
+    // --- std::thread, std::sync (RFC-E11-CONCURRENCY §3) ---
+    // `spawn` is typed by a dedicated rule (its first argument names a free
+    // function, CONC-3.1); this row only registers the path and its effects.
+    BuiltinFnSig {
+        path: "std::thread::spawn",
+        generics: &["A", "R"],
+        params: &["fn(A) -> R", "A"],
+        ret: "JoinHandle<R>",
+        effects: THREAD_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::net::accept_async",
+        generics: &[],
+        params: &["&TcpListener"],
+        ret: "Future<Result<TcpStream, Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::net::connect_async",
+        generics: &[],
+        params: &["&str"],
+        ret: "Future<Result<TcpStream, Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::net::connect_timeout_async",
+        generics: &[],
+        params: &["&str", "u64"],
+        ret: "Future<Result<TcpStream, Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::net::read_line_async",
+        generics: &[],
+        params: &["&mut TcpStream"],
+        ret: "Future<Result<Option<String>, Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::net::write_str_async",
+        generics: &[],
+        params: &["&mut TcpStream", "&str"],
+        ret: "Future<Result<(), Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::net::read_exact_async",
+        generics: &[],
+        params: &["&mut TcpStream", "usize"],
+        ret: "Future<Result<String, Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::task::block_on",
+        generics: &["T"],
+        params: &["Future<T>"],
+        ret: "T",
+        effects: ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::task::timeout",
+        generics: &["T"],
+        params: &["u64", "Future<T>"],
+        ret: "Future<Option<T>>",
+        effects: &[Effect::Async, Effect::Alloc, Effect::Nondet],
+    },
+    BuiltinFnSig {
+        path: "std::task::spawn",
+        generics: &[],
+        params: &["Future<()>"],
+        ret: "()",
+        effects: ASYNC,
+    },
+    // RFC-ASYNC-NET-1 ANET-5: reads the monotonic clock, hence `nondet`
+    // (RFC-DETERMINISTIC-PROFILE-1 DET-2: the first producer of the effect).
+    BuiltinFnSig {
+        path: "std::task::yield_now",
+        generics: &[],
+        params: &[],
+        ret: "Future<()>",
+        effects: ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::thread::join",
+        generics: &["T"],
+        params: &["JoinHandle<T>"],
+        ret: "T",
+        effects: THREAD,
+    },
+    BuiltinFnSig {
+        path: "std::sync::channel",
+        generics: &["T"],
+        params: &[],
+        ret: "Channel<T>",
+        effects: THREAD_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::sync::sender",
+        generics: &["T"],
+        params: &["&Channel<T>"],
+        ret: "Sender<T>",
+        effects: THREAD,
+    },
+    BuiltinFnSig {
+        path: "std::sync::clone_sender",
+        generics: &["T"],
+        params: &["&Sender<T>"],
+        ret: "Sender<T>",
+        effects: THREAD,
+    },
+    BuiltinFnSig {
+        path: "std::sync::receiver",
+        generics: &["T"],
+        params: &["Channel<T>"],
+        ret: "Receiver<T>",
+        effects: THREAD,
+    },
+    BuiltinFnSig {
+        path: "std::sync::send",
+        generics: &["T"],
+        params: &["&Sender<T>", "T"],
+        ret: "bool",
+        effects: THREAD,
+    },
+    BuiltinFnSig {
+        path: "std::sync::recv",
+        generics: &["T"],
+        params: &["&Receiver<T>"],
+        ret: "Option<T>",
+        effects: THREAD,
+    },
+    // --- std::http (RFC-E11-NET-HTTP §4) ---
+    BuiltinFnSig {
+        path: "std::http::read_request_async",
+        generics: &[],
+        params: &["&mut TcpStream"],
+        ret: "Future<Result<HttpRequest, Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::http::respond_async",
+        generics: &[],
+        params: &["&mut TcpStream", "u16", "&str", "&str"],
+        ret: "Future<Result<(), Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::http::read_request",
+        generics: &[],
+        params: &["&mut TcpStream"],
+        ret: "Result<HttpRequest, Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::http::method",
+        generics: &[],
+        params: &["&HttpRequest"],
+        ret: "String",
+        effects: ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::http::path",
+        generics: &[],
+        params: &["&HttpRequest"],
+        ret: "String",
+        effects: ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::http::header",
+        generics: &[],
+        params: &["&HttpRequest", "&str"],
+        ret: "Option<String>",
+        effects: ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::http::body",
+        generics: &[],
+        params: &["&HttpRequest"],
+        ret: "String",
+        effects: ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::http::respond",
+        generics: &[],
+        params: &["&mut TcpStream", "u16", "&str", "&str"],
+        ret: "Result<(), Error>",
+        effects: NET_ALLOC,
+    },
+    // RFC-ASYNC-NET-1 ANET-2: same semantics as the blocking forms.
+    BuiltinFnSig {
+        path: "std::http::get",
+        generics: &[],
+        params: &["&str"],
+        ret: "Result<HttpResponse, Error>",
+        effects: NET_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::http::post",
+        generics: &[],
+        params: &["&str", "&str", "&str"],
+        ret: "Result<HttpResponse, Error>",
+        effects: NET_ALLOC,
+    },
+    // ANET-2 / V2-N2: the whole request runs on a runtime helper thread.
+    BuiltinFnSig {
+        path: "std::http::get_async",
+        generics: &[],
+        params: &["&str"],
+        ret: "Future<Result<HttpResponse, Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::http::post_async",
+        generics: &[],
+        params: &["&str", "&str", "&str"],
+        ret: "Future<Result<HttpResponse, Error>>",
+        effects: NET_ASYNC,
+    },
+    BuiltinFnSig {
+        path: "std::http::status",
+        generics: &[],
+        params: &["&HttpResponse"],
+        ret: "u16",
+        effects: PURE,
+    },
+    BuiltinFnSig {
+        path: "std::http::response_body",
+        generics: &[],
+        params: &["&HttpResponse"],
+        ret: "String",
+        effects: ALLOC,
+    },
+    // --- std::ffi (RFC-E11-SQLITE NAT-3.3) ---
+    BuiltinFnSig {
+        path: "std::ffi::null",
+        generics: &[],
+        params: &[],
+        ret: "CHandle",
+        effects: PURE,
+    },
+    BuiltinFnSig {
+        path: "std::ffi::is_null",
+        generics: &[],
+        params: &["CHandle"],
+        ret: "bool",
+        effects: PURE,
+    },
+    BuiltinFnSig {
+        path: "std::time::now_ms",
+        generics: &[],
+        params: &[],
+        ret: "u64",
+        effects: NONDET,
+    },
+    BuiltinFnSig {
+        path: "std::time::monotonic_ms",
+        generics: &[],
+        params: &[],
+        ret: "u64",
+        effects: NONDET,
+    },
+    BuiltinFnSig {
+        path: "std::time::sleep_ms",
+        generics: &[],
+        params: &["u64"],
+        ret: "()",
+        effects: NONDET,
     },
     BuiltinFnSig {
         path: "std::process::exit",
@@ -235,6 +854,25 @@ pub static BUILTIN_FNS: &[BuiltinFnSig] = &[
         params: &["&str"],
         ret: "String",
         effects: ALLOC,
+    },
+    // STD-7.7 (RFC-UI-LANG-1 P4): `join(parts, sep)` concatenates the parts
+    // with `sep` between consecutive ones.
+    BuiltinFnSig {
+        path: "std::string::join",
+        generics: &[],
+        params: &["&Vec<String>", "&str"],
+        ret: "String",
+        effects: ALLOC,
+    },
+    // D6 (2026-12-08): exact sum of `i64` values as `i128` (cannot
+    // overflow); publication and development hosts may parallelise it
+    // (no thread in the IR, D1b). The source operation is pure.
+    BuiltinFnSig {
+        path: "std::math::sum_i64",
+        generics: &[],
+        params: &["&Vec<i64>"],
+        ret: "i128",
+        effects: PURE,
     },
     BuiltinFnSig {
         path: "std::math::abs",
@@ -334,6 +972,91 @@ pub static BUILTIN_FNS: &[BuiltinFnSig] = &[
         ret: "f64",
         effects: PURE,
     },
+    // --- std::ui (UI-D22..UI-D25) ---
+    BuiltinFnSig {
+        path: "std::ui::node",
+        generics: &[],
+        params: &["u64"],
+        ret: "NodeId",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::retire",
+        generics: &[],
+        params: &["NodeId"],
+        ret: "bool",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_begin",
+        generics: &[],
+        params: &["NodeId"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_dir",
+        generics: &[],
+        params: &["NodeId", "u32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_len",
+        generics: &[],
+        params: &["NodeId", "u32", "u32", "f32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_style",
+        generics: &[],
+        params: &["NodeId", "u32", "f32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_style_u32",
+        generics: &[],
+        params: &["NodeId", "u32", "u32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_style3",
+        generics: &[],
+        params: &["NodeId", "u32", "f32", "f32", "f32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_cursor",
+        generics: &[],
+        params: &["NodeId", "u32"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_text",
+        generics: &[],
+        params: &["NodeId", "&str"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::emit_end",
+        generics: &[],
+        params: &["NodeId"],
+        ret: "()",
+        effects: UI_ALLOC,
+    },
+    BuiltinFnSig {
+        path: "std::ui::snapshot",
+        generics: &[],
+        params: &[],
+        ret: "String",
+        effects: UI_ALLOC,
+    },
     BuiltinFnSig {
         path: "Error::new",
         generics: &[],
@@ -403,6 +1126,12 @@ pub fn prelude_type(name: &str) -> Option<Type> {
         "char" => Type::Char,
         "String" => Type::String,
         "Error" => return Some(error_type()),
+        "TcpListener" => return Some(opaque_type(PRELUDE_TCP_LISTENER_DEF, "TcpListener")),
+        "TcpStream" => return Some(opaque_type(PRELUDE_TCP_STREAM_DEF, "TcpStream")),
+        "CHandle" => return Some(chandle_type()),
+        "HttpRequest" => return Some(opaque_type(PRELUDE_HTTP_REQUEST_DEF, "HttpRequest")),
+        "HttpResponse" => return Some(opaque_type(PRELUDE_HTTP_RESPONSE_DEF, "HttpResponse")),
+        "NodeId" => return Some(ui_node_id_type()),
         _ => return None,
     })
 }
@@ -443,6 +1172,20 @@ pub static BUILTIN_ASSOC_FNS: &[BuiltinAssocFn] = &[
         effects: ALLOC,
     },
     BuiltinAssocFn {
+        path: "Arena::new",
+        generics: &["T"],
+        params: &[],
+        ret: "Arena<T>",
+        effects: ALLOC,
+    },
+    BuiltinAssocFn {
+        path: "Map::new",
+        generics: &["K", "V"],
+        params: &[],
+        ret: "Map<K, V>",
+        effects: ALLOC,
+    },
+    BuiltinAssocFn {
         path: "Vec::new",
         generics: &["T"],
         params: &[],
@@ -477,6 +1220,8 @@ pub enum MethodSelfKind {
     StrRef,
     Slice,
     Vec,
+    Map,
+    Arena,
     Option,
     Result,
     /// Entier signé ou non signé (les entrées marquées `Int` s'appliquent aux deux).
@@ -498,7 +1243,14 @@ pub enum MethodSelfKind {
 pub fn builtin_method_takes_exclusive_receiver(kind: MethodSelfKind, name: &str) -> bool {
     match kind {
         MethodSelfKind::String => matches!(name, "push_str" | "push"),
-        MethodSelfKind::Vec => matches!(name, "push" | "pop" | "clear"),
+        MethodSelfKind::Vec => {
+            matches!(
+                name,
+                "push" | "pop" | "clear" | "sort" | "insert" | "remove"
+            )
+        }
+        MethodSelfKind::Map => matches!(name, "insert" | "remove" | "get_mut"),
+        MethodSelfKind::Arena => matches!(name, "insert" | "remove" | "get_mut"),
         _ => false,
     }
 }
@@ -530,6 +1282,8 @@ macro_rules! method {
 const STRING_KINDS: &[MethodSelfKind] = &[MethodSelfKind::String];
 const STR_KINDS: &[MethodSelfKind] = &[MethodSelfKind::StrRef];
 const VEC_KINDS: &[MethodSelfKind] = &[MethodSelfKind::Vec];
+const MAP_KINDS: &[MethodSelfKind] = &[MethodSelfKind::Map];
+const ARENA_KINDS: &[MethodSelfKind] = &[MethodSelfKind::Arena];
 const SLICE_KINDS: &[MethodSelfKind] = &[MethodSelfKind::Slice];
 const OPTION_KINDS: &[MethodSelfKind] = &[MethodSelfKind::Option];
 const RESULT_KINDS: &[MethodSelfKind] = &[MethodSelfKind::Result];
@@ -564,6 +1318,14 @@ pub static BUILTIN_METHODS: &[BuiltinMethodSig] = &[
     ),
     method!(STRING_KINDS, "push", "String::push", ["char"], "()", ALLOC),
     method!(STRING_KINDS, "clone", "String::clone", [], "String", ALLOC),
+    method!(
+        STRING_KINDS,
+        "to_string",
+        "String::to_string",
+        [],
+        "String",
+        ALLOC
+    ),
     // `trim`, `to_uppercase`, `to_lowercase` renvoient des valeurs possédées.
     method!(STRING_KINDS, "trim", "String::trim", [], "String", ALLOC),
     method!(
@@ -642,6 +1404,14 @@ pub static BUILTIN_METHODS: &[BuiltinMethodSig] = &[
     method!(STR_KINDS, "len", "str::len", [], "usize", PURE),
     method!(STR_KINDS, "is_empty", "str::is_empty", [], "bool", PURE),
     method!(STR_KINDS, "as_str", "str::as_str", [], "&str", PURE),
+    method!(
+        STR_KINDS,
+        "to_string",
+        "str::to_string",
+        [],
+        "String",
+        ALLOC
+    ),
     method!(STR_KINDS, "trim", "str::trim", [], "String", ALLOC),
     method!(
         STR_KINDS,
@@ -712,12 +1482,217 @@ pub static BUILTIN_METHODS: &[BuiltinMethodSig] = &[
     method!(SLICE_KINDS, "len", "slice::len", [], "usize", PURE),
     method!(SLICE_KINDS, "is_empty", "slice::is_empty", [], "bool", PURE),
     // --- Vec<T> ---
+    // STD-9.13..9.19 (RFC-UI-LANG-1 P4): positions are UTF-8 byte offsets.
+    method!(
+        STRING_KINDS,
+        "find",
+        "String::find",
+        ["&str"],
+        "Option<usize>",
+        PURE
+    ),
+    method!(
+        STRING_KINDS,
+        "split",
+        "String::split",
+        ["&str"],
+        "Vec<String>",
+        ALLOC
+    ),
+    method!(
+        STRING_KINDS,
+        "strip_prefix",
+        "String::strip_prefix",
+        ["&str"],
+        "Option<String>",
+        ALLOC
+    ),
+    method!(
+        STRING_KINDS,
+        "strip_suffix",
+        "String::strip_suffix",
+        ["&str"],
+        "Option<String>",
+        ALLOC
+    ),
+    method!(
+        STRING_KINDS,
+        "substring",
+        "String::substring",
+        ["usize", "usize"],
+        "String",
+        ALLOC
+    ),
+    method!(
+        STRING_KINDS,
+        "chars",
+        "String::chars",
+        [],
+        "Vec<char>",
+        ALLOC
+    ),
+    method!(
+        STRING_KINDS,
+        "is_char_boundary",
+        "String::is_char_boundary",
+        ["usize"],
+        "bool",
+        PURE
+    ),
+    method!(
+        STR_KINDS,
+        "find",
+        "str::find",
+        ["&str"],
+        "Option<usize>",
+        PURE
+    ),
+    method!(
+        STR_KINDS,
+        "split",
+        "str::split",
+        ["&str"],
+        "Vec<String>",
+        ALLOC
+    ),
+    method!(
+        STR_KINDS,
+        "strip_prefix",
+        "str::strip_prefix",
+        ["&str"],
+        "Option<String>",
+        ALLOC
+    ),
+    method!(
+        STR_KINDS,
+        "strip_suffix",
+        "str::strip_suffix",
+        ["&str"],
+        "Option<String>",
+        ALLOC
+    ),
+    method!(
+        STR_KINDS,
+        "substring",
+        "str::substring",
+        ["usize", "usize"],
+        "String",
+        ALLOC
+    ),
+    method!(STR_KINDS, "chars", "str::chars", [], "Vec<char>", ALLOC),
+    method!(
+        STR_KINDS,
+        "is_char_boundary",
+        "str::is_char_boundary",
+        ["usize"],
+        "bool",
+        PURE
+    ),
     method!(VEC_KINDS, "len", "Vec::len", [], "usize", PURE),
+    // STD-21 (RFC-UI-LANG-2): `Arena<T>`. `get` / `get_mut` rend une vue
+    // d'instruction (HDL-6, OWN-6.8) ; un handle périmé ou étranger rend
+    // `None` (HDL-2).
+    method!(ARENA_KINDS, "len", "Arena::len", [], "usize", PURE),
+    method!(ARENA_KINDS, "is_empty", "Arena::is_empty", [], "bool", PURE),
+    method!(
+        ARENA_KINDS,
+        "insert",
+        "Arena::insert",
+        ["T"],
+        "Handle<T>",
+        ALLOC
+    ),
+    method!(
+        ARENA_KINDS,
+        "contains",
+        "Arena::contains",
+        ["Handle<T>"],
+        "bool",
+        PURE
+    ),
+    method!(
+        ARENA_KINDS,
+        "get",
+        "Arena::get",
+        ["Handle<T>"],
+        "Option<&T>",
+        PURE
+    ),
+    method!(
+        ARENA_KINDS,
+        "get_mut",
+        "Arena::get_mut",
+        ["Handle<T>"],
+        "Option<&mut T>",
+        PURE
+    ),
+    method!(
+        ARENA_KINDS,
+        "remove",
+        "Arena::remove",
+        ["Handle<T>"],
+        "Option<T>",
+        PURE
+    ),
+    // STD-20 (RFC-UI-LANG-1 P3): `Map<K, V>`. `get` / `get_mut` rend une
+    // **vue d'instruction** (OWN-6.8) : bornée, jamais stockable.
+    method!(MAP_KINDS, "len", "Map::len", [], "usize", PURE),
+    method!(MAP_KINDS, "is_empty", "Map::is_empty", [], "bool", PURE),
+    method!(
+        MAP_KINDS,
+        "insert",
+        "Map::insert",
+        ["K", "V"],
+        "Option<V>",
+        ALLOC
+    ),
+    method!(
+        MAP_KINDS,
+        "remove",
+        "Map::remove",
+        ["&K"],
+        "Option<V>",
+        PURE
+    ),
+    method!(
+        MAP_KINDS,
+        "contains_key",
+        "Map::contains_key",
+        ["&K"],
+        "bool",
+        PURE
+    ),
+    method!(MAP_KINDS, "get", "Map::get", ["&K"], "Option<&V>", PURE),
+    method!(
+        MAP_KINDS,
+        "get_mut",
+        "Map::get_mut",
+        ["&K"],
+        "Option<&mut V>",
+        PURE
+    ),
     method!(VEC_KINDS, "is_empty", "Vec::is_empty", [], "bool", PURE),
     method!(VEC_KINDS, "push", "Vec::push", ["T"], "()", ALLOC),
     method!(VEC_KINDS, "pop", "Vec::pop", [], "Option<T>", PURE),
     method!(VEC_KINDS, "clear", "Vec::clear", [], "()", PURE),
+    // STD-10.9..10.12. `sort` and `contains` restrict `T` in the checker.
+    method!(VEC_KINDS, "sort", "Vec::sort", [], "()", ALLOC),
+    method!(
+        VEC_KINDS,
+        "insert",
+        "Vec::insert",
+        ["usize", "T"],
+        "()",
+        ALLOC
+    ),
+    method!(VEC_KINDS, "remove", "Vec::remove", ["usize"], "T", PURE),
+    method!(VEC_KINDS, "contains", "Vec::contains", ["&T"], "bool", PURE),
     method!(VEC_KINDS, "clone", "Vec::clone", [], "Vec<T>", ALLOC),
+    // OWN-6.14: structural clones, resolved by the checker (no receiver kind:
+    // never found by name lookup). `Clone::copy` is the clone of a type
+    // without heap component, which allocates nothing.
+    method!(&[], "clone", "Clone::clone", [], "Self", ALLOC),
+    method!(&[], "clone", "Clone::copy", [], "Self", &[]),
     method!(VEC_KINDS, "as_slice", "Vec::as_slice", [], "&[T]", PURE),
     // --- Option<T> ---
     method!(OPTION_KINDS, "is_some", "Option::is_some", [], "bool", PURE),
@@ -918,6 +1893,14 @@ pub fn builtin_method(kind: MethodSelfKind, name: &str) -> Option<&'static Built
         .find(|m| m.name == name && m.kinds.iter().any(|k| kind_accepts(*k, kind)))
 }
 
+/// Names of the builtin methods of a receiver kind.
+pub fn builtin_method_names(kind: MethodSelfKind) -> impl Iterator<Item = &'static str> {
+    BUILTIN_METHODS
+        .iter()
+        .filter(move |m| m.kinds.iter().any(|k| kind_accepts(*k, kind)))
+        .map(|m| m.name)
+}
+
 fn kind_accepts(entry: MethodSelfKind, receiver: MethodSelfKind) -> bool {
     if entry == receiver {
         return true;
@@ -980,6 +1963,31 @@ pub fn type_from_str(text: &str, env: &[(&str, Type)]) -> Option<Type> {
             items.push(type_from_str(part, env)?);
         }
         return Some(Type::Tuple(items));
+    }
+    if let Some(inner) = t.strip_prefix("Map<").and_then(|s| s.strip_suffix('>')) {
+        let parts = split_top_level(inner, ',')?;
+        if parts.len() != 2 {
+            return None;
+        }
+        return Some(map_type(
+            type_from_str(parts[0], env)?,
+            type_from_str(parts[1], env)?,
+        ));
+    }
+    if let Some(inner) = t.strip_prefix("Arena<").and_then(|s| s.strip_suffix('>')) {
+        return Some(arena_type(type_from_str(inner, env)?));
+    }
+    if let Some(inner) = t.strip_prefix("Handle<").and_then(|s| s.strip_suffix('>')) {
+        return Some(handle_type(type_from_str(inner, env)?));
+    }
+    for (name, _) in PRELUDE_GENERIC_OPAQUES {
+        if let Some(inner) = t
+            .strip_prefix(*name)
+            .and_then(|s| s.strip_prefix('<'))
+            .and_then(|s| s.strip_suffix('>'))
+        {
+            return generic_opaque(name, type_from_str(inner, env)?);
+        }
     }
     for (prefix, wrap) in [("Vec<", 0usize), ("Option<", 1usize), ("Result<", 2usize)] {
         if let Some(inner) = t.strip_prefix(prefix).and_then(|s| s.strip_suffix('>')) {
@@ -1112,9 +2120,60 @@ mod tests {
         }
     }
 
+    /// Every opaque prelude type resolves by name, carries its reserved id,
+    /// and maps back to the same Rust name; the reserved ids are distinct.
+    #[test]
+    fn every_opaque_prelude_type_round_trips() {
+        let plain = [
+            ("TcpListener", PRELUDE_TCP_LISTENER_DEF),
+            ("TcpStream", PRELUDE_TCP_STREAM_DEF),
+            ("CHandle", PRELUDE_CHANDLE_DEF),
+            ("HttpRequest", PRELUDE_HTTP_REQUEST_DEF),
+            ("HttpResponse", PRELUDE_HTTP_RESPONSE_DEF),
+            ("NodeId", PRELUDE_UI_NODE_ID_DEF),
+        ];
+        let mut ids = vec![PRELUDE_ERROR_DEF];
+        for (name, def) in plain {
+            assert!(PRELUDE_TYPES.contains(&name), "{name}");
+            assert_eq!(
+                prelude_type(name),
+                Some(Type::Nominal {
+                    def,
+                    name: name.to_string(),
+                    args: Vec::new(),
+                }),
+                "{name}"
+            );
+            assert_eq!(prelude_opaque_name(def), Some(name));
+            ids.push(def);
+        }
+        for (name, def) in PRELUDE_GENERIC_OPAQUES {
+            assert!(PRELUDE_TYPES.contains(name), "{name}");
+            assert_eq!(prelude_opaque_name(*def), Some(*name));
+            let ty = generic_opaque(name, Type::I64).expect(name);
+            assert!(
+                matches!(ty, Type::Nominal { def: d, ref args, .. } if d == *def && args == &vec![Type::I64])
+            );
+            ids.push(*def);
+        }
+        assert_eq!(generic_opaque("Vec", Type::I64), None);
+        assert_eq!(prelude_opaque_name(0), None);
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "reserved ids must be distinct");
+        assert_eq!(chandle_type(), prelude_type("CHandle").unwrap());
+    }
+
     #[test]
     fn every_builtin_fn_parses() {
+        assert_eq!(SPECIAL_FORM_FNS, &["std::thread::spawn"]);
         for sig in BUILTIN_FNS {
+            if SPECIAL_FORM_FNS.contains(&sig.path) {
+                // Its result still parses; its first parameter is a function name.
+                assert!(fn_ret_type(sig) != Type::Error, "{}", sig.path);
+                continue;
+            }
             assert!(
                 fn_ret_type(sig) != Type::Error,
                 "retour illisible: {}",
@@ -1249,6 +2308,56 @@ mod tests {
     /// Malformed or arity-inconsistent signature text must fail closed: the
     /// caller turns `None` into `Type::Error`, which the generator never emits.
     #[test]
+    fn type_from_str_parses_map() {
+        // STD-20: `Map<K, V>` in a builtin signature, with names from the
+        // environment (the shape of `Map::new`'s return type).
+        let env = [("K", Type::String), ("V", Type::I64)];
+        assert_eq!(
+            type_from_str("Map<K, V>", &env),
+            Some(map_type(Type::String, Type::I64))
+        );
+        assert!(is_map_key_type(&Type::String) && is_map_key_type(&Type::U8));
+        assert!(!is_map_key_type(&Type::F64));
+        assert_eq!(prelude_opaque_name(PRELUDE_MAP_DEF), Some("Map"));
+    }
+
+    #[test]
+    fn type_from_str_parses_arena_and_handle() {
+        // STD-21 (RFC-UI-LANG-2): the shapes of `Arena::new` and `insert`.
+        let env = [("T", Type::I64)];
+        assert_eq!(type_from_str("Arena<T>", &env), Some(arena_type(Type::I64)));
+        assert_eq!(
+            type_from_str("Handle<T>", &env),
+            Some(handle_type(Type::I64))
+        );
+        assert!(is_arena_type(&arena_type(Type::Bool)) && !is_arena_type(&Type::Bool));
+        assert!(
+            is_handle_type(&handle_type(Type::Bool)) && !is_handle_type(&arena_type(Type::Bool))
+        );
+        // HDL-9: a handle is a `Map` key; an arena is not.
+        assert!(is_map_key_type(&handle_type(Type::String)));
+        assert!(!is_map_key_type(&arena_type(Type::String)));
+        assert_eq!(prelude_opaque_name(PRELUDE_ARENA_DEF), Some("Arena"));
+        assert_eq!(prelude_opaque_name(PRELUDE_HANDLE_DEF), Some("Handle"));
+        for p in ["Map::get", "Map::get_mut", "Arena::get", "Arena::get_mut"] {
+            assert!(is_view_method(p), "{p}");
+        }
+        assert!(!is_view_method("Arena::remove") && !is_view_method("Vec::len"));
+        assert!(
+            is_exclusive_view_method("Arena::get_mut") && is_exclusive_view_method("Map::get_mut")
+        );
+        assert!(!is_exclusive_view_method("Arena::get"));
+        assert!(builtin_method_takes_exclusive_receiver(
+            MethodSelfKind::Arena,
+            "insert"
+        ));
+        assert!(!builtin_method_takes_exclusive_receiver(
+            MethodSelfKind::Arena,
+            "get"
+        ));
+    }
+
+    #[test]
     fn type_from_str_refuses_malformed_text() {
         for text in [
             "",
@@ -1262,6 +2371,11 @@ mod tests {
             "Result<i32>",
             "Vec<>",
             "Option<i32, i32>",
+            "Map<i32>",
+            "Map<i32, i32, i32>",
+            "Map<i32, Inconnu>",
+            "Arena<Inconnu>",
+            "Handle<Inconnu>",
             "Inconnu",
             "[Inconnu]",
             "(i32, Inconnu)",

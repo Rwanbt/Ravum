@@ -40,6 +40,9 @@ fn value_paths_reject_invalid_resolution_facts() {
             index: Index::build(&program.checked),
             array_moves: Default::default(),
             shadowed_names: Default::default(),
+            loops: Default::default(),
+            line: Default::default(),
+            line_tables: Default::default(),
         };
         let error = emitter
             .value_path(&path)
@@ -61,6 +64,9 @@ fn assertion_and_panic_lowering_refuses_invalid_checked_arities() {
         index: Index::build(&checked),
         array_moves: Default::default(),
         shadowed_names: Default::default(),
+        loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
 
     for (builtin, arity, expected) in [
@@ -119,6 +125,9 @@ fn constant_lowering_checks_the_value_type_and_missing_facts() {
         index: Index::build(&checked),
         array_moves: Default::default(),
         shadowed_names: Default::default(),
+        loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
 
     assert_eq!(

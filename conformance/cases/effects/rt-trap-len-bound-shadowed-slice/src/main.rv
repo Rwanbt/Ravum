@@ -1,0 +1,13 @@
+fn sum(a: &[i32], b: &[i32]) -> i32 effects() {
+    let mut s: i32 = 0;
+    for i in 0..a.len() {
+        match b {
+            a => { s = s.wrapping_add(a[i]); }
+        }
+    }
+    s
+}
+
+fn main() -> () effects() {
+    drop(sum(&[1, 2, 3, 4], &[1]));
+}

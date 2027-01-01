@@ -128,7 +128,7 @@ pour le commit `30085ea` et doit être revérifié après intégration.
 **Confinement vérifié mécaniquement (2026-11-14)** : `python tools/unsafe_audit.py`
 → PASS. Les quatre crates du langage portent `#![forbid(unsafe_code)]` ; le CLI
 porte `#![deny(unsafe_code)]` et exactement deux `#[allow(unsafe_code)]`, sur
-`commands::watch::signal`, avec commentaires `// SAFETY:` sur les six sites.
+`commands::watch::signal`, avec commentaires `// SAFETY:` sur les huit sites.
 L'inventaire complet est [`UNSAFE-INVENTORY.md`](UNSAFE-INVENTORY.md) ; le script
 tourne dans `gate-contracts.yml` et a 7 tests. Le lint du compilateur rend
 l'ajout d'un `unsafe` non listé impossible à compiler dans ces crates.
@@ -182,3 +182,47 @@ native ».
 - Il ne prétend pas que la frontière est inutile : il mesure qu'elle est
   **étroite, scalaire et visible**, ce qui est précisément ce qui la rend
   auditable.
+
+## 8. Bloc DSP généré (RFC-E11-DSP-BLOCK DSP-1.3)
+
+`ravum-lang build --emit dsp-block` produit un `cdylib` dont le seul `unsafe`
+est le module généré `rv_dsp_abi`, sous un `#[allow(unsafe_code)]` local ; le
+fichier porte `#![deny(unsafe_code)]`, donc tout autre `unsafe` fait échouer le
+build. L'utilisateur n'écrit aucun `unsafe` : son code est `process_sample`,
+vérifié sous le profil `rt`.
+
+| Opération | Justification |
+|---|---|
+| `slice::from_raw_parts(input, n)` / `from_raw_parts_mut(output, n)` | l'hôte (`ravum-patch-host`, `BlockModule::process_block`) passe deux tampons distincts de `n` échantillons valides pendant l'appel ; un pointeur nul ou `n = 0` rend sans rien faire |
+| `&mut *state` | l'état appartient à l'hôte, `#[repr(C)] { z1: f32, z2: f32 }` des deux côtés ; le digest de schéma (`ravum_state_schema`) est vérifié par l'hôte avant tout appel (DSP-1.4) |
+| exports `extern "C"` (`ravum_abi_version`, `ravum_manifest_v1`, `ravum_state_schema`) | rendent des constantes statiques terminées par NUL |
+
+Une panique dans `process_sample` traverse une frontière `extern "C"` : le
+processus s'arrête (comportement de Rust), elle n'est pas rattrapée. Le profil
+`rt` ne garantit pas l'absence de panique (RFC-RT-TRAPS).
+
+
+## 9. Bloc DSP ABI 3 (RFC-DSP-ABI-2, DSP3-9)
+
+**Côté module généré** (même module `rv_dsp_abi`, même confinement qu'au §8) :
+
+| Opération | Justification |
+|---|---|
+| `std::ptr::write(state as *mut State, init())` (`ravum_state_init`) | l'hôte a alloué le tampon avec la taille et l'alignement que rend `ravum_state_layout` (`size_of`/`align_of` du `State` `#[repr(C)]` de ce module) |
+| `&mut *(state as *mut State)` (`ravum_process_block`) | tampon initialisé par `ravum_state_init` d'un module **au même digest de schéma** (même `repr(C)`, donc même layout), vérifié par l'hôte avant tout remplacement |
+| `ptr::read(old as *const OldState)` puis `ptr::write(new as *mut State, migrate(..))` (`ravum_state_migrate`) | l'hôte n'appelle la migration que si `ravum_state_migrate_from` égale le digest de l'état courant (même `repr(C)`, donc même layout que `OldState`) ; `new` est un tampon neuf au layout du module, distinct de `old` |
+
+**Côté hôte** (`crates/ravum-patch-host/src/block3.rs`) :
+
+| Opération | Justification |
+|---|---|
+| `DeferredLibrary::symbol` (4 symboles ABI 3) | types de la RFC, après contrôle de `ravum_abi_version` = 3 et de la signature du manifeste (`validate_loaded`) |
+| `CStr::from_ptr` sur `ravum_state_schema` | pointeur non nul, terminé par NUL par contrat, copié aussitôt |
+| `alloc_zeroed` / `dealloc` du tampon d'état | `Layout` valide (taille ≤ 4 Mio (DEC-1225-14), alignement puissance de deux ≤ 64, sinon `RejectReason::StateLayout`) ; taille 0 : pointeur pendant aligné, sans allocation ; libération avec le même `Layout` |
+| appels `ravum_state_init` / `ravum_process_block` | tampon de ce layout ; tranches valides de `frames` échantillons ; module gardé chargé par `Arc` pendant l'appel |
+| `copy_nonoverlapping` de l'état vers la copie du fondu (`replace_with_fade`) | deux tampons distincts du même layout (même digest), copie faite sur le thread appelant, avant toute utilisation de la copie |
+| appel de l'ancien module sur la copie pendant le fondu | ancien module gardé par `Arc` dans le fondu ; tampon de sortie intermédiaire sur la pile, borné par `MAX_FADE_FRAMES` |
+
+Limites : `Block3Host` est possédé par un seul thread (`&mut self`), sans
+publication sans verrou (le fondu existe : `replace_with_fade`) ; un autre digest n'est accepté que par migration (DSP3-5), demandée par le thread appelant. `ravum_state_init` et `ravum_state_migrate` s'exécutent sur un fil créé et joint par l'hôte, avec la pile que DSP-1.8 leur promet (les tampons vivent au-delà de ce fil) ; le `ravum_state_migrate` généré rattrape une panique de `migrate` et la signale par `ravum_state_migrate_status` : l'hôte refuse la version (`StateMigrationFailed`) et garde l'ancien bloc et son état. `ravum_state_init` et `ravum_process_block` ne rattrapent rien. Un module écrit à la main n'offre pas ce rattrapage : une panique qui atteint sa frontière `extern "C"` arrête le processus (DEC-1227-2). Tests : `crates/ravum-lang-cli/tests/dsp3_block.rs`.
+Non audité par un tiers (D4/R13).

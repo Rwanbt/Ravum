@@ -16,6 +16,39 @@ fn span() -> Span {
     Span::new(0, 0, 3)
 }
 
+#[test]
+fn ffi_type_classification_is_closed_and_directional() {
+    let c_handle = STy::Nominal {
+        def: ravum_lang_sema::builtins::PRELUDE_CHANDLE_DEF,
+        name: "CHandle".to_string(),
+        args: Vec::new(),
+    };
+    assert_eq!(ffi_param_kind(&STy::I32), Some(FfiKind::Scalar));
+    assert_eq!(ffi_return_kind(&STy::Unit), Some(FfiKind::Scalar));
+    assert_eq!(ffi_param_kind(&c_handle), Some(FfiKind::Handle));
+    assert_eq!(ffi_return_kind(&c_handle), Some(FfiKind::Handle));
+    assert_eq!(
+        ffi_param_kind(&STy::Ref {
+            mutable: false,
+            inner: Box::new(STy::Str),
+        }),
+        Some(FfiKind::Text)
+    );
+    assert_eq!(
+        ffi_return_kind(&STy::Option(Box::new(STy::String))),
+        Some(FfiKind::OptString)
+    );
+    assert_eq!(ffi_param_kind(&STy::I128), None);
+    assert_eq!(ffi_return_kind(&STy::String), None);
+    assert_eq!(
+        ffi_return_kind(&STy::Ref {
+            mutable: false,
+            inner: Box::new(STy::Str),
+        }),
+        None
+    );
+}
+
 // -- minimal hand-built AST/Facts ----------------------------------------
 
 struct Builder {
@@ -295,8 +328,10 @@ fn make_fn(
             params,
             ret,
             effects: None,
-            body,
+            body: body.into(),
             is_test,
+            is_async: false,
+            contracts: Vec::new(),
             span: span(),
         }),
         span: span(),
@@ -567,7 +602,8 @@ fn banner_modules_and_entry_point() {
     assert!(code.contains("pub mod rvm_root {"));
     assert!(code.contains("pub fn rv_user_main() -> Result<(), crate::Error>"));
     assert!(code.contains("fn main() -> std::process::ExitCode"));
-    assert!(code.contains("crate::rv_install_panic_hook();"));
+    assert!(code.contains("crate::rv_run_main(__rv_entry)"));
+    assert!(code.contains("crate::rv_install_panic_hook(crate::__RV_LINES);"));
     assert!(code.contains("eprintln!(\"error: {}\", rv_error.message);"));
     assert!(code.contains("crate::rvm_root::add(2i32, 3i32)"));
 }
@@ -661,7 +697,7 @@ fn test_mode_generates_a_runner() {
         ..Default::default()
     };
     let code = generate_ok(&build_program_b(), &options);
-    assert!(code.contains("crate::rv_install_test_panic_hook();"));
+    assert!(code.contains("crate::rv_install_test_panic_hook(crate::__RV_LINES);"));
     assert!(code.contains("crate::rv_test(\"passes\""));
     assert!(code.contains("crate::rv_test(\"fails\""));
     // `--filter` forwarding contract (`args.rs`) and the rustc-compatible
@@ -851,7 +887,7 @@ fn prelude_compiles_alone_with_rustc() {
         return;
     }
     let mut program = String::from(PRELUDE);
-    program.push_str("\nfn main() {\n    crate::rv_install_panic_hook();\n}\n");
+    program.push_str("\nfn main() {\n    crate::rv_install_panic_hook(&[]);\n}\n");
     let binary = compile(&program, "prelude");
     let (stdout, stderr, code) = run(&binary);
     assert!(stdout.is_empty(), "prelude prints nothing: {stdout}");
@@ -902,8 +938,11 @@ fn generated_test_runner_reports_results() {
     assert!(stdout.contains("test passes ... ok"), "stdout: {stdout}");
     assert!(stdout.contains("test fails ... FAILED"), "stdout: {stdout}");
     assert!(stdout.contains("1 passed; 1 failed"), "stdout: {stdout}");
+    // STD-8.1: `assertion failed: <file>:<line>:<col>` (the old text was
+    // `assertion failed at <file>:<line>`; the spec, the publication and the
+    // IR now share one text, see UI-D29).
     assert!(
-        stdout.contains("assertion failed at main.rv:1"),
+        stdout.contains("assertion failed: main.rv:1:"),
         "stdout: {stdout}"
     );
     assert_eq!(code, 1, "stderr: {stderr}");
@@ -943,7 +982,7 @@ fn panicking_main_reports_panic_and_exit_one() {
     let code = generate_ok(&program, &GenOptions::default());
     let binary = compile(&code, "program-panic");
     let (_stdout, stderr, code) = run(&binary);
-    assert_eq!(stderr, "panic: kaboom\n");
+    assert_eq!(stderr, "panic: kaboom\n  --> main.rv:1\n");
     assert_eq!(code, 1);
 }
 
@@ -1076,6 +1115,10 @@ fn main() {
         code.contains("unsafe { rvm_ffi_"),
         "the generated extern wrapper must contain the unsafe call:\n{code}"
     );
+    assert!(
+        !code.contains("crate::rv_run_main("),
+        "an FFI program stays on the OS main thread:\n{code}"
+    );
 
     let binary = compile(&code, "ffi-abs");
     let (stdout, stderr, status) = run(&binary);
@@ -1195,6 +1238,9 @@ fn fact_item_paths_are_rewritten_into_emitted_modules() {
         index,
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+        loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     assert_eq!(
         emitter.rewrite_fact_path("crate::area"),
@@ -1376,7 +1422,12 @@ fn main_detection_falls_back_to_the_declared_name() {
     // find `fn main` in the root module when the fact is absent.
     program.checked.facts.main_fn = None;
     let code = generate_ok(&program.checked, &GenOptions::default());
-    assert!(code.contains("match crate::rvm_root::rv_user_main() {"));
+    let expected = concat!(
+        "let rv_user_result = crate::rvm_root::rv_user_main();\n",
+        "    crate::rv_ui_finish();\n",
+        "    match rv_user_result {",
+    );
+    assert!(code.contains(expected), "generated entry point:\n{code}");
 }
 
 #[test]
@@ -1564,6 +1615,9 @@ fn syntactic_types_render_slices_constant_lengths_and_a_bare_str() {
         index: Index::build(&checked),
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+        loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     assert_eq!(
         emitter
@@ -1596,6 +1650,9 @@ fn a_planned_path_that_is_not_an_element_path_is_an_invariant_failure() {
         index: Index::build(&checked),
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+        loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     let _ = emitter.planned_path(&literal);
 }
@@ -1623,6 +1680,9 @@ fn a_syntactic_place_needs_a_local_root() {
         index: Index::build(&checked),
         array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
         shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+        loops: Default::default(),
+        line: Default::default(),
+        line_tables: Default::default(),
     };
     assert!(emitter.syntactic_place(&self_value).is_none());
     assert!(emitter.syntactic_place(&item).is_none());

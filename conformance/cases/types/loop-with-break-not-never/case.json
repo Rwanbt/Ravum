@@ -1,0 +1,8 @@
+{
+  "id": "types/loop-with-break-not-never",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-RETURN"
+  ],
+  "notes": "DEC-1223-2: a loop with a break of its own keeps type ()."
+}

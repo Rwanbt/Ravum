@@ -1,8 +1,9 @@
 //! `ravum-lang cache status|clean` — inspect or remove `<package>/.ravum/`.
 //!
 //! The cache is entirely derived data; `clean` removes only that directory and
-//! refuses symlinks. There is no automatic GC in Core 1.0: regeneration is
-//! bounded by the package sources and `clean` is the documented eviction.
+//! refuses symlinks. `build/` keeps one directory per build identity, so it
+//! grows with every built source change. Only `watch` evicts, and only its own
+//! session's old directories (`retention.rs`); `clean` removes everything.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,23 @@ use std::path::{Path, PathBuf};
 use crate::args::CacheAction;
 use crate::util;
 
-pub fn run(action: CacheAction, path: &Path) -> i32 {
+pub fn run(action: CacheAction, path: &Path, user: bool) -> i32 {
+    if user {
+        let done = match action {
+            CacheAction::Status => crate::user_cache::status(),
+            CacheAction::Clean => crate::user_cache::clean(),
+        };
+        return match done {
+            Ok(text) => {
+                println!("{text}");
+                util::EXIT_OK
+            }
+            Err(message) => {
+                util::err(message);
+                util::EXIT_FAIL
+            }
+        };
+    }
     let root = match locate_root(path) {
         Ok(root) => root,
         Err(message) => {
@@ -103,7 +120,11 @@ fn status(root: &Path) -> i32 {
             return util::EXIT_FAIL;
         }
     }
-    println!("gc: manual (no automatic eviction in Core 1.0; `cache clean` removes the cache)");
+    println!(
+        "gc: manual (`watch` keeps the last {} build directories of its session; \
+         `cache clean` removes the cache)",
+        crate::retention::KEEP
+    );
     util::EXIT_OK
 }
 

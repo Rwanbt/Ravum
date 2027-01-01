@@ -17,6 +17,15 @@ use std::fmt;
 /// `Option`s); 100 leaves room for the wrappers the backend adds.
 pub const MAX_TYPE_DEPTH: usize = 100;
 
+/// Maximum number of nodes of a type (TYP-1.8, `E-TYP-SIZE`).
+///
+/// The depth bound does not bound the size: `(a, a)` doubles it at each level.
+pub const MAX_TYPE_SIZE: usize = 1000;
+
+/// Maximum size of an array (TYP-5.9): `isize::MAX` of a 32-bit target, the
+/// smallest one Core 1.0 builds for.
+pub const MAX_ARRAY_BYTES: u64 = i32::MAX as u64;
+
 /// True when the recovered error type appears anywhere in `ty`.
 pub fn contains_error(ty: &Type) -> bool {
     match ty {
@@ -52,7 +61,7 @@ pub fn contains_never(ty: &Type) -> bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Type {
     I8,
     I16,
@@ -132,6 +141,49 @@ impl Type {
             }
         }
         max
+    }
+
+    /// True when the type has more than `limit` nodes. Stops at the limit, so
+    /// the cost is bounded whatever the size of the type.
+    pub fn exceeds_size(&self, limit: usize) -> bool {
+        let mut count = 0;
+        let mut stack: Vec<&Type> = vec![self];
+        while let Some(ty) = stack.pop() {
+            count += 1;
+            if count + stack.len() > limit {
+                return true;
+            }
+            match ty {
+                Type::Ref { inner, .. }
+                | Type::Array { elem: inner, .. }
+                | Type::Slice(inner)
+                | Type::Vec(inner)
+                | Type::Option(inner) => stack.push(inner),
+                Type::Result(ok, err) => {
+                    stack.push(ok);
+                    stack.push(err);
+                }
+                Type::Tuple(items) | Type::Nominal { args: items, .. } => stack.extend(items),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// A lower bound, in bytes, of a value of the type, saturating: a user
+    /// type counts for one byte.
+    pub fn min_bytes(&self) -> u64 {
+        match self {
+            Type::Array { elem, len } => elem.min_bytes().saturating_mul(*len as u64),
+            Type::Tuple(items) => items
+                .iter()
+                .fold(0, |sum: u64, item| sum.saturating_add(item.min_bytes())),
+            Type::I16 | Type::U16 => 2,
+            Type::I32 | Type::U32 | Type::F32 | Type::Char => 4,
+            Type::I64 | Type::U64 | Type::F64 | Type::Isize | Type::Usize => 8,
+            Type::I128 | Type::U128 => 16,
+            _ => 1,
+        }
     }
 
     pub fn i32() -> Type {

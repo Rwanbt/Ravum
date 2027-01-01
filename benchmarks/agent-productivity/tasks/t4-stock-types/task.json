@@ -1,0 +1,41 @@
+{
+ "id": "t4-stock-types",
+ "category": "type-error-repair",
+ "visible": [
+  {
+   "args": [
+    "add:nut:5",
+    "add:nut:2",
+    "take:nut:3",
+    "show:nut"
+   ],
+   "stdout": "nut 5\nnut 7\nnut 4\nnut 4\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "take:gear:1",
+    "show:gear"
+   ],
+   "stdout": "unknown gear\ngear 0\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "add:bolt:2",
+    "take:bolt:5",
+    "take:bolt:2"
+   ],
+   "stdout": "bolt 2\nshort bolt 2\nbolt 0\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "add:a:1",
+    "oops:a"
+   ],
+   "stdout": "a 1\n",
+   "exit": 1
+  }
+ ]
+}

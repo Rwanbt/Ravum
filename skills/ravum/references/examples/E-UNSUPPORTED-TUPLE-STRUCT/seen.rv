@@ -1,0 +1,4 @@
+struct Meters(f64);
+
+fn main() {
+}

@@ -16,7 +16,7 @@
 > **Sources de vérité lues pour ce dossier** : `spec/language/effects.md`,
 > `unsupported.md`, `stdlib.md` §14, `crates/ravum-lang-sema/src/{facts,builtins,effects,resolve}.rs`,
 > `crates/ravum-lang-codegen/src/{emit,prelude}.rs`,
-> `crates/ravum-lang-cli/src/pipeline.rs`, `DECISIONS_REQUIRED.md` (D2, D6, D7),
+> `crates/ravum-lang-cli/src/pipeline.rs`, `docs/archive/DECISIONS_REQUIRED.md` (D2, D6, D7),
 > `docs/architecture/PROJECT_INVARIANTS.md`.
 >
 > **Provenance** : sondes exécutées le 2026-11-11 entre 11:32 et 11:48 sur un

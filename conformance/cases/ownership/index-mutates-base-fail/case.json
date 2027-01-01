@@ -1,0 +1,8 @@
+{
+  "id": "ownership/index-mutates-base-fail",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-OWN-BORROW-CONFLICT"
+  ],
+  "notes": "OWN-3.19: the index expression cannot modify the indexed base."
+}

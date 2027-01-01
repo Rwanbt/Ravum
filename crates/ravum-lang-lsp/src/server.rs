@@ -17,11 +17,12 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use ravum_lang_sema::Profile;
+use ravum_lang_syntax::diag::Diagnostic;
 use ravum_lang_syntax::span::FileId;
 use serde_json::{json, Value};
 
 use crate::analysis::{override_key, package_root, Analysis};
-use crate::convert::{diagnostic_json, TextIndex};
+use crate::convert::{diagnostic_json, span_range, TextIndex};
 use crate::features;
 use crate::paths::{path_to_uri, uri_to_path};
 use crate::rpc::{self, Message};
@@ -70,14 +71,20 @@ pub struct Server {
     pub root: Option<PathBuf>,
     pub docs: BTreeMap<String, Document>,
     pub analyses: BTreeMap<PathBuf, Analysis>,
+    /// Replaced analyses, released by [`Server::idle`] after the reply is
+    /// written, on this thread (a second thread contends on the allocator).
+    garbage: Vec<Box<dyn std::any::Any>>,
     /// Parse results reused across analyses (unchanged file => no re-parse).
     parse_cache: ravum_lang_sema::loader::ParseCache,
     /// Append-only session table `canonical path -> FileId` (T5): a file keeps
     /// its id — and the `NodeId`s that embed it — when another file is added or
     /// removed between two analyses.
     file_ids: BTreeMap<PathBuf, FileId>,
-    /// Last diagnostics published per URI, so unchanged sets are not re-sent.
-    published: BTreeMap<String, String>,
+    /// Incremental check state per package root (T13).
+    pkg_states: BTreeMap<PathBuf, Option<ravum_lang_incr::package::PackageState>>,
+    /// Last publication per URI: the package that sent it, and a fingerprint
+    /// (document version and diagnostics) so unchanged sets are not re-sent.
+    published: BTreeMap<String, (PathBuf, String)>,
     initialized: bool,
     shutdown: bool,
     exit: bool,
@@ -96,8 +103,10 @@ impl Server {
             root: None,
             docs: BTreeMap::new(),
             analyses: BTreeMap::new(),
+            garbage: Vec::new(),
             parse_cache: ravum_lang_sema::loader::ParseCache::new(),
             file_ids: BTreeMap::new(),
+            pkg_states: BTreeMap::new(),
             published: BTreeMap::new(),
             initialized: false,
             shutdown: false,
@@ -116,12 +125,28 @@ impl Server {
             let message = match rpc::read_message(&mut reader) {
                 Ok(Some(message)) => message,
                 Ok(None) => return Ok(()),
-                Err(error) => return Err(error),
+                Err(error) => {
+                    let Some(invalid) = error
+                        .get_ref()
+                        .filter(|inner| inner.is::<rpc::InvalidJson>())
+                    else {
+                        return Err(error);
+                    };
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": { "code": -32700, "message": invalid.to_string() },
+                    });
+                    rpc::write_message(&mut writer, &reply)?;
+                    continue;
+                }
             };
             let outgoing = self.handle(&message);
             for value in outgoing {
                 rpc::write_message(&mut writer, &value)?;
             }
+            writer.flush()?;
+            self.idle();
             if self.exit {
                 return Ok(());
             }
@@ -130,6 +155,18 @@ impl Server {
 
     /// Handle one incoming message. Returns every outgoing message in order
     /// (a response first when the input was a request, then notifications).
+    /// The session's `path -> FileId` table, to rebuild an analysis with the
+    /// same node ids (equivalence oracles).
+    pub fn file_ids_snapshot(&self) -> BTreeMap<PathBuf, FileId> {
+        self.file_ids.clone()
+    }
+
+    /// Work left after a reply: release replaced analyses. `run` calls it
+    /// once the reply is written; an embedding caller must do the same.
+    pub fn idle(&mut self) {
+        self.garbage.clear();
+    }
+
     pub fn handle(&mut self, message: &Value) -> Vec<Value> {
         let Some(classified) = rpc::classify(message) else {
             return Vec::new();
@@ -473,21 +510,41 @@ impl Server {
 
     /// Re-analyse one package root and publish the diagnostic set.
     pub fn analyze(&mut self, root: &Path) -> Vec<Value> {
+        // Embedders may call `handle` or `analyze` without an idle callback.
+        // Keep at most the previous analysis and package state in retirement.
+        self.idle();
         let mut overrides: BTreeMap<PathBuf, String> = BTreeMap::new();
         for document in self.docs.values() {
             if document.root == root {
                 overrides.insert(override_key(&document.path), document.text.clone());
             }
         }
-        let analysis = Analysis::run_with_cache_and_file_ids(
+        // The previous analysis is replaced below: its facts move into the
+        // check instead of being kept twice.
+        let prev_facts = self
+            .analyses
+            .get_mut(root)
+            .and_then(|a| a.checked.as_mut())
+            .map(|c| std::mem::take(&mut c.facts));
+        let state = self.pkg_states.entry(root.to_path_buf()).or_default();
+        let analysis = Analysis::run_incremental_with_facts(
             root,
             overrides,
             self.profile,
             &mut self.parse_cache,
             &mut self.file_ids,
+            state,
+            prev_facts,
         );
         let outgoing = self.publish(&analysis);
-        self.analyses.insert(root.to_path_buf(), analysis);
+        let mut analysis = analysis;
+        let retired = analysis.retired.take();
+        if let Some(old) = self.analyses.insert(root.to_path_buf(), analysis) {
+            self.garbage.push(Box::new(old));
+        }
+        if let Some(old) = retired {
+            self.garbage.push(Box::new(old));
+        }
         outgoing
     }
 
@@ -500,7 +557,14 @@ impl Server {
             let uri = path_to_uri(&path);
             let converted = diagnostics
                 .iter()
-                .filter_map(|diagnostic| diagnostic_json(diagnostic, analysis.sources()))
+                .filter_map(|diagnostic| {
+                    let mut value = diagnostic_json(diagnostic, analysis.sources())?;
+                    let related = related_information(analysis, diagnostic);
+                    if !related.is_empty() {
+                        value["relatedInformation"] = Value::Array(related);
+                    }
+                    Some(value)
+                })
                 .collect::<Vec<_>>();
             targets.insert(uri, converted);
         }
@@ -512,21 +576,67 @@ impl Server {
             }
         }
 
+        // So does every file this package diagnosed before, open or not: it
+        // may be fixed on disk or no longer part of the package.
+        for (uri, (root, _)) in &self.published {
+            if *root == analysis.root {
+                targets.entry(uri.clone()).or_default();
+            }
+        }
+
         let mut outgoing = Vec::new();
         for (uri, diagnostics) in targets {
-            let fingerprint = serde_json::to_string(&diagnostics).unwrap_or_default();
-            if self.published.get(&uri) == Some(&fingerprint) {
-                continue;
+            let version = self.docs.get(&uri).map(|document| document.version);
+            let empty = diagnostics.is_empty();
+            let fingerprint = serde_json::to_string(&(version, &diagnostics)).unwrap_or_default();
+            let unchanged = self
+                .published
+                .get(&uri)
+                .is_some_and(|(_, previous)| *previous == fingerprint);
+            // A closed file with nothing left to report is forgotten.
+            if empty && version.is_none() {
+                if self.published.remove(&uri).is_none() {
+                    continue;
+                }
+            } else {
+                self.published
+                    .insert(uri.clone(), (analysis.root.clone(), fingerprint));
+                if unchanged {
+                    continue;
+                }
             }
-            self.published.insert(uri.clone(), fingerprint);
+            let mut params = json!({ "uri": uri, "diagnostics": diagnostics });
+            if let Some(version) = version {
+                params["version"] = json!(version);
+            }
             outgoing.push(json!({
                 "jsonrpc": "2.0",
                 "method": "textDocument/publishDiagnostics",
-                "params": { "uri": uri, "diagnostics": diagnostics },
+                "params": params,
             }));
         }
         outgoing
     }
+}
+
+/// Secondary locations of a diagnostic (its notes that point somewhere).
+fn related_information(analysis: &Analysis, diagnostic: &Diagnostic) -> Vec<Value> {
+    diagnostic
+        .notes
+        .iter()
+        .filter_map(|note| {
+            let span = note.span?;
+            let file = analysis.sources().file(span.file)?;
+            let path = features::document_path(analysis, &file.path)?;
+            Some(json!({
+                "location": {
+                    "uri": path_to_uri(&path),
+                    "range": span_range(analysis.sources(), span)?,
+                },
+                "message": note.message,
+            }))
+        })
+        .collect()
 }
 
 fn uri_parameter(params: &Value) -> Result<String, RpcError> {
@@ -578,6 +688,25 @@ mod tests {
 
     fn full_change(text: &str) -> Value {
         json!({ "text": text })
+    }
+
+    #[test]
+    fn invalid_json_is_answered_and_serving_continues() {
+        let request = r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#;
+        let input: String = ["{not json", request]
+            .iter()
+            .map(|body| format!("Content-Length: {}\r\n\r\n{body}", body.len()))
+            .collect();
+        let mut output = Vec::new();
+        Server::new()
+            .run(input.as_bytes(), &mut output)
+            .expect("serves to the end of the stream");
+        let mut reader = output.as_slice();
+        let mut next = || rpc::read_message(&mut reader).unwrap().unwrap();
+        let refused = next();
+        assert_eq!(refused["error"]["code"], -32700);
+        assert_eq!(refused["id"], Value::Null);
+        assert_eq!(next()["id"], 1);
     }
 
     #[test]

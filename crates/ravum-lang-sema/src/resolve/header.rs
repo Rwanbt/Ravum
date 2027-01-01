@@ -174,7 +174,7 @@ pub(crate) fn resolve_fn_header(
         }
     }
 
-    let ret = ctx.resolve_type(&f.ret);
+    let mut ret = ctx.resolve_type(&f.ret);
     // `!` is legal only as the *whole* return type of a divergent function: a
     // compound such as `Vec<!>` or `Result<!, E>` is not inhabitable.
     if contains_never(&ret) && !matches!(ret, Type::Never) {
@@ -222,6 +222,11 @@ pub(crate) fn resolve_fn_header(
         let module_path = world.modules[module].path.clone();
         join_path(&module_path, &rust_ident(&f.name.name))
     });
+    if f.is_async {
+        // An `async fn` call yields a future of its declared result (CONC-6.1).
+        ret = crate::builtins::generic_opaque("Future", ret).unwrap_or(Type::Error);
+        facts.async_fns.insert(item.id);
+    }
     let sig = FnSig {
         item: item.id,
         rust_path,
@@ -277,12 +282,12 @@ pub(crate) fn resolve_extern_block(
                             );
                         }
                         let resolved = ctx.resolve_type(ty);
-                        if !ffi_safe(&resolved) {
+                        if !ffi_safe_param(&resolved) {
                             ctx.error(
                                 "E-FFI-TYPE",
                                 ty.span,
                                 format!(
-                                    "type `{}` is not FFI-safe in Core 1.0; extern parameters and returns must be `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `isize`/`usize`, `f32`/`f64`, `bool` or `()` (i128/u128 are not admitted)",
+                                    "type `{}` is not FFI-safe in Core 1.0; extern parameters and returns must be `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `isize`/`usize`, `f32`/`f64`, `bool`, `()` or `CHandle`; a parameter may also be `&str` and a return `Option<String>` (i128/u128 are not admitted)",
                                     resolved.display()
                                 ),
                             );
@@ -297,19 +302,22 @@ pub(crate) fn resolve_extern_block(
                 }
             }
             let ret = ctx.resolve_type(&f.ret);
-            if !ffi_safe(&ret) {
+            if !ffi_safe_return(&ret) {
                 ctx.error(
                     "E-FFI-TYPE",
                     f.ret.span,
                     format!(
-                        "type `{}` is not FFI-safe in Core 1.0; extern parameters and returns must be `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `isize`/`usize`, `f32`/`f64`, `bool` or `()` (i128/u128 are not admitted)",
+                        "type `{}` is not FFI-safe in Core 1.0; extern parameters and returns must be `i8`/`i16`/`i32`/`i64`, `u8`/`u16`/`u32`/`u64`, `isize`/`usize`, `f32`/`f64`, `bool`, `()` or `CHandle`; a parameter may also be `&str` and a return `Option<String>` (i128/u128 are not admitted)",
                         ret.display()
                     ),
                 );
             }
             (params, ret)
         };
-        let rust_path = format!("crate::rvm_ffi_wrap_{}", f.id);
+        // The wrapper is emitted in the module of the `extern` block (a
+        // dependency's block lives in that dependency's module).
+        let module_path = world.modules[module].path.clone();
+        let rust_path = join_path(&module_path, &format!("rvm_ffi_wrap_{}", f.id));
         facts.item_paths.insert(f.id, rust_path.clone());
         facts.extern_symbols.insert(f.id, f.name.name.clone());
         let sig = FnSig {
@@ -340,6 +348,24 @@ pub(crate) fn resolve_extern_block(
 /// résolution, donc avant que le backend ne voie la signature. La liste jumelle
 /// du backend (`emit.rs::ast_ffi_safe`) doit encore être alignée (agent E) ;
 /// d'ici là, `ffi_safe` est la seule barrière et le test C-FFI-1 le vérifie.
+/// A parameter of an `extern` function: a scalar, a `CHandle`, or `&str`,
+/// passed to C as a pointer and a byte length (NAT-3.3).
+pub(crate) fn ffi_safe_param(ty: &Type) -> bool {
+    ffi_safe(ty)
+        || is_chandle(ty)
+        || matches!(ty, Type::Ref { mutable: false, inner } if **inner == Type::Str)
+}
+
+/// A return of an `extern` function: a scalar, a `CHandle`, or
+/// `Option<String>` read from a NUL-terminated C string (NAT-3.3).
+pub(crate) fn ffi_safe_return(ty: &Type) -> bool {
+    ffi_safe(ty) || is_chandle(ty) || matches!(ty, Type::Option(inner) if **inner == Type::String)
+}
+
+fn is_chandle(ty: &Type) -> bool {
+    matches!(ty, Type::Nominal { def, .. } if *def == builtins::PRELUDE_CHANDLE_DEF)
+}
+
 pub(crate) fn ffi_safe(ty: &Type) -> bool {
     matches!(
         ty,
@@ -412,6 +438,11 @@ pub(crate) fn resolve_struct(
             generics: generics.iter().map(|(n, _)| n.clone()).collect(),
             fields,
             is_copy: false,
+            invariants: s
+                .invariants
+                .iter()
+                .map(|i| (i.method.clone(), i.text.clone()))
+                .collect(),
         },
     );
 }
@@ -533,7 +564,9 @@ pub(crate) fn resolve_impl(
         let mut ctx = HeaderCtx::new(world, facts, diags, module, Vec::new(), None);
         let generics = generic_scope(ctx.diags, &imp.generics);
         ctx.generics = generics.clone();
+        ctx.world.impl_target.set(true);
         let target = ctx.resolve_type(&imp.self_ty);
+        ctx.world.impl_target.set(false);
         let (def, args) = match &target {
             Type::Nominal { def, args, .. } if ctx.world.nominal_kind(*def).is_some() => {
                 (*def, args.clone())
@@ -640,7 +673,26 @@ pub(crate) fn check_written_type_depth(
         );
         return Type::Error;
     }
+    if resolved.exceeds_size(MAX_TYPE_SIZE) {
+        diags.error(
+            "E-TYP-SIZE",
+            ty.span,
+            format!(
+                "this type has more than {MAX_TYPE_SIZE} components; \
+                 split it with a named struct"
+            ),
+        );
+        return Type::Error;
+    }
+    if matches!(resolved, Type::Array { .. }) && resolved.min_bytes() > MAX_ARRAY_BYTES {
+        diags.error("E-TYP-ARRAY-REPEAT", ty.span, array_too_large());
+        return Type::Error;
+    }
     resolved
+}
+
+pub(crate) fn array_too_large() -> String {
+    format!("array of more than {MAX_ARRAY_BYTES} bytes")
 }
 
 /// Résout une syntaxe de type en [`Type`], en enregistrant **chaque** nœud de
@@ -898,11 +950,7 @@ pub(crate) fn resolve_type_path(
             );
             return Type::Error;
         }
-        diags.error(
-            "E-RES-UNKNOWN",
-            segment.name.span,
-            format!("unknown type `{name}`"),
-        );
+        unknown_type(world, diags, module, module, generics, segment);
         return Type::Error;
     }
 
@@ -936,9 +984,17 @@ pub(crate) fn resolve_type_path(
                     Sym::BuiltinModule(p) => Cursor::Builtin(p),
                     _ => return Type::Error,
                 }
-            } else if let Some(p) = builtins::builtin_root_module(first) {
+            } else if first == "std" {
                 index = 1;
-                Cursor::Builtin(p)
+                Cursor::Builtin("std")
+            } else if builtins::builtin_root_module(first).is_some() {
+                // STD-1.1: no module is in the prelude.
+                diags.error(
+                    "E-RES-UNKNOWN",
+                    segments[0].name.span,
+                    format!("module `{first}` is not in scope (add `use std::{first};`)"),
+                );
+                return Type::Error;
             } else if world.lookup(module, Ns::Type, first).is_some() || is_builtin_type_name(first)
             {
                 diags.error(
@@ -1030,11 +1086,7 @@ pub(crate) fn resolve_type_path(
                     );
                     return Type::Error;
                 } else {
-                    diags.error(
-                        "E-RES-UNKNOWN",
-                        segment.name.span,
-                        format!("unknown type `{name}`"),
-                    );
+                    unknown_type(world, diags, m, module, &[], segment);
                     return Type::Error;
                 }
             }
@@ -1050,8 +1102,52 @@ pub(crate) fn resolve_type_path(
     }
 }
 
+/// `E-RES-UNKNOWN` for a type name looked up in `scope` from `module`.
+fn unknown_type(
+    world: &World,
+    diags: &mut DiagnosticBag,
+    scope: ModuleId,
+    module: ModuleId,
+    generics: &[(String, usize)],
+    segment: &ast::PathSegment,
+) {
+    let name = &segment.name.name;
+    let mut diag = Diagnostic::error(
+        "E-RES-UNKNOWN",
+        segment.name.span,
+        format!("unknown type `{name}`"),
+    );
+    if world.take_search() {
+        let declared = world.impl_target.get();
+        let local = scope == module && !declared;
+        let prelude = [
+            "String", "Vec", "Option", "Result", "Map", "Arena", "Handle",
+        ];
+        let candidates = world
+            .visible_names(scope, Ns::Type, module)
+            .map(|(name, _)| name)
+            .chain(
+                generics
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .filter(|_| !declared),
+            )
+            .chain(prelude.into_iter().filter(|_| local));
+        if let Some(similar) = crate::suggest::closest(name, candidates) {
+            diag = diag.with_note(crate::suggest::note(similar), None);
+        }
+    }
+    diags.push(diag);
+}
+
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {
-    matches!(name, "Vec" | "Option" | "Result") || builtins::prelude_type(name).is_some()
+    matches!(
+        name,
+        "Vec" | "Option" | "Result" | "Map" | "Arena" | "Handle"
+    ) || builtins::prelude_type(name).is_some()
+        || builtins::PRELUDE_GENERIC_OPAQUES
+            .iter()
+            .any(|(opaque, _)| *opaque == name)
 }
 
 pub(crate) fn prelude_nominal(
@@ -1075,6 +1171,38 @@ pub(crate) fn prelude_nominal(
                 Box::new(args[0].clone()),
                 Box::new(args[1].clone()),
             ))
+        }
+        "Map" => {
+            expect_arity(name, 2, args.len(), span, diags)?;
+            // STD-20.1: keys are integers, `bool`, `char` or `String` (a
+            // type the spec gives a total order). Inference variables and
+            // errors are checked where they are resolved.
+            let k = &args[0];
+            if !builtins::is_map_key_type(k) && !matches!(k, Type::Error) {
+                diags.error(
+                    "E-TYP-MISMATCH",
+                    span,
+                    format!("`Map` keys must be an integer, `bool`, `char`, `String` or `Handle<T>`, found `{k}` (STD-20.1, HDL-9)"),
+                );
+                return None;
+            }
+            Some(builtins::map_type(args[0].clone(), args[1].clone()))
+        }
+        // STD-21 (RFC-UI-LANG-2): `Arena<T>` and `Handle<T>`, one argument.
+        "Arena" => {
+            expect_arity(name, 1, args.len(), span, diags)?;
+            Some(builtins::arena_type(args[0].clone()))
+        }
+        "Handle" => {
+            expect_arity(name, 1, args.len(), span, diags)?;
+            Some(builtins::handle_type(args[0].clone()))
+        }
+        _ if builtins::PRELUDE_GENERIC_OPAQUES
+            .iter()
+            .any(|(opaque, _)| *opaque == name) =>
+        {
+            expect_arity(name, 1, args.len(), span, diags)?;
+            builtins::generic_opaque(name, args[0].clone())
         }
         _ => {
             if !args.is_empty() {
@@ -1180,6 +1308,7 @@ pub(crate) fn compute_copy_and_recursive_types(
         );
         flags.insert(def, is_copy);
     }
+    report_expanding_types(world, facts, &reported, diags);
     for (def, is_copy) in flags {
         if let Some(info) = facts.structs.get_mut(&def) {
             info.is_copy = is_copy;

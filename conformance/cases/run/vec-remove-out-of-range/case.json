@@ -1,0 +1,6 @@
+{
+  "id": "run/vec-remove-out-of-range",
+  "mode": "run-fail",
+  "stderr_contains": "panic: index out of bounds: the len is 1 but the index is 1\n  --> src/main.rv:4",
+  "notes": "STD-10.11: a bad index panics with the indexing text and the Ravum line."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "run/break-in-while-condition",
+  "mode": "run-pass",
+  "stdout_contains": "6\n5\n40\n1\nxz\n",
+  "notes": "EXPR-6.5: a while condition is outside its own loop; break/continue there target the enclosing loop."
+}

@@ -1,0 +1,124 @@
+// Recursive-descent integer expression evaluator.
+use std::io;
+
+struct Parser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> char {
+        if self.pos < self.chars.len() {
+            self.chars[self.pos]
+        } else {
+            '$'
+        }
+    }
+
+    fn digit(c: char) -> Option<i64> {
+        match c {
+            '0' => Some(0),
+            '1' => Some(1),
+            '2' => Some(2),
+            '3' => Some(3),
+            '4' => Some(4),
+            '5' => Some(5),
+            '6' => Some(6),
+            '7' => Some(7),
+            '8' => Some(8),
+            '9' => Some(9),
+            _ => None,
+        }
+    }
+
+    fn atom(&mut self) -> Result<i64, Error> {
+        if self.peek() == '(' {
+            self.pos += 1;
+            let v = self.expr()?;
+            if self.peek() != ')' {
+                return Err(Error::new("expected )"));
+            }
+            self.pos += 1;
+            return Ok(v);
+        }
+        let mut n: i64 = 0;
+        let mut seen = false;
+        loop {
+            match Parser::digit(self.peek()) {
+                Some(d) => {
+                    n = n * 10 + d;
+                    seen = true;
+                    self.pos += 1;
+                }
+                None => break,
+            }
+        }
+        if seen {
+            Ok(n)
+        } else {
+            Err(Error::new("expected number"))
+        }
+    }
+
+    fn term(&mut self) -> Result<i64, Error> {
+        let mut v = self.atom()?;
+        while self.peek() == '*' || self.peek() == '/' {
+            let op = self.peek();
+            self.pos += 1;
+            let r = self.atom()?;
+            if op == '*' {
+                v *= r;
+            } else {
+                v = v.checked_div(r).ok_or(Error::new("division by zero"))?;
+            }
+        }
+        Ok(v)
+    }
+
+    fn expr(&mut self) -> Result<i64, Error> {
+        let mut v = self.term()?;
+        while self.peek() == '+' || self.peek() == '-' {
+            let op = self.peek();
+            self.pos += 1;
+            let r = self.term()?;
+            if op == '+' {
+                v += r;
+            } else {
+                v -= r;
+            }
+        }
+        Ok(v)
+    }
+}
+
+fn eval(text: &str) -> Result<i64, Error> {
+    let clean = text.replace(" ", "");
+    let mut p = Parser {
+        chars: clean.chars(),
+        pos: 0
+    };
+    let v = p.expr()?;
+    if p.pos != p.chars.len() {
+        return Err(Error::new("trailing input"));
+    }
+    Ok(v)
+}
+
+fn show(text: &str) {
+    match eval(text) {
+        Ok(v) => io::println(v.to_string().as_str()),
+        Err(e) => io::println(e.message.as_str()),
+    }
+}
+
+fn main() {
+    show("2 + 3 * (4 - 1)");
+    show("10 / 0");
+    show("1 +");
+}
+
+test fn precedence() -> Result<(), Error> {
+    assert_eq(eval("2+3*4")?, 14);
+    assert(eval("(1").is_err());
+    Ok(())
+}

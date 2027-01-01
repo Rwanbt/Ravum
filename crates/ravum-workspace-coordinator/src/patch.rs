@@ -297,7 +297,7 @@ pub fn apply(file_patch: &FilePatch, original: &str) -> Result<String, PatchErro
 /// agents editing different functions of the same file usually share context
 /// lines; treating that shared context as a conflict would block legitimate
 /// independent work. This was measured, not guessed: see
-/// `docs/mvp/M1-evidence.md` §"Constat COLLAB".
+/// `docs/archive/mvp/M1-evidence.md` §"Constat COLLAB".
 pub fn touched_ranges(files: &[FilePatch]) -> Vec<(String, usize, usize)> {
     let mut out = Vec::new();
     for file in files {

@@ -1,0 +1,5 @@
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    v.push(1);
+    let _x = v.remove(1);
+}

@@ -18,8 +18,12 @@ name = "ravum-daemon-bench"
 path = "src/bin/ravum-daemon-bench/main.rs"
 
 [dependencies]
+getrandom = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 # L2.4 end-to-end gate: the bench drives the real bounded batch collector.
 ravum-batch = { path = "../ravum-batch" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"

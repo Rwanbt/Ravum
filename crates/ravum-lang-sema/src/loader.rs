@@ -49,8 +49,10 @@ use ravum_lang_syntax::diag::{Diagnostic, DiagnosticBag};
 use ravum_lang_syntax::parser::parse_file;
 use ravum_lang_syntax::source::SourceMap;
 use ravum_lang_syntax::span::{FileId, Span};
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::BuildHasher;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -118,6 +120,51 @@ pub struct DependencyDecl {
     pub span: Span,
 }
 
+/// One `[native]` entry (RFC-E11-SQLITE NAT-1): a pre-built native library
+/// the package links. `path` is relative to the package; `{os}` and `{arch}`
+/// are replaced by the host platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeDecl {
+    pub name: String,
+    pub kind: NativeKind,
+    pub path: String,
+    pub lib: String,
+    /// `(platform, hex)`: `""` for the plain `sha256` key, `"<os>-<arch>"`
+    /// for a `sha256-<os>-<arch>` key.
+    pub sha256: Vec<(String, String)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeKind {
+    Static,
+    Dylib,
+}
+
+impl NativeKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            NativeKind::Static => "static",
+            NativeKind::Dylib => "dylib",
+        }
+    }
+}
+
+/// A native library resolved on disk, its digest checked, and used by at
+/// least one `extern "C" from "<name>"` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeLib {
+    pub name: String,
+    /// The package whose `[native]` section declares it.
+    pub package: String,
+    pub kind: NativeKind,
+    /// Absolute directory passed to `rustc -L native=`.
+    pub dir: PathBuf,
+    pub lib: String,
+    /// `sha256:<hex>` of the library file.
+    pub digest: String,
+}
+
 /// Strict, validated `ravum.toml` content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageManifest {
@@ -126,6 +173,8 @@ pub struct PackageManifest {
     pub edition: String,
     /// Sorted by dependency name (deterministic).
     pub dependencies: Vec<DependencyDecl>,
+    /// `[native]` entries, sorted by name.
+    pub native: Vec<NativeDecl>,
 }
 
 /// A resolved local dependency (transitive entries included).
@@ -216,17 +265,25 @@ pub struct LoadOptions {
 
 /// Per-session parse cache (language server).
 ///
-/// Keyed by `(content hash, FileId)`: a parse result embeds the `FileId` in every
-/// `NodeId` and every diagnostic span, so it may only be reused for the same
-/// `FileId`. An unchanged file whose `FileId` did not move is not parsed again.
-/// The cache is bounded — it clears itself at [`PARSE_CACHE_LIMIT`] entries (each
-/// entry holds a full AST), so a long editor session cannot grow without bound.
-/// `hits`/`misses` are exposed for tests and diagnostics.
+/// Keep the latest parse for each `FileId`. A hit requires exact source
+/// equality: the cached tree and diagnostic spans must match the new snapshot.
+/// The cache clears at [`PARSE_CACHE_LIMIT`] distinct file IDs.
 #[derive(Debug, Default)]
 pub struct ParseCache {
-    entries: BTreeMap<(u64, FileId), (Program, Vec<Diagnostic>)>,
+    entries: BTreeMap<FileId, CachedParse>,
     hits: u64,
     misses: u64,
+    /// Parsed ahead of the current load ([`prefetch`]), emptied by it.
+    prefetched: BTreeMap<FileId, (String, Program, Vec<Diagnostic>)>,
+    #[cfg(test)]
+    prefetch_used: u64,
+}
+
+#[derive(Debug)]
+struct CachedParse {
+    text: String,
+    program: Program,
+    diags: Vec<Diagnostic>,
 }
 
 /// Maximum number of parsed files kept per session.
@@ -257,35 +314,44 @@ impl ParseCache {
         self.misses
     }
 
-    fn get(&mut self, key: &(u64, FileId)) -> Option<(Program, Vec<Diagnostic>)> {
-        match self.entries.get(key) {
-            Some((program, diags)) => {
-                self.hits += 1;
-                Some((program.clone(), diags.clone()))
-            }
-            None => {
-                self.misses += 1;
-                None
-            }
+    fn get(&mut self, file: FileId, text: &str) -> Option<(Program, Vec<Diagnostic>)> {
+        if let Some(entry) = self.entries.get(&file).filter(|entry| entry.text == text) {
+            self.hits += 1;
+            return Some((entry.program.clone(), entry.diags.clone()));
         }
+        self.misses += 1;
+        None
     }
 
-    fn insert(&mut self, key: (u64, FileId), program: Program, diags: Vec<Diagnostic>) {
-        if self.entries.len() >= PARSE_CACHE_LIMIT {
+    fn holds(&self, file: FileId, text: &str) -> bool {
+        self.entries.get(&file).is_some_and(|e| e.text == text)
+    }
+
+    fn take_prefetched(&mut self, file: FileId, text: &str) -> Option<(Program, Vec<Diagnostic>)> {
+        let (source, program, diags) = self.prefetched.remove(&file)?;
+        if source != text {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            self.prefetch_used += 1;
+        }
+        Some((program, diags))
+    }
+
+    fn insert(&mut self, file: FileId, text: String, program: Program, diags: Vec<Diagnostic>) {
+        if self.entries.len() >= PARSE_CACHE_LIMIT && !self.entries.contains_key(&file) {
             self.entries.clear();
         }
-        self.entries.insert(key, (program, diags));
+        self.entries.insert(
+            file,
+            CachedParse {
+                text,
+                program,
+                diags,
+            },
+        );
     }
-}
-
-/// FNV-1a 64 over the file text: deterministic, dependency-free cache key.
-fn content_hash(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 /// Everything the CLI needs after a successful (or failed) load.
@@ -311,6 +377,10 @@ pub struct LoadedPackage {
     /// Aggregate `sha256:<hex>` of the resolved dependencies (empty digest when
     /// there is no dependency).
     pub dependencies_digest: String,
+    /// Native libraries the program links (RFC-E11-SQLITE NAT-1, NAT-2).
+    /// Their digests are folded into `dependencies_digest`, so they are part
+    /// of the build identity.
+    pub natives: Vec<NativeLib>,
     pub lockfile_state: LockfileState,
     /// Wall-clock time spent in the parser while loading this package (all
     /// files, dependencies included). Additive measurement for `--timings`;
@@ -324,6 +394,16 @@ pub struct LoadedPackage {
     /// failed before registering anything. A language-server session merges
     /// this into its table after every analysis.
     pub file_ids: BTreeMap<PathBuf, FileId>,
+}
+
+/// How many dependencies `<dir>/ravum.toml` declares, without loading the
+/// package; `None` when it cannot be read or is invalid (a load says why).
+pub fn declared_dependencies(dir: &Path) -> Option<usize> {
+    let text = fs::read_to_string(dir.join("ravum.toml")).ok()?;
+    let (manifest, diags) = parse_manifest(&text, 0);
+    manifest
+        .filter(|_| !diags.has_errors())
+        .map(|m| m.dependencies.len())
 }
 
 // ---------------------------------------------------------------------------
@@ -350,6 +430,20 @@ pub fn load_package_with_parse_cache(
     options: &LoadOptions,
     cache: &mut ParseCache,
 ) -> LoadedPackage {
+    let mut out = load_unrelativized(path, options, cache);
+    cache.prefetched.clear();
+    // A directory is its own base; a file, or a path that cannot be read, is
+    // shown relative to its parent so that its own name stays in the message.
+    let base = match fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => path.to_path_buf(),
+        _ => path.parent().unwrap_or(path).to_path_buf(),
+    };
+    let relativize = paths::Relativizer::new(&base);
+    out.diags.rewrite_text(|text| relativize.apply(text));
+    out
+}
+
+fn load_unrelativized(path: &Path, options: &LoadOptions, cache: &mut ParseCache) -> LoadedPackage {
     match fs::metadata(path) {
         Ok(meta) if meta.is_file() => load_single_file(path, options, cache),
         Ok(meta) if meta.is_dir() => load_package_dir(path, options, cache),
@@ -390,6 +484,7 @@ impl LoadedPackage {
             crate_kind: None,
             dependencies: Vec::new(),
             dependencies_digest: empty_dependencies_digest(),
+            natives: Vec::new(),
             lockfile_state: LockfileState::NotApplicable,
             parse_time: Duration::ZERO,
             loaded_files: Vec::new(),
@@ -408,6 +503,9 @@ mod files;
 mod fsutil;
 mod graph;
 mod lockfile;
+mod native;
+mod paths;
+mod prefetch;
 mod sha256;
 mod toml;
 mod validate;
@@ -416,12 +514,17 @@ use crates::*;
 use digest::*;
 use files::*;
 use fsutil::*;
+pub use fsutil::{atomic_write, atomic_write_derived};
 use graph::*;
 use lockfile::*;
+use native::*;
+use prefetch::prefetch;
 pub use sha256::sha256_hex;
 use sha256::Sha256;
 use toml::*;
 use validate::*;
 
+#[cfg(test)]
+pub(crate) mod prefetch_tests;
 #[cfg(test)]
 mod tests;

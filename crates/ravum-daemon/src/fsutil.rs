@@ -1,10 +1,9 @@
 //! Small filesystem helpers shared by the snapshot store and the result cache.
 
 use crate::error::{DaemonError, Result};
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Joins a validated logical path onto a base directory, refusing anything that
 /// could escape that base. The check is redundant with request validation by
@@ -54,15 +53,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         ))
     })?;
     std::fs::create_dir_all(parent)?;
-    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    // `RandomState` is keyed from the system's random source.
+    let suffix = RandomState::new().hash_one(std::process::id());
     let tmp = parent.join(format!(
-        ".{}.tmp-{}-{seq}",
+        ".{}.tmp-{suffix:016x}",
         path.file_name()
             .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "write".to_owned()),
-        std::process::id()
+            .unwrap_or_else(|| "write".to_owned())
     ));
-    std::fs::write(&tmp, bytes)?;
+    write_new(&tmp, bytes)?;
     if path.exists() {
         // Content-addressed targets are only rewritten to heal a corrupt entry.
         std::fs::remove_file(path)?;
@@ -70,11 +69,20 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     match std::fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(_) => {
-            let result = std::fs::write(path, bytes);
+            let result = write_new(path, bytes);
             let _ = std::fs::remove_file(&tmp);
             result.map_err(DaemonError::from)
         }
     }
+}
+
+/// Creates `path` and fails if anything (a symbolic link included) is there.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    std::io::Write::write_all(&mut file, bytes)
 }
 
 /// Removes a directory tree only when its name matches the expected marker.
@@ -101,6 +109,24 @@ pub fn remove_dir_if_marked(path: &Path, marker: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_does_not_follow_a_planted_temporary_link() {
+        let dir = std::env::temp_dir().join(format!("ravum-daemon-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"untouched").unwrap();
+        for seq in 0..4096 {
+            let name = format!(".entry.tmp-{}-{seq}", std::process::id());
+            std::os::unix::fs::symlink(&victim, dir.join(name)).unwrap();
+        }
+        atomic_write(&dir.join("entry"), b"payload").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        assert_eq!(std::fs::read(dir.join("entry")).unwrap(), b"payload");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn safe_join_refuses_traversal() {

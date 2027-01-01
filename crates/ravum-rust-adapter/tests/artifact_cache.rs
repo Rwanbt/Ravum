@@ -134,6 +134,6 @@ fn msvc_output_is_not_byte_reproducible_which_is_why_the_cache_exists() {
     );
     assert_ne!(
         first.build.artifact_id, second.build.artifact_id,
-        "if this ever becomes reproducible, remove the disclaimer in docs/mvp/M2-evidence.md"
+        "if this ever becomes reproducible, remove the disclaimer in docs/archive/mvp/M2-evidence.md"
     );
 }

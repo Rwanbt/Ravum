@@ -11,7 +11,7 @@
 > | Date | 2026-11-11 |
 > | Branche / HEAD | `feat/lang-core-1.0-rc` @ `5d88ecb` |
 > | Spécification de référence | `core-1.0-draft.1` |
-> | Dépend de | [`RFC-P2-VERTICALS-BLOCKERS.md`](RFC-P2-VERTICALS-BLOCKERS.md), D6/D7 (`DECISIONS_REQUIRED.md`), EFF-1.1, UNS-9.4 |
+> | Dépend de | [`RFC-P2-VERTICALS-BLOCKERS.md`](RFC-P2-VERTICALS-BLOCKERS.md), D6/D7 (`docs/archive/DECISIONS_REQUIRED.md`), EFF-1.1, UNS-9.4 |
 > | Public visé | responsable (décision), `spec-architecture` (surface normative), agents d'implémentation |
 
 ## 1. Le problème que ce contrat résout
@@ -149,7 +149,7 @@ Une promotion (`experimental → candidate-stable`) est une **ratification**
 
 | # | Preuve | Vérifiable par |
 |---|---|---|
-| P1 | Décision humaine explicite (D6 pour le périmètre, D7 pour FFI/lien si concerné) | `DECISIONS_REQUIRED.md` mis à jour, ADR/RFC accepté |
+| P1 | Décision humaine explicite (D6 pour le périmètre, D7 pour FFI/lien si concerné) | `docs/archive/DECISIONS_REQUIRED.md` mis à jour, ADR/RFC accepté |
 | P2 | Cas positifs **et** négatifs dans la conformance, exécutés | `ravum-conformance run` sur le corpus expérimental, sortie liée à un SHA |
 | P3 | Inférence d'effets prouvée : transitivité, point fixe, récursion, `E-EFF-UNDECLARED` | tests unitaires de `effects.rs` + cas de conformance |
 | P4 | Profils : `pure` et `rt` refusent toujours la capacité | cas `E-EFF-PROFILE` |

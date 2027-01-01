@@ -20,8 +20,8 @@
 //!   (itération silencieuse puis passe finale qui émet les diagnostics). Le
 //!   corps d'une boucle est donc analysé comme s'il pouvait être exécuté après
 //!   lui-même : un mobile déplacé dans une boucle est refusé à l'itération
-//!   suivante (`E-OWN-USE-AFTER-MOVE`, note « déplacement possible à
-//!   l'itération précédente »).
+//!   suivante (`E-OWN-USE-AFTER-MOVE`, avec une note sur l'itération
+//!   précédente).
 //! * **Prêts** : un prêt `&place` / `&mut place` reste actif jusqu'à la fin de
 //!   l'instruction englobante ; les prêts créés dans les arguments ou le
 //!   récepteur d'un appel expirent à la fin de cet appel (`spec/language/
@@ -74,7 +74,7 @@ use ravum_lang_syntax::ast::{
 };
 use ravum_lang_syntax::diag::{Diagnostic, DiagnosticBag};
 use ravum_lang_syntax::span::Span;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Bornes de robustesse / performance (P0-H).
 ///
@@ -121,16 +121,39 @@ pub fn check_ownership(checked: &CheckedProgram, diags: &mut DiagnosticBag) -> O
     // merged it with `BTreeMap::append` after each `check_fn`; `append` moves
     // the whole accumulated map on every call, which made the phase quadratic
     // in the number of functions (25 758 ms of the 26 424 ms `check` at
-    // 50 110 lines, `docs/reports/LANG-TIMINGS.md` §8).
+    // 50 110 lines, `docs/archive/reports/LANG-TIMINGS.md` §8).
     let mut own = OwnFacts::default();
     // RFC-OWN-FACTS-2 step C1: the checker publishes its copy-ness decision once,
     // for every resolved type node, so the backend never re-derives it.
     publish_copy_type(&checked.facts, &mut own);
-    for (item, f) in fns {
-        let mut checker = OwnChecker::new(&checked.facts, diags, &mut own);
-        checker.check_fn(item, f);
+    let user_clones = std::sync::Arc::new(user_clones(&checked.facts, &fns));
+    // T13 step 2: reused bodies are not checked again.
+    fns.retain(|(item, _)| !checked.facts.reuse_bodies.contains_key(&item.id));
+    let workers = crate::threads::workers();
+    if workers >= 2 && fns.len() >= min_parallel_fns() {
+        parallel::check(&checked.facts, &fns, &user_clones, workers, diags, &mut own);
+    } else {
+        for (item, f) in fns {
+            let mut checker = OwnChecker::new(&checked.facts, diags, &mut own);
+            checker.user_clones = user_clones.clone();
+            checker.check_fn(item, f);
+        }
     }
     own
+}
+
+/// Below this many functions, threads cost more than they save.
+const MIN_PARALLEL_FNS: usize = 256;
+
+fn min_parallel_fns() -> usize {
+    #[cfg(test)]
+    if crate::threads::TEST_WORKERS
+        .with(std::cell::Cell::get)
+        .is_some()
+    {
+        return 0;
+    }
+    MIN_PARALLEL_FNS
 }
 
 /// RFC-OWN-FACTS-2 step C1: publish, for every resolved type node, whether the
@@ -208,8 +231,7 @@ pub(super) fn report_stored_reference(
     diags.error(
         E_REF_ESCAPE,
         ty.span,
-        "une référence ne peut pas être stockée dans un champ ou une charge utile d'énumération"
-            .to_string(),
+        "a reference cannot be stored in a struct field or an enum payload".to_string(),
     );
 }
 
@@ -261,6 +283,19 @@ pub(super) fn collect_fns<'a>(module: &'a Module, out: &mut Vec<(&'a Item, &'a F
     }
 }
 
+/// The types whose `impl` declares a method named `clone`.
+fn user_clones(facts: &Facts, fns: &[(&Item, &FnItem)]) -> std::collections::BTreeSet<NodeId> {
+    fns.iter()
+        .filter(|(_, f)| f.name.name == "clone")
+        .filter_map(|(item, _)| facts.fn_sigs.get(&item.id)?.params.first())
+        .filter(|param| param.is_receiver)
+        .filter_map(|param| match crate::typeck::deref_type(&param.ty) {
+            Type::Nominal { def, .. } => Some(def),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(super) type SlotId = u32;
 
 /// One projection on a place. `Deref` separates reference levels.
@@ -305,6 +340,9 @@ pub(super) struct SlotInfo {
     /// True when the binding certainly holds a `&'static str` (a string literal
     /// or a copy of one), the only storable reference in Core 1.0.
     pub(super) static_ref: bool,
+    /// L-OWN-020-2: a bounded borrow `&&str` (or `&mut &str`) whose target
+    /// text is certainly `'static`, so `*x` is a storable `&'static str`.
+    pub(super) static_pointee: bool,
     pub(super) decl_span: Span,
     /// Program-wide identity of the binding (RFC-OWN-FACTS-2 step C4).
     pub(super) binding: BindingId,
@@ -331,6 +369,8 @@ pub(super) struct PatBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PartialMove {
+    /// The projection that was moved.
+    pub(super) steps: Vec<Step>,
     pub(super) span: Span,
     pub(super) used_since: bool,
 }
@@ -422,6 +462,11 @@ pub(super) struct OwnChecker<'a> {
     /// analysis (a call whose earlier argument borrows, for instance). A nested
     /// block, branch or loop ends its own temporaries, never these.
     pub(super) loan_floor: usize,
+    /// Loans behind the value of the branch, arm or block tail just analysed,
+    /// kept by the enclosing construct when its value may borrow (OWN-3.7).
+    pub(super) carried: Vec<Loan>,
+    /// The place being formed is written or borrowed exclusively.
+    pub(super) exclusive_place: bool,
     pub(super) next_slot: SlotId,
     /// Diagnostics are emitted only when this is true (false during the silent
     /// fixpoint passes of loops).
@@ -440,13 +485,34 @@ pub(super) struct OwnChecker<'a> {
     /// Ownership decisions recorded for the backend (RFC-OWN-FACTS-1, step A).
     /// Shared across the functions of one program (see `check_ownership`).
     pub(super) own: &'a mut OwnFacts,
+    /// L-OWN-020-2: the `*x` expressions, `x` a bounded borrow of a static
+    /// text, recorded while `x` is in scope (a `match` tail is judged after
+    /// its arm's bindings are gone).
+    pub(super) static_derefs: std::collections::BTreeSet<crate::syntax::ast::NodeId>,
+    /// The function under analysis.
+    pub(super) current_fn: NodeId,
+    /// Types that declare their own `clone` method.
+    pub(super) user_clones: std::sync::Arc<std::collections::BTreeSet<NodeId>>,
+    /// Spans of the values written by a field shorthand (`S { name }`).
+    pub(super) shorthand_fields: std::collections::BTreeSet<(u32, u32)>,
+    /// What the current body writes and where its moves go.
+    uses: advice::Uses,
+    /// Loop depth at each move of the current function.
+    pub(super) move_depths: BTreeMap<(u32, u32), usize>,
+    /// Diagnostics of the current function, pushed once it has been read.
+    pending: Vec<advice::Pending>,
 }
 
+mod advice;
 mod checker_a;
 mod checker_b;
+mod parallel;
+#[cfg(test)]
+mod parallel_tests;
 mod state;
-pub use state::is_copy_type;
+pub(crate) use state::mentions_def;
 use state::*;
+pub use state::{held_params, holds_resource, is_copy_type};
 
 #[cfg(test)]
 mod tests;

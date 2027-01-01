@@ -1,0 +1,11 @@
+use std::ui;
+
+fn process(key: u64) -> () effects(ui, alloc) {
+    let id = ui::node(key);
+    ui::emit_begin(id);
+    ui::emit_end(id);
+}
+
+fn main() -> () effects(ui, alloc) {
+    process(1);
+}

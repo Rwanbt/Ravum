@@ -12,7 +12,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.emit_path_error(path.span, &error);
+                    self.emit_path_error(path.span, &error, Wanted::Literal);
                     self.facts.resolutions.insert(path.id, Resolution::Error);
                     for field in fields {
                         self.check_expr(&field.value, None);
@@ -201,10 +201,18 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 );
             }
             let Some(decl) = declared.iter().find(|d| d.name == field.name.name) else {
-                self.error(
+                let similar = self.similar_field(
+                    &field.name.name,
+                    declared.iter().filter(|d| {
+                        (d.public || self.aggregate_field_visible(def))
+                            && !provided.iter().any(|p| p.name.name == d.name)
+                    }),
+                );
+                self.error_similar(
                     "E-TYP-FIELD",
                     field.name.span,
                     format!("no field `{}` in this aggregate", field.name.name),
+                    similar,
                 );
                 self.check_expr(&field.value, None);
                 continue;
@@ -289,7 +297,16 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         let ty = match &pat.kind {
             PatKind::Wild => expected.clone(),
             PatKind::Binding { mutable, name } => {
-                self.bind_local(&name.name, expected.clone(), *mutable, false, pat.span);
+                // OWN-6.8 / P1: under a match on a reference, a binding is a
+                // bounded reference to the matched part, not a move of it.
+                let bound = match self.pat_by_ref {
+                    Some(m) if !matches!(expected, Type::Error | Type::Never) => Type::Ref {
+                        mutable: m,
+                        inner: Box::new(expected.clone()),
+                    },
+                    _ => expected.clone(),
+                };
+                self.bind_local(&name.name, bound, *mutable, false, pat.span);
                 expected.clone()
             }
             PatKind::Lit(lit) => self.check_lit_pattern(pat, lit, expected),
@@ -335,7 +352,18 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 self.check_variant_pattern(pat, path, fields, expected)
             }
         };
-        self.facts.pat_types.insert(pat.id, ty.clone());
+        // A binding under a match on a reference records its own type, the
+        // bounded reference (OWN-6.8); the pattern still matches `ty`.
+        let recorded = match (&pat.kind, self.pat_by_ref) {
+            (PatKind::Binding { .. }, Some(m)) if !matches!(ty, Type::Error | Type::Never) => {
+                Type::Ref {
+                    mutable: m,
+                    inner: Box::new(ty.clone()),
+                }
+            }
+            _ => ty.clone(),
+        };
+        self.facts.pat_types.insert(pat.id, recorded);
         ty
     }
 
@@ -533,7 +561,7 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                 Type::Error
             }
             Err(error) => {
-                self.emit_path_error(pat.span, &error);
+                self.emit_path_error(pat.span, &error, Wanted::Pattern(VariantKind::Unit));
                 Type::Error
             }
         }
@@ -570,7 +598,11 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             match resolve::resolve_value_path(self.world, self.module, &self.generics, path) {
                 Ok(target) => target,
                 Err(error) => {
-                    self.emit_path_error(pat.span, &error);
+                    let kind = match fields {
+                        VariantPatFields::Tuple(_) => VariantKind::Tuple,
+                        VariantPatFields::Struct(_) => VariantKind::Struct,
+                    };
+                    self.emit_path_error(pat.span, &error, Wanted::Pattern(kind));
                     for field in variant_pat_patterns(fields) {
                         self.check_pattern(field, &Type::Error);
                     }
@@ -704,10 +736,18 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
                             self.check_pattern(&field.pat, &ty);
                         }
                         None => {
-                            self.error(
+                            let similar = self.similar_field(
+                                &field.name.name,
+                                variant_info
+                                    .fields
+                                    .iter()
+                                    .filter(|f| !field_pats.iter().any(|p| p.name.name == f.name)),
+                            );
+                            self.error_similar(
                                 "E-TYP-FIELD",
                                 field.name.span,
                                 format!("no field `{}` in this variant", field.name.name),
+                                similar,
                             );
                             self.check_pattern(&field.pat, &Type::Error);
                         }

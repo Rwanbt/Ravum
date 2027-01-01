@@ -18,8 +18,9 @@
 //! `cargo test -p ravum-lang-codegen --test emit_constructs`
 
 use ravum_lang_codegen::{generate, GenOptions};
-use ravum_lang_sema::facts::{CheckOptions, Profile};
+use ravum_lang_sema::facts::{CheckOptions, CheckedProgram, Profile};
 use ravum_lang_sema::loader::{load_package_with_options, LoadOptions};
+use ravum_lang_sema::reload::{dsp_contract, reload_contract};
 use ravum_lang_sema::{check, syntax};
 use std::path::PathBuf;
 
@@ -76,6 +77,16 @@ fn compile_with_options(
     crate_root: &str,
     options: &GenOptions,
 ) -> Result<String, String> {
+    compile_with(label, source, crate_root, |_| options.clone())
+}
+
+/// `options` may depend on the checked program (reload and DSP contracts).
+fn compile_with(
+    label: &str,
+    source: &str,
+    crate_root: &str,
+    options: impl FnOnce(&CheckedProgram) -> GenOptions,
+) -> Result<String, String> {
     let dir = TempDir::new(label);
     let manifest =
         format!("[package]\nname = \"{label}\"\nversion = \"0.1.0\"\nedition = \"core-1.0\"\n");
@@ -119,7 +130,7 @@ fn compile_with_options(
         Some(checked) => checked,
         None => return Err(format!("checker produced no CheckedProgram for `{label}`")),
     };
-    generate(&checked, options)
+    generate(&checked, &options(&checked))
         .map_err(|error| format!("code generation failed for `{label}`: {}", error.message))
 }
 
@@ -508,7 +519,8 @@ fn string_and_char_escapes_are_re_escaped_for_rust() {
 
 #[test]
 fn io_builtins_map_to_the_runtime_helpers() {
-    let source = r#"
+    let source = r#"use std::io;
+
 fn main() {
     io::println("out");
     io::print("out");
@@ -531,7 +543,9 @@ fn main() {
 
 #[test]
 fn environment_and_file_builtins_map_to_the_runtime_helpers() {
-    let source = r#"
+    let source = r#"use std::fs;
+use std::env;
+
 fn main() {
     let value = env::var("RAVUM_ABSENT_VARIABLE");
     let present = fs::exists("no-such-file.ravum");
@@ -554,7 +568,8 @@ fn main() {
 
 #[test]
 fn free_math_builtins_are_emitted_as_method_calls() {
-    let source = r#"
+    let source = r#"use std::math;
+
 fn main() {
     let a = math::abs(0.0 - 2.0);
     let b = math::sqrt(2.0);
@@ -586,7 +601,10 @@ fn integer_math_builtins_are_refused_by_the_checker() {
     // The Core 1.0 `std::math` surface is `f64` only. The emitter's non-float
     // branch for `math::{min,max}` is therefore unreachable from an accepted
     // program; this contract pins the refusal instead of pretending to cover it.
-    let message = match compile_source("emit", "fn main() {\n    let hi = math::max(1, 2);\n}\n") {
+    let message = match compile_source(
+        "emit",
+        "use std::math;\nfn main() {\n    let hi = math::max(1, 2);\n}\n",
+    ) {
         Ok(_) => panic!("integer `math::max` must be refused by the checker"),
         Err(message) => message,
     };
@@ -598,7 +616,8 @@ fn integer_math_builtins_are_refused_by_the_checker() {
 
 #[test]
 fn float_min_and_max_keep_the_signed_zero_tie() {
-    let source = r#"
+    let source = r#"use std::math;
+
 fn main() {
     let hi = math::max(1.0, 2.0);
     let lo = math::min(1.0, 2.0);
@@ -636,8 +655,8 @@ fn main() {
         &[
             ".lines().map(|rv_line| rv_line.to_string()).collect::<Vec<String>>()",
             ".trim().to_string()",
-            ".parse::<i64>()",
-            ".parse::<f64>()",
+            "crate::rv_parse_i64(",
+            "crate::rv_parse_f64(",
         ],
         source,
     );
@@ -646,7 +665,10 @@ fn main() {
 #[test]
 fn a_builtin_function_used_as_a_value_is_refused_by_the_checker() {
     // The checker diagnoses a bare builtin before lowering to Rust.
-    let message = match compile_source("emit", "fn main() {\n    let write = io::println;\n}\n") {
+    let message = match compile_source(
+        "emit",
+        "use std::io;\nfn main() {\n    let write = io::println;\n}\n",
+    ) {
         Ok(_) => panic!("a builtin used as a value must be refused by the checker"),
         Err(message) => message,
     };
@@ -725,7 +747,8 @@ fn panic_without_a_message_is_refused_by_the_checker() {
 
 #[test]
 fn parse_builtins_emit_the_result_mapping() {
-    let source = r#"
+    let source = r#"use std::string;
+
 fn main() {
     let n = string::parse_i64("42");
     let f = string::parse_f64("1.5");
@@ -734,7 +757,11 @@ fn main() {
     let code = emitted(source);
     assert_emitted(
         &code,
-        &["parse::<i64>()", "parse::<f64>()", ".trim()"],
+        &[
+            "crate::rv_parse_i64(",
+            "crate::rv_parse_f64(",
+            ".map_err(crate::Error::new)",
+        ],
         source,
     );
 }
@@ -886,7 +913,10 @@ fn prelude_constants_that_the_checker_does_not_expose_are_refused() {
     // `resolve` only produces `ValuePath::BuiltinConst("Option::None")`; the
     // emitter's `math::PI` / `math::E` / primitive `MIN`/`MAX` arms therefore
     // have no accepted program behind them.
-    let message = match compile_source("emit", "fn main() {\n    let pi = math::PI;\n}\n") {
+    let message = match compile_source(
+        "emit",
+        "use std::math;\nfn main() {\n    let pi = math::PI;\n}\n",
+    ) {
         Ok(_) => panic!("`math::PI` must be refused by the resolver"),
         Err(message) => message,
     };
@@ -935,7 +965,7 @@ test fn second() -> Result<(), Error> {
     assert_emitted(
         &code,
         &[
-            "crate::rv_install_test_panic_hook();",
+            "crate::rv_install_test_panic_hook(crate::__RV_LINES);",
             "--filter",
             "first",
             "second",
@@ -998,13 +1028,17 @@ fn main() {
     assert_emitted(
         &code,
         &[
-            ".abs()",
+            "__rv_abs_",
             ".wrapping_add(1i32)",
             ".saturating_sub(2i32)",
             ".checked_mul(3i32)",
             ".sqrt()",
             ".max(",
             ".min(",
+            // STD-6.5: the method form carries the explicit signed-zero tie.
+            "== 0.0 &&",
+            "{ 0.0 }",
+            "{ -0.0 }",
         ],
         source,
     );
@@ -1067,7 +1101,8 @@ fn the_checker_pins_the_assertion_arities_before_codegen() {
 fn deferred_initialization_emits_an_explicit_type_and_no_placeholder() {
     let rust = compile_source(
         "deferred-init",
-        r#"
+        r#"use std::io;
+
 fn main() {
     let mut count: i32;
     count = 4;
@@ -1101,4 +1136,189 @@ fn main() {}
     assert!(!code.contains("#![forbid(unsafe_code)]"), "{code}");
     assert_eq!(code.matches("#[allow(unsafe_code)]").count(), 1);
     assert_eq!(code.matches("unsafe {").count(), 1);
+}
+
+/// Compile `rust` with `rustc`; the produced file stays in the returned directory.
+fn rustc(rust: &str, extra: &[&str]) -> TempDir {
+    let dir = TempDir::new("rustc");
+    std::fs::write(dir.path.join("main.rs"), rust).expect("cannot write the generated Rust");
+    let output = std::process::Command::new(
+        std::env::var("RAVUM_RUSTC").unwrap_or_else(|_| "rustc".to_string()),
+    )
+    .args([
+        "--edition",
+        "2021",
+        "--crate-name",
+        "emitted",
+        "-o",
+        "out.bin",
+    ])
+    .args(extra)
+    .arg("main.rs")
+    .current_dir(&dir.path)
+    .output()
+    .expect("cannot run rustc");
+    assert!(
+        output.status.success(),
+        "rustc refused the generated Rust:\n{}\n{rust}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    dir
+}
+
+/// One program, one build: float and enum matches next to a type with a phantom variant,
+/// a generic struct that holds only one of its parameters, and contracts whose
+/// values cannot be shown.
+#[test]
+fn unheld_parameters_and_unshown_contract_values_run_as_written() {
+    let source = r#"use std::io;
+
+enum E<T> { A, B }
+struct P<T, U> { v: U }
+struct Agg { v: i64 }
+
+fn pick<T>(e: E<T>) -> i64 {
+    match e { E::A => 3, E::B => 0 }
+}
+fn scale(x: f64) -> i64 {
+    match x { 1.5 => 15, _ => 0 }
+}
+fn wrap<T>(v: i64) -> P<T, i64> {
+    P { v: v }
+}
+fn mk(x: i64) -> Agg ensures result.v > 0 {
+    Agg { v: x }
+}
+fn read(a: Agg) -> i64 requires a.v > 0 {
+    a.v
+}
+
+fn main() {
+    let e: E<bool> = E::A;
+    let p: P<bool, i64> = wrap(4);
+    let copy = p.clone();
+    io::println(&pick(e).to_string());
+    io::println(&scale(1.5).to_string());
+    io::println(&copy.v.to_string());
+    io::println(&read(mk(7)).to_string());
+    let _bad = mk(-1);
+}
+"#;
+    let code = emitted(source);
+    let dir = rustc(&code, &[]);
+    let output = std::process::Command::new(dir.path.join("out.bin"))
+        .output()
+        .expect("cannot run the generated program");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stdout, "3\n15\n4\n7\n", "{stderr}");
+    assert!(!output.status.success());
+    // An aggregate result has no rendering: the clause is named without values.
+    assert!(stderr.contains("result.v > 0"), "{stderr}");
+    assert!(!stderr.contains("result ="), "{stderr}");
+}
+
+#[test]
+fn reload_and_dsp_entries_are_emitted_once_when_the_program_has_submodules() {
+    let reload = compile_with(
+        "reload-modules",
+        r#"mod data {
+    pub struct Row { pub id: u64 }
+}
+use data::Row;
+enum State { Empty, One(Row) }
+fn init() -> State { State::Empty }
+fn step(state: State, line: String) -> State { state }
+fn main() {}
+"#,
+        "main.rv",
+        |checked| GenOptions {
+            reload: Some(reload_contract(checked).expect("reload contract")),
+            ..GenOptions::default()
+        },
+    )
+    .expect("accepted");
+    // The canonical impl of `Row` lives in its module, the entry in the root.
+    assert_eq!(
+        reload.matches("fn rv_reload_entry()").count(),
+        1,
+        "{reload}"
+    );
+    assert_eq!(
+        reload.matches("impl crate::RvCanon for").count(),
+        2,
+        "{reload}"
+    );
+    rustc(&reload, &["--emit=metadata"]);
+
+    let dsp = compile_with(
+        "dsp-modules",
+        r#"mod gain {
+    pub fn apply(x: f32) -> f32 { x * 0.5 }
+}
+struct State { z1: f32, z2: f32 }
+fn process_sample(state: &mut State, input: f32) -> f32 { gain::apply(input) }
+fn main() {}
+"#,
+        "main.rv",
+        |checked| GenOptions {
+            dsp: Some(dsp_contract(checked).expect("dsp contract")),
+            ..GenOptions::default()
+        },
+    )
+    .expect("accepted");
+    assert_eq!(dsp.matches("pub mod rv_dsp_abi").count(), 1, "{dsp}");
+    rustc(&dsp, &["--emit=metadata", "--crate-type", "cdylib"]);
+}
+
+#[test]
+fn network_types_alone_do_not_pull_operations_into_a_binary() {
+    let source = r#"
+fn keep(stream: TcpStream) -> TcpStream { stream }
+fn echo(response: HttpResponse) -> HttpResponse { response }
+fn main() {}
+"#;
+    let code = compile_source("net-types", source).unwrap();
+    assert_emitted(
+        &code,
+        &["pub struct TcpStream", "pub struct HttpResponse"],
+        source,
+    );
+    for operation in [
+        "fn rv_net_listen(",
+        "fn rv_http_get(",
+        "fn rv_net_accept_async(",
+    ] {
+        assert!(!code.contains(operation), "{operation}");
+    }
+}
+
+#[test]
+fn library_preserves_public_network_helpers() {
+    let code = compile_lib_source(
+        "net-lib",
+        "pub fn answer() -> i32 { 42 }",
+        &GenOptions::default(),
+    )
+    .unwrap();
+    assert!(code.contains("pub fn rv_http_get("));
+    assert!(code.contains("pub fn rv_net_accept_async("));
+}
+
+#[test]
+fn network_accessors_in_uncalled_helpers_keep_their_implementations() {
+    for (source, operation) in [
+        (
+            "use std::net; fn port(l: &TcpListener) -> u16 { net::local_port(l) } fn main() {}",
+            "rv_net_local_port",
+        ),
+        (
+            "use std::http; fn status(r: &HttpResponse) -> u16 { http::status(r) } fn main() {}",
+            "rv_http_status",
+        ),
+    ] {
+        let code = compile_source("net-accessor", source).unwrap();
+        assert!(code.contains(&format!("pub fn {operation}(")));
+        assert!(code.contains(&format!("crate::{operation}(")));
+    }
 }

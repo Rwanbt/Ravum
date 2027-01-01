@@ -42,7 +42,7 @@ fn report() -> &'static Value {
         let parsed: Value =
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("lab report is not JSON: {e}"));
         // The human table must name every scenario; it is the artifact quoted in
-        // docs/mvp/MVP-0b-collab-2-3.md.
+        // docs/archive/mvp/MVP-0b-collab-2-3.md.
         for result in parsed["results"].as_array().expect("results") {
             let id = result["id"].as_str().expect("scenario id");
             assert!(stdout.contains(id), "lab table is missing {id}:\n{stdout}");

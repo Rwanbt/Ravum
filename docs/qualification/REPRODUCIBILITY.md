@@ -231,3 +231,32 @@ Lecture :
    la comparaison porte sur le digest, pas sur le nom d'hôte.
 3. **Statut R7** : `fait sur le périmètre` (même image + toolchain épinglée,
    deux runners) ; la limite inter-OS reste écrite et non revendiquée.
+
+## Linux — répertoires Cargo distincts (23 décembre 2026)
+
+Sur `307104e`, deux compilations standard `cargo build --locked --release
+-p ravum-lang-cli` dans deux répertoires différents ont produit des octets
+différents. Les chemins absolus des sources générées par Cranelift figurent
+dans les deux binaires. En outre, le script de mesure lisait toujours
+`target/release/ravum-lang`, même avec un autre `CARGO_TARGET_DIR` : un
+ancien binaire pouvait donc donner un faux accord.
+
+Sur `888d06d11c70bfc72cbf3cd065483a8225543d27`, le script remappe aussi
+le répertoire de compilation vers `/rv-target` et mesure le chemin réellement
+sélectionné. Reproduction depuis une copie propre, sans cache de compilation :
+
+```bash
+unset CARGO_TARGET_DIR
+bash scripts/repro-build.sh --output target/default.json
+other=$(mktemp -d "../rv repro-XXXXXX")
+CARGO_TARGET_DIR="$other" bash scripts/repro-build.sh --output target/external.json
+cmp target/release/ravum-lang "$other/release/ravum-lang"
+sha256sum target/release/ravum-lang "$other/release/ravum-lang"
+```
+
+**TESTED** sur une machine Linux x86_64, rustc 1.95.0 : `cmp` réussit,
+10 071 984 octets, SHA-256 commun
+`3ab6129c15375124e585c139f4169f79f5330c919e030f1b6620c38d3f8913d4`.
+Les chemins, tailles et empreintes des deux JSON ont été vérifiés contre
+les fichiers. Ce résultat porte sur le script à drapeaux fixés, pas sur
+une compilation Cargo ordinaire ni sur une signature.

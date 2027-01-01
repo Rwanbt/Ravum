@@ -1,0 +1,12 @@
+use std::io;
+use std::thread;
+
+fn work(i: i64) -> () effects(io, alloc) {
+    io::println(&i.to_string());
+}
+
+fn main() -> () effects(io, thread, alloc) {
+    for i in 0i64..4 {
+        let h = thread::spawn(work, i);
+    }
+}

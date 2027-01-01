@@ -1,0 +1,6 @@
+fn main() {
+    let mut v: Vec<String> = Vec::new();
+    let s = String::from("a");
+    v.insert(0, s);
+    let _n = s.len();
+}

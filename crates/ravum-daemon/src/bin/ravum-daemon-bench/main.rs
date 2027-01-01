@@ -1,6 +1,6 @@
 //! MVP-0b incremental-analysis measurement harness.
 //!
-//! Produces the raw evidence files quoted by `docs/mvp/MVP-0b-incremental.md`:
+//! Produces the raw evidence files quoted by `docs/archive/mvp/MVP-0b-incremental.md`:
 //!
 //! * `--suite campaign` — 7 edit categories × 3 modes × 10 samples;
 //! * `--suite scale` — cold vs persistent-incremental at three unit sizes;

@@ -1,0 +1,9 @@
+use std::io;
+
+fn hello() effects(io) {
+    io::println("x");
+}
+
+fn main() {
+    hello();
+}

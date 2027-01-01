@@ -1,0 +1,8 @@
+{
+  "id": "effects/rt-stack-bounded-ok",
+  "mode": "compile-pass",
+  "args": [
+    "--profile",
+    "rt"
+  ]
+}

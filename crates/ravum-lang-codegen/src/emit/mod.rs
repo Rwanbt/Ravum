@@ -30,6 +30,7 @@
 //! when both exist and disagree; see [`Emitter::item_path`].
 
 use crate::prelude::PRELUDE;
+use crate::split::{GeneratedRust, ModuleSpan};
 use crate::{CodegenError, GenOptions};
 use ravum_lang_sema::facts::{
     BindingId, CallTarget, CheckedProgram, ConstValue, MethodTarget, Resolution, UseKind,
@@ -141,6 +142,63 @@ fn ast_ffi_safe(ty: &AstType) -> bool {
     }
 }
 
+/// How one `extern` parameter or return crosses the C boundary (NAT-3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FfiKind {
+    Scalar,
+    Handle,
+    Text,
+    OptString,
+}
+
+fn ffi_scalar(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::Isize
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::Unit
+    )
+}
+
+fn ffi_is_handle(ty: &Type) -> bool {
+    matches!(ty, Type::Nominal { def, .. } if *def == ravum_lang_sema::builtins::PRELUDE_CHANDLE_DEF)
+}
+
+fn ffi_param_kind(ty: &Type) -> Option<FfiKind> {
+    if ffi_scalar(ty) {
+        Some(FfiKind::Scalar)
+    } else if ffi_is_handle(ty) {
+        Some(FfiKind::Handle)
+    } else if matches!(ty, Type::Ref { mutable: false, inner } if **inner == Type::Str) {
+        Some(FfiKind::Text)
+    } else {
+        None
+    }
+}
+
+fn ffi_return_kind(ty: &Type) -> Option<FfiKind> {
+    if ffi_scalar(ty) {
+        Some(FfiKind::Scalar)
+    } else if ffi_is_handle(ty) {
+        Some(FfiKind::Handle)
+    } else if matches!(ty, Type::Option(inner) if **inner == Type::String) {
+        Some(FfiKind::OptString)
+    } else {
+        None
+    }
+}
+
 /// Entry point object kept stable for `lib.rs`: build it and call `generate`.
 pub struct Generator<'a> {
     pub checked: &'a CheckedProgram,
@@ -152,7 +210,7 @@ impl<'a> Generator<'a> {
         Self { checked, options }
     }
 
-    pub fn generate(&self) -> Result<String, CodegenError> {
+    pub fn generate(&self) -> Result<GeneratedRust, CodegenError> {
         let index = Index::build(self.checked);
         let emitter = Emitter {
             checked: self.checked,
@@ -160,6 +218,9 @@ impl<'a> Generator<'a> {
             index,
             array_moves: std::cell::RefCell::new(ArrayMovePlan::default()),
             shadowed_names: std::cell::RefCell::new(BTreeSet::new()),
+            loops: Default::default(),
+            line: Default::default(),
+            line_tables: Default::default(),
         };
         emitter.verify_ownership_facts()?;
         emitter.run()
@@ -173,6 +234,7 @@ impl<'a> Generator<'a> {
 struct Buf {
     out: String,
     indent: usize,
+    modules: Vec<ModuleSpan>,
 }
 
 impl Buf {
@@ -180,6 +242,7 @@ impl Buf {
         Buf {
             out: String::new(),
             indent,
+            modules: Vec::new(),
         }
     }
 
@@ -213,16 +276,20 @@ impl Buf {
 mod builtins;
 mod index;
 mod names;
+mod phantom;
 
 use builtins::*;
 use index::*;
+use lines::enclose;
 use names::*;
 mod emitter_calls;
 mod emitter_expr;
 mod emitter_items;
 mod emitter_patterns;
+mod emitter_reload;
 mod emitter_types;
 mod emitter_value;
+mod lines;
 
 // ---------------------------------------------------------------------------
 // Emitter.
@@ -240,6 +307,23 @@ struct Emitter<'a> {
     /// (or unit struct) pattern, so such a local is emitted under another
     /// name (G-6.38: `IDENT` always binds).
     shadowed_names: std::cell::RefCell<BTreeSet<String>>,
+    loops: std::cell::RefCell<LoopLabels>,
+    /// File and line the text being written comes from, as its last marker
+    /// says (see [`lines`]).
+    line: std::cell::Cell<Option<(u32, u32)>>,
+    /// Rust paths of the line tables written so far.
+    line_tables: std::cell::RefCell<Vec<String>>,
+}
+
+/// The loops around the code being emitted. A `break`/`continue` written in a
+/// `while` condition targets the enclosing loop (the condition is not part of
+/// its own loop), which rustc accepts only with a label (E0590).
+#[derive(Default)]
+struct LoopLabels {
+    /// One entry per enclosing loop: whether its label is used.
+    labelled: Vec<bool>,
+    /// Number of loops around the innermost `while` condition being emitted.
+    condition: Option<usize>,
 }
 
 impl<'a> Emitter<'a> {
@@ -530,7 +614,7 @@ impl<'a> Emitter<'a> {
     #[cfg(debug_assertions)]
     fn expr_location(&self, expr: &Expr) -> String {
         match self.checked.files.get(expr.span.file as usize) {
-            Some(file) => format!("{}:{}", file.path, file.line_of(expr.span.start)),
+            Some(file) => format!("{}:{}", one_line(&file.path), file.line_of(expr.span.start)),
             None => "unknown-file".to_string(),
         }
     }
@@ -564,7 +648,62 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn run(&self) -> Result<String, CodegenError> {
+    fn emit_runtime(&self, buf: &mut Buf) {
+        // Use the same resolved targets as call lowering, including calls in
+        // helpers and tests. Without UI calls the queue stays empty, so its
+        // lifecycle hooks are identities. NodeId remains a valid signature type.
+        let mut uses_ui = false;
+        let mut uses_durable = false;
+        let mut uses_time = false;
+        // Only prune for a known binary root: rlib consumers can reference
+        // public Rust helpers even when no Ravum function calls them.
+        let mut uses_network = !self
+            .checked
+            .files
+            .get(self.checked.program.file as usize)
+            .is_some_and(|file| std::path::Path::new(&file.path).ends_with("main.rv"));
+        for target in self.facts().calls.values() {
+            if let CallTarget::BuiltinFn { path } = target {
+                match builtin_free(path) {
+                    Some(FreeBuiltin::Ui(_)) => uses_ui = true,
+                    Some(FreeBuiltin::FsDurable(..)) => uses_durable = true,
+                    Some(FreeBuiltin::Time(..)) => uses_time = true,
+                    Some(FreeBuiltin::Net(_)) => uses_network = true,
+                    Some(FreeBuiltin::Conc(name)) if name.starts_with("http_") => {
+                        uses_network = true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let runtime = if uses_network {
+            PRELUDE
+        } else {
+            crate::prelude::WITHOUT_NETWORK
+        };
+        if let Some(core) = crate::prelude::without_ui_queue(runtime).filter(|_| !uses_ui) {
+            buf.raw(core);
+            buf.raw(crate::prelude::UI_NODE);
+            buf.raw("pub fn rv_ui_reset() {}\npub fn rv_ui_finish() {}\n");
+        } else {
+            buf.raw(runtime);
+        }
+        if uses_durable {
+            buf.raw(crate::prelude::DURABLE_PRELUDE);
+        }
+        let uses_vec_edit = self.facts().methods.values().any(|target| {
+            matches!(target, MethodTarget::Builtin { path, .. }
+                if path == "Vec::insert" || path == "Vec::remove")
+        });
+        if uses_vec_edit {
+            buf.raw(crate::prelude::VEC_PRELUDE);
+        }
+        if uses_time {
+            buf.raw(crate::prelude::TIME_PRELUDE);
+        }
+    }
+
+    fn run(&self) -> Result<GeneratedRust, CodegenError> {
         let mut buf = Buf::new(0);
         buf.line(&format!(
             "// Generated by ravum-lang {} from {}; do not edit.",
@@ -576,10 +715,10 @@ impl<'a> Emitter<'a> {
             ravum_lang_syntax::LANGUAGE_EDITION
         ));
         if let Some(first) = self.checked.files.first() {
-            buf.line(&format!("// rv source: {}", first.path));
+            buf.line(&format!("// rv source: {}", one_line(&first.path)));
         }
         buf.line("#![allow(dead_code, unused_variables, unused_mut, unused_assignments, unused_imports, unused_parens, unused_braces, unused_labels, unused_must_use, unused_comparisons, non_snake_case, non_camel_case_types, non_upper_case_globals, unreachable_code, unreachable_patterns, arithmetic_overflow, unconditional_panic)]");
-        if self.program_uses_extern() {
+        if self.program_uses_extern() || self.options.dsp.is_some() {
             // FFI programs need `unsafe` for the generated extern wrappers only.
             // `deny` (not `allow`) keeps the guarantee "zero unsafe outside the
             // generated wrappers": each wrapper carries a local
@@ -590,12 +729,26 @@ impl<'a> Emitter<'a> {
             buf.line("#![forbid(unsafe_code)]");
         }
         buf.blank();
-        buf.raw(PRELUDE);
+        self.emit_runtime(&mut buf);
+        buf.raw(ravum_lang_sema::number_parse::RUST_SOURCE);
         buf.blank();
-        self.emit_entry(&mut buf)?;
+        if let Some(contract) = &self.options.reload {
+            buf.raw(crate::prelude::RELOAD_PRELUDE);
+            buf.blank();
+            self.emit_reload_main(&mut buf, contract)?;
+        } else if self.options.dsp.is_some() {
+            // A `cdylib` has no entry point: the host calls the exported block.
+        } else {
+            self.emit_entry(&mut buf)?;
+        }
         buf.blank();
         self.emit_module(&mut buf, &self.checked.program.root)?;
-        Ok(buf.finish())
+        self.emit_line_index(&mut buf);
+        let modules = std::mem::take(&mut buf.modules);
+        Ok(GeneratedRust {
+            text: buf.finish(),
+            modules,
+        })
     }
 
     // -- entry point -------------------------------------------------------
@@ -605,9 +758,11 @@ impl<'a> Emitter<'a> {
             return self.emit_test_entry(buf);
         }
 
-        buf.line("fn main() -> std::process::ExitCode {");
+        self.emit_main_wrapper(buf);
+        buf.line("fn __rv_entry() -> std::process::ExitCode {");
         buf.indent += 1;
-        buf.line("crate::rv_install_panic_hook();");
+        buf.line("crate::rv_install_panic_hook(crate::__RV_LINES);");
+        buf.line("crate::rv_ui_reset();");
         match self.index.user_main {
             Some(id) => {
                 let path = self.item_path(id)?;
@@ -616,10 +771,13 @@ impl<'a> Emitter<'a> {
                 match ret {
                     RetKind::Unit => {
                         buf.line(&format!("{}();", path));
+                        buf.line("crate::rv_ui_finish();");
                         buf.line("std::process::ExitCode::SUCCESS");
                     }
                     RetKind::Result => {
-                        buf.line(&format!("match {}() {{", path));
+                        buf.line(&format!("let rv_user_result = {}();", path));
+                        buf.line("crate::rv_ui_finish();");
+                        buf.line("match rv_user_result {");
                         buf.indent += 1;
                         buf.line("Ok(()) => std::process::ExitCode::SUCCESS,");
                         buf.line("Err(rv_error) => {");
@@ -639,6 +797,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             None => {
+                buf.line("crate::rv_ui_finish();");
                 buf.line("eprintln!(\"error: this Ravum program has no `main` function\");");
                 buf.line("std::process::ExitCode::from(1)");
             }
@@ -648,10 +807,27 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn emit_test_entry(&self, buf: &mut Buf) -> Result<(), CodegenError> {
+    /// The process entry: user code gets the deep stack of `rv_run_main`.
+    /// A program with `extern "C"` blocks stays on the OS main thread, which
+    /// some C libraries require.
+    fn emit_main_wrapper(&self, buf: &mut Buf) {
         buf.line("fn main() -> std::process::ExitCode {");
         buf.indent += 1;
-        buf.line("crate::rv_install_test_panic_hook();");
+        if self.program_uses_extern() {
+            buf.line("__rv_entry()");
+        } else {
+            buf.line("crate::rv_run_main(__rv_entry)");
+        }
+        buf.indent -= 1;
+        buf.line("}");
+        buf.blank();
+    }
+
+    fn emit_test_entry(&self, buf: &mut Buf) -> Result<(), CodegenError> {
+        self.emit_main_wrapper(buf);
+        buf.line("fn __rv_entry() -> std::process::ExitCode {");
+        buf.indent += 1;
+        buf.line("crate::rv_install_test_panic_hook(crate::__RV_LINES);");
         // `ravum-lang test --filter X` forwards `--filter X` to this runner
         // (`args.rs` documents that contract). The runner honours it itself:
         // a test is selected when its name contains the filter text, like
@@ -733,7 +909,20 @@ impl<'a> Emitter<'a> {
         // `Index::walk_module` registers every module this walk enters.
         let entry = &self.index.modules[&module.id];
         self.marker(buf, module.span);
+        // The root stays inline in the crate root file.
+        let span = (module.id != self.checked.program.root.id).then_some(buf.modules.len());
+        let open = buf.out.len();
         buf.line(&format!("pub mod {} {{", entry.rust_name));
+        if span.is_some() {
+            let body = buf.out.len();
+            buf.modules.push(ModuleSpan {
+                name: entry.rust_name.clone(),
+                open,
+                body,
+                close: body,
+                end: body,
+            });
+        }
         buf.indent += 1;
         let shadowed: BTreeSet<String> = module
             .items
@@ -743,12 +932,34 @@ impl<'a> Emitter<'a> {
             .map(|entry| entry.rust_name.clone())
             .collect();
         let outer = self.shadowed_names.replace(shadowed);
+        let mut from = buf.out.len();
         for item in &module.items {
+            let nested = matches!(item.kind, ItemKind::Mod(_));
+            if nested {
+                self.emit_line_table(buf, &entry.rust_path, from);
+            }
             self.emit_item(buf, item)?;
+            if nested {
+                from = buf.out.len();
+            }
+        }
+        self.emit_line_table(buf, &entry.rust_path, from);
+        if let Some(contract) = &self.options.reload {
+            self.emit_reload_items(buf, module, contract)?;
+        }
+        if let Some(contract) = &self.options.dsp {
+            if module.id == self.checked.program.root.id {
+                self.emit_dsp_wrapper(buf, contract)?;
+            }
         }
         self.shadowed_names.replace(outer);
         buf.indent -= 1;
+        let close = buf.out.len();
         buf.line("}");
+        if let Some(index) = span {
+            buf.modules[index].close = close;
+            buf.modules[index].end = buf.out.len();
+        }
         Ok(())
     }
 
@@ -792,69 +1003,122 @@ impl<'a> Emitter<'a> {
                 .extern_symbols
                 .get(&f.id)
                 .ok_or_else(|| err(format!("missing extern symbol for node {}", f.id)))?;
+            // Without a checked signature (a hand-built `CheckedProgram`), only
+            // the scalar subset checked on the syntax tree is emitted.
+            let sig = self.facts().fn_sigs.get(&f.id);
             // Defence in depth: the checker already rejects non-FFI-safe
             // signatures (`E-FFI-TYPE`), but the generator must never emit an
             // ABI-unsafe declaration even when it is driven from a hand-built
             // `CheckedProgram` (audit finding F0b).
-            let mut decls = Vec::new();
-            let mut args = Vec::new();
-            for param in &f.params {
-                match &param.kind {
-                    ParamKind::Binding { name, ty, .. } => {
-                        if !ast_ffi_safe(ty) {
-                            return Err(err(format!(
-                                "extern function `{}` parameter `{}` has a non-FFI-safe type",
-                                f.name.name, name.name
-                            )));
-                        }
-                        let name = mangle_ident(&name.name);
-                        // Foreign declarations take a plain pattern (Rust forbids
-                        // `mut` there) and keep the elided text lifetime: a `&str`
-                        // argument is a view valid for the call (STD-9.3).
-                        decls.push(format!(
-                            "{name}: {}",
-                            self.type_node_pos(ty, TypePos::Param)?
-                        ));
-                        args.push(name);
+            let mut c_decls = Vec::new();
+            let mut rv_decls = Vec::new();
+            let mut c_args = Vec::new();
+            for (index, param) in f.params.iter().enumerate() {
+                let ParamKind::Binding { name, ty, .. } = &param.kind else {
+                    return Err(err(format!(
+                        "`self` is not allowed in an extern function (node {})",
+                        f.id
+                    )));
+                };
+                let name = mangle_ident(&name.name);
+                let kind = match sig.and_then(|sig| sig.params.get(index)) {
+                    Some(param_sig) => ffi_param_kind(&param_sig.ty),
+                    None => Some(FfiKind::Scalar),
+                };
+                match kind {
+                    Some(FfiKind::Scalar) if ast_ffi_safe(ty) => {
+                        // Foreign declarations take a plain pattern (Rust
+                        // forbids `mut` there).
+                        let rust = self.type_node_pos(ty, TypePos::Param)?;
+                        c_decls.push(format!("{name}: {rust}"));
+                        rv_decls.push(format!("{name}: {rust}"));
+                        c_args.push(name);
                     }
-                    ParamKind::Receiver(_) => {
+                    // NAT-3.3: a handle crosses as an untyped C pointer.
+                    Some(FfiKind::Handle) => {
+                        c_decls.push(format!("{name}: *mut ::core::ffi::c_void"));
+                        rv_decls.push(format!("{name}: crate::CHandle"));
+                        c_args.push(format!("{name}.0 as *mut ::core::ffi::c_void"));
+                    }
+                    // NAT-3.3: text crosses as a pointer and a byte length,
+                    // so an interior NUL is never a truncation.
+                    Some(FfiKind::Text) => {
+                        c_decls.push(format!("{name}_ptr: *const u8, {name}_len: usize"));
+                        rv_decls.push(format!("{name}: &str"));
+                        c_args.push(format!("{name}.as_ptr(), {name}.len()"));
+                    }
+                    _ => {
                         return Err(err(format!(
-                            "`self` is not allowed in an extern function (node {})",
-                            f.id
-                        )));
+                            "extern function `{}` parameter `{name}` has a non-FFI-safe type",
+                            f.name.name
+                        )))
                     }
                 }
             }
-            if !ast_ffi_safe(&f.ret) {
-                return Err(err(format!(
-                    "extern function `{}` returns a non-FFI-safe type",
-                    f.name.name
-                )));
-            }
-            let ret = self.type_node(&f.ret)?;
-            let ret_suffix = if ret == "()" {
-                String::new()
-            } else {
-                format!(" -> {ret}")
+            let ret_kind = match sig {
+                Some(sig) => ffi_return_kind(&sig.ret),
+                None => Some(FfiKind::Scalar),
             };
-            let params = decls.join(", ");
+            let (c_ret, rv_ret, convert) = match ret_kind {
+                Some(FfiKind::Scalar) if ast_ffi_safe(&f.ret) => {
+                    let ret = self.type_node(&f.ret)?;
+                    (ret.clone(), ret, None)
+                }
+                Some(FfiKind::Handle) => (
+                    "*mut ::core::ffi::c_void".to_string(),
+                    "crate::CHandle".to_string(),
+                    Some("crate::CHandle(result as usize)"),
+                ),
+                // NAT-3.3: a NUL-terminated C string, copied; NULL or invalid
+                // UTF-8 is `None`, never a lossy substitution.
+                Some(FfiKind::OptString) => (
+                    "*const ::core::ffi::c_char".to_string(),
+                    "Option<String>".to_string(),
+                    Some(
+                        "if result.is_null() { None } else { \
+                         ::std::ffi::CStr::from_ptr(result).to_str().ok().map(String::from) }",
+                    ),
+                ),
+                _ => {
+                    return Err(err(format!(
+                        "extern function `{}` returns a non-FFI-safe type",
+                        f.name.name
+                    )))
+                }
+            };
+            let suffix = |ret: &str| {
+                if ret == "()" {
+                    String::new()
+                } else {
+                    format!(" -> {ret}")
+                }
+            };
             buf.line("extern \"C\" {");
             buf.indent += 1;
             buf.line(&format!("#[link_name = {}]", string_literal(symbol)));
-            buf.line(&format!("fn rvm_ffi_{}({params}){ret_suffix};", f.id));
+            buf.line(&format!(
+                "fn rvm_ffi_{}({}){};",
+                f.id,
+                c_decls.join(", "),
+                suffix(&c_ret)
+            ));
             buf.indent -= 1;
             buf.line("}");
             buf.line("#[allow(unsafe_code)]");
             buf.line(&format!(
-                "pub fn rvm_ffi_wrap_{}({params}){ret_suffix} {{",
-                f.id
+                "pub fn rvm_ffi_wrap_{}({}){} {{",
+                f.id,
+                rv_decls.join(", "),
+                suffix(&rv_ret)
             ));
             buf.indent += 1;
-            buf.line(&format!(
-                "unsafe {{ rvm_ffi_{}({}) }}",
-                f.id,
-                args.join(", ")
-            ));
+            let call = format!("rvm_ffi_{}({})", f.id, c_args.join(", "));
+            // Exactly one `unsafe` block per wrapper (ABI-2.5): the call and,
+            // for a C string, its read.
+            match convert {
+                None => buf.line(&format!("unsafe {{ {call} }}")),
+                Some(convert) => buf.line(&format!("unsafe {{ let result = {call}; {convert} }}")),
+            }
             buf.indent -= 1;
             buf.line("}");
         }
@@ -868,14 +1132,20 @@ impl<'a> Emitter<'a> {
         if span.is_dummy() {
             return;
         }
-        let (file, line) = self.location(span);
+        let (file, line, _) = self.location(span);
+        self.set_line(span);
         buf.line(&format!("// rv: {file}:{line}"));
     }
 
-    fn location(&self, span: Span) -> (String, u32) {
+    /// `(file, line, column)` of a span, 1-based (STD-8.1 wants Ravum
+    /// coordinates; the column is the byte column of the call's start).
+    fn location(&self, span: Span) -> (String, u32, u32) {
         match self.checked.files.get(span.file as usize) {
-            Some(file) => (file.path.clone(), file.line_of(span.start)),
-            None => ("<unknown>".to_string(), 0),
+            Some(file) => {
+                let (line, col) = file.line_col_of(span.start);
+                (one_line(&file.path), line, col)
+            }
+            None => ("<unknown>".to_string(), 0, 0),
         }
     }
 }
@@ -925,6 +1195,12 @@ mod paths;
 #[cfg(debug_assertions)]
 use paths::{collect_fn_bodies, collect_module_exprs};
 use paths::{ArrayMovePlan, PathMode};
+
+/// A file name as written into the generated source: control characters could
+/// end a comment and turn the rest of the name into code.
+fn one_line(path: &str) -> String {
+    path.replace(char::is_control, "?")
+}
 
 // ---------------------------------------------------------------------------
 // Tests.

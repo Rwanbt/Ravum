@@ -1,0 +1,8 @@
+{
+  "id": "types/polymorphic-recursion",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-RECURSIVE"
+  ],
+  "notes": "TYP-11.8: each call instantiates a larger type."
+}

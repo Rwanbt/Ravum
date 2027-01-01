@@ -1,0 +1,7 @@
+fn copy(s: &str) -> String effects() {
+    s.to_string()
+}
+
+fn main() {
+    let _ = copy("x");
+}

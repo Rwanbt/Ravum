@@ -22,7 +22,9 @@ use crate::facts::{
 use crate::resolve::{
     self, ModuleId, NominalKind, PathError, PayloadCtor, ValuePath, World, OPTION_NONE,
 };
-use crate::types::{contains_error, contains_never, Type, MAX_TYPE_DEPTH};
+use crate::types::{
+    contains_error, contains_never, Type, MAX_ARRAY_BYTES, MAX_TYPE_DEPTH, MAX_TYPE_SIZE,
+};
 use ravum_lang_syntax::ast::{
     self, Block, ConstItem, Expr, ExprKind, FieldInit, FloatTy, FnItem, IntTy, Item, ItemKind,
     LitPat, MatchArm, Module, NodeId, Pat, PatKind, Path, PathRoot, Receiver, Stmt, StmtKind,
@@ -49,6 +51,7 @@ pub(crate) fn typecheck_with_world(
 ) -> bool {
     let mut checker = TypeChecker::new(program, facts, world, diags);
     checker.run(sources);
+    checker.mark_reused_imports();
     compute_static_str_fns(program, &mut *checker.facts);
     resolve::emit_unused_import_warnings(world, checker.diags);
     !checker.diags.has_errors()
@@ -73,15 +76,22 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
             current_fn: None,
             scopes: Vec::new(),
             loop_depth: 0,
+            broke: false,
+            channels: Vec::new(),
+            instances: Vec::new(),
             value_position: 0,
             unsafe_depth: 0,
             in_const: false,
+            pat_by_ref: None,
             variant_pats: BTreeMap::new(),
             unused_candidates: Vec::new(),
             used_locals: BTreeSet::new(),
             vars: Vec::new(),
+            fn_var_base: 0,
             var_spans: Vec::new(),
             expr_spans: BTreeMap::new(),
+            discards: Vec::new(),
+            coverage_budget: std::cell::Cell::new(coverage::MAX_COVERAGE_WORK),
         }
     }
 }
@@ -120,10 +130,15 @@ mod core;
 mod coverage;
 mod expr;
 mod helpers;
+mod instances;
 mod places;
 mod static_str;
+mod suggest;
+use crate::facts::VariantKind;
+use suggest::Wanted;
 
 use helpers::*;
+pub(crate) use helpers::{clonability, deref_type, substitute};
 use static_str::*;
 
 #[derive(Clone, Debug)]
@@ -178,6 +193,12 @@ struct TypeChecker<'p, 'w, 'f> {
     current_fn: Option<NodeId>,
     scopes: Vec<BTreeMap<String, Local>>,
     loop_depth: usize,
+    /// A `break` targets the innermost loop being checked.
+    broke: bool,
+    /// Every `thread::channel()` call with its type, checked after inference.
+    channels: Vec<(Span, Option<NodeId>, Type)>,
+    /// Every call of a generic function or method, checked after inference.
+    instances: Vec<instances::Instance>,
     /// > 0 while checking a nested value position (argument, field, assignment
     /// > right-hand side, match arm/scrutinee, array repeat). EXPR-5.11/6.7/G-6.19
     /// > forbid `while`/`loop`/`for` as value expressions; only a direct statement
@@ -186,6 +207,10 @@ struct TypeChecker<'p, 'w, 'f> {
     /// Profondeur d'imbrication des blocs `unsafe` (>= 1 = contexte unsafe).
     unsafe_depth: usize,
     in_const: bool,
+    /// OWN-6.8 / P1: while checking the patterns of a `match` on `&T` or
+    /// `&mut T`, bindings are references to the matched parts (`Some(m)`:
+    /// `m` tells whether they are mutable). `None` outside such a match.
+    pat_by_ref: Option<bool>,
     /// Variante résolue pour chaque pattern (`pat.id -> (enum, index)`), utilisé
     /// par l'analyse d'exhaustivité.
     variant_pats: BTreeMap<NodeId, (NodeId, usize)>,
@@ -196,10 +221,15 @@ struct TypeChecker<'p, 'w, 'f> {
     used_locals: BTreeSet<String>,
     /// Variables d'inférence (index >= [`VAR_BASE`]), liées par unification.
     vars: Vec<Option<Type>>,
+    /// `vars.len()` when the current function started (display names).
+    fn_var_base: usize,
     var_spans: Vec<Span>,
     /// Span of every checked expression, to place `E-TYP-DEPTH` once the
     /// final types are known (`finalize_inference`).
     expr_spans: BTreeMap<NodeId, Span>,
+    discards: Vec<(NodeId, Span)>,
+    /// Pattern rows the exhaustiveness check of one `match` may still visit.
+    coverage_budget: std::cell::Cell<usize>,
 }
 
 impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {

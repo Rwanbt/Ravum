@@ -115,6 +115,7 @@ fn daemon_config(work_dir: &Path, auto_gc: AutoGcPolicy) -> DaemonConfig {
         analysis_timeout_ms: 120_000,
         toolchain_override: None,
         auto_gc,
+        require_sandbox: false,
     }
 }
 

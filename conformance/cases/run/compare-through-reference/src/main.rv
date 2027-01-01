@@ -1,0 +1,12 @@
+use std::io;
+
+fn is_a(value: &String) -> bool {
+    *value == "a"
+}
+
+fn main() {
+    let a = String::from("a");
+    let b = String::from("b");
+    io::println(is_a(&a).to_string().as_str());
+    io::println(is_a(&b).to_string().as_str());
+}

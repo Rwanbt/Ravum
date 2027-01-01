@@ -1,0 +1,12 @@
+{
+  "id": "effects/to-string-refused-under-rt",
+  "mode": "compile-fail",
+  "args": [
+    "--profile",
+    "rt"
+  ],
+  "expect_codes": [
+    "E-EFF-PROFILE"
+  ],
+  "notes": "F-STD-046 (STD-9.20, EFF-4): a text copy allocates, which the `rt` profile refuses."
+}

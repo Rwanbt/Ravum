@@ -1,0 +1,12 @@
+use std::sync;
+
+fn main() -> () effects(thread, alloc) {
+    let c = sync::channel();
+    let tx = sync::sender(&c);
+    {
+        let x: i64 = 5;
+        let sent: bool = sync::send(&tx, &x);
+        drop(sent);
+    }
+    drop(c);
+}

@@ -1,5 +1,5 @@
 fn f(s: String) {
-    let t = s.to_string();
+    let t = s.to_owned();
 }
 
 fn main() {

@@ -1,0 +1,8 @@
+{
+  "id": "types/loop-never-no-generic",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-TYP-AMBIGUOUS"
+  ],
+  "notes": "DEC-1223-2: a loop of type ! never determines a generic argument."
+}

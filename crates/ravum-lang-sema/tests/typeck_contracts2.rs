@@ -1130,13 +1130,65 @@ fn f(a: bool, b: bool) -> bool {
 "#,
         "E-TYP-CMP",
     );
-    // A shift amount may be a variable (only literals are range-checked).
+    // EXPR-3.4 (owner decision 2026-11-19): a shift amount must be provably
+    // non-negative at compile time. An unsigned variable is accepted ...
     accept(
+        r#"
+fn f(a: i32, b: u32) -> i32 {
+    return a << b;
+}
+"#,
+    );
+    // ... a signed variable is refused, whatever its value at run time ...
+    expect_code(
         r#"
 fn f(a: i32, b: i32) -> i32 {
     return a << b;
 }
 "#,
+        "E-TYP-SHIFT",
+    );
+    // ... and a constant of literals is evaluated.
+    accept(
+        r#"
+fn f(a: i32) -> i32 {
+    return a << (1 + 2);
+}
+"#,
+    );
+    expect_code(
+        r#"
+fn f(a: i32) -> i32 {
+    return a >> (2 - 5);
+}
+"#,
+        "E-TYP-SHIFT",
+    );
+    // Every operator of the constant evaluator, and its refusals.
+    accept(
+        r#"
+fn f(a: i32) -> i32 {
+    return a << (2 * 3) >> (9 / 3) << (7 % 4) >> -(-1);
+}
+"#,
+    );
+    // A literal combined with `&` is not evaluated: it stays a signed amount.
+    expect_code(
+        r#"
+fn f(a: i32) -> i32 {
+    return a << (3 & 1);
+}
+"#,
+        "E-TYP-SHIFT",
+    );
+    // Division by zero is not a provable constant either.
+    expect_code(
+        r#"
+fn f(a: i32) -> i32 {
+    return a << (1 / 0);
+}
+"#,
+        "E-TYP-SHIFT",
     );
 }
 
@@ -1259,7 +1311,7 @@ fn f(r: &Vec<i32>) {
 
 #[test]
 fn control_expressions_are_statements_not_values() {
-    // EXPR-5.11/6.7, G-6.19: `while`/`loop`/`for` have type `()` and are not
+    // EXPR-5.11/6.7, G-6.19: `while`/`for`/a `loop` with a `break` are not
     // values; they cannot be bound, passed, or used as an element.
     expect_code(
         r#"
@@ -1289,7 +1341,7 @@ fn f() {
         r#"
 fn g(x: i32) { }
 fn f(c: bool) {
-    g(loop { });
+    g(loop { break; });
 }
 "#,
         "E-TYP-STATEMENT-VALUE",
@@ -1471,8 +1523,19 @@ fn f() -> ! {
 "#,
         "E-TYP-RETURN",
     );
-    // G-5.11: `loop` has type `()` (EXPR-6.2), so it is not a divergent body.
+    // EXPR-6.2 (DEC-1223-2): a `loop` with a `break` has type `()`.
     expect_code(
+        r#"
+fn f() -> ! {
+    loop {
+        break;
+    }
+}
+"#,
+        "E-TYP-RETURN",
+    );
+    // Without one it has type `!`.
+    accept(
         r#"
 fn f() -> ! {
     loop {
@@ -1480,7 +1543,6 @@ fn f() -> ! {
     }
 }
 "#,
-        "E-TYP-RETURN",
     );
     // `panic` is divergent and therefore a valid `-> !` body.
     accept(
@@ -2164,14 +2226,22 @@ fn f() -> Option<i32> {
 
 #[test]
 fn method_resolution_errors() {
-    // TYP-14.4: `Vec<T>::clone` requires a `Copy` element.
+    // TYP-14.4 / OWN-6.14: `Vec<T>::clone` requires a clonable element; a
+    // resource (`Sender<T>`) is not, a `String` is.
     expect_code(
+        r#"
+fn f(v: Vec<Sender<i64>>) {
+    let c = v.clone();
+}
+"#,
+        "E-RES-UNKNOWN",
+    );
+    accept(
         r#"
 fn f(v: Vec<String>) {
     let c = v.clone();
 }
 "#,
-        "E-RES-UNKNOWN",
     );
     // An unknown method on a nominal type.
     expect_code(
@@ -2341,7 +2411,8 @@ fn implicit_coercions_are_limited_to_the_spec() {
     // position; `&String -> &str` is the other one. EXPR-7.10: the borrow
     // created by the `&s` argument expires at the end of the call.
     accept(
-        r#"
+        r#"use std::io;
+
 fn takes_str(s: &str) { }
 fn takes_slice(s: &[i32]) { }
 fn f() {

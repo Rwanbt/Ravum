@@ -1,0 +1,11 @@
+fn a() -> () effects() {
+    inconnu();
+}
+
+fn b() -> i64 effects() {
+    return true;
+}
+
+fn main() -> () effects() {
+    a();
+}

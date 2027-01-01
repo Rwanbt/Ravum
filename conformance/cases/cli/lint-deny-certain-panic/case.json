@@ -1,0 +1,8 @@
+{
+  "id": "cli/lint-deny-certain-panic",
+  "mode": "cli",
+  "args": ["lint", "--deny", "W-TYP-CERTAIN-PANIC", "{project}"],
+  "exit_code": 1,
+  "stderr_contains": "W-TYP-CERTAIN-PANIC",
+  "notes": "DIAG-1.11: only the existing lint --deny option turns the warning into a failure."
+}

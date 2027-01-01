@@ -24,6 +24,7 @@ impl<'a> Parser<'a> {
             forbid_assign: 0,
             stmt_head: false,
             stmt_end: false,
+            pending_items: Vec::new(),
             paren_exprs: BTreeSet::new(),
             in_for_iter: false,
         }
@@ -127,6 +128,10 @@ impl<'a> Parser<'a> {
         matches!(&self.peek_at(n).kind, TokenKind::Punct(q) if *q == p)
     }
 
+    pub(super) fn peek_kw(&self, n: usize, k: Kw) -> bool {
+        matches!(&self.peek_at(n).kind, TokenKind::Kw(q) if *q == k)
+    }
+
     pub(super) fn peek_ident(&self) -> bool {
         matches!(&self.peek_at(1).kind, TokenKind::Ident(_))
     }
@@ -208,8 +213,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether an error at `span` would only repeat an earlier one: same
+    /// position, or right after text the lexer already refused.
+    fn follows_error(&self, span: Span) -> bool {
+        let previous = self
+            .pos
+            .checked_sub(1)
+            .map_or(0, |i| self.tokens[i].span.start);
+        self.diags.iter().any(|d| {
+            (d.code.starts_with("E-PARSE") && d.span.start == span.start)
+                || (d.code == "E-LEX-STRING"
+                    && previous <= d.span.start
+                    && d.span.start <= span.start)
+        })
+    }
+
     pub(super) fn expected(&mut self, what: &str) {
         let span = self.cur_span();
+        if self.follows_error(span) {
+            return;
+        }
         let found = self.describe_token();
         self.diags.error(
             "E-PARSE-EXPECTED",
@@ -615,6 +638,7 @@ impl<'a> Parser<'a> {
             match self.parse_item() {
                 Some(item) => {
                     items.push(item);
+                    items.append(&mut self.pending_items);
                     if self.pos == before && !self.fatal {
                         self.bump();
                     }

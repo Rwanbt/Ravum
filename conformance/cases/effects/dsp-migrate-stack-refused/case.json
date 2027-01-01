@@ -1,0 +1,10 @@
+{
+  "id": "effects/dsp-migrate-stack-refused",
+  "mode": "compile-fail",
+  "args": [
+    "--dsp-block"
+  ],
+  "expect_codes": [
+    "E-RT-STACK"
+  ]
+}

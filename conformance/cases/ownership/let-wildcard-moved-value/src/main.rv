@@ -1,0 +1,9 @@
+fn take(s: String) {
+    let _ = s.len();
+}
+
+fn main() {
+    let s = String::from("x");
+    take(s);
+    let _ = s;
+}

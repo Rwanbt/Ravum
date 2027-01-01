@@ -1,0 +1,38 @@
+{
+ "id": "t5-account-migration",
+ "category": "data-migration",
+ "visible": [
+  {
+   "args": [
+    "v1:ann:100",
+    "v2:bob:9999"
+   ],
+   "stdout": "ann;10000;gold\nbob;9999;std\ntotal 19999\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "v3:cid:50:gold"
+   ],
+   "stdout": "cid;50;gold\ntotal 50\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "v1:a:2",
+    "v1:b:3",
+    "v2:a:10"
+   ],
+   "stdout": "a;10;std\nb;300;std\ntotal 310\n",
+   "exit": 0
+  },
+  {
+   "args": [
+    "v1:a:1",
+    "v9:b:1"
+   ],
+   "stdout": "",
+   "exit": 1
+  }
+ ]
+}

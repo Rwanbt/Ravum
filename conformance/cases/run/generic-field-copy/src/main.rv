@@ -1,0 +1,31 @@
+use std::io;
+struct C<T> { value: T }
+struct D<T, U> { a: U, b: C<T> }
+enum E<T> { V(T), N { x: T }, Z }
+fn by_ref(c: &C<bool>) -> bool { if c.value { true } else { false } }
+fn flag(c: &C<C<bool>>) -> bool { c.value.value }
+fn pass<T>(c: C<T>) -> T { c.value }
+fn main() {
+    let mut on: C<bool> = C { value: true };
+    while on.value { on.value = false; io::println("w"); }
+    let c: C<C<bool>> = C { value: C { value: true } };
+    if c.value.value && by_ref(&c.value) && flag(&c) { io::println("a"); }
+    let d: D<bool, i64> = D { a: 1, b: C { value: false } };
+    let x = d.a + d.a;
+    if !d.b.value || d.a == x { io::println("b"); }
+    let e: E<bool> = E::V(true);
+    match e { E::V(v) => { if v { io::println("v"); } if v { io::println("v2"); } } E::N { x } => { if x { io::println("n"); } } E::Z => {} }
+    let t: C<(bool, i64)> = C { value: (true, 2) };
+    if t.value.0 { let y = t.value.1 + t.value.1; io::println(&y.to_string()); }
+    let arr: C<[i64; 2]> = C { value: [1, 2] };
+    let k = arr.value[0] + arr.value[1] + arr.value[0];
+    io::println(&k.to_string());
+    let o: C<Option<bool>> = C { value: Some(true) };
+    match o.value { Some(q) => { if q { io::println("q"); } } None => {} }
+    match o.value { Some(_) => { io::println("again"); } None => {} }
+    let p: C<bool> = C { value: true };
+    let r = pass(p);
+    if r && r { io::println("p"); }
+    let z: Vec<C<bool>> = Vec::new();
+    for item in &z { if item.value { io::println("z"); } }
+}

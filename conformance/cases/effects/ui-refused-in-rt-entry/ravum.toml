@@ -1,0 +1,4 @@
+[package]
+name = "ui-refused-in-rt-entry"
+version = "0.1.0"
+edition = "core-1.0"

@@ -1,0 +1,8 @@
+{
+  "id": "types/clone-nested-resource-fail",
+  "mode": "compile-fail",
+  "expect_codes": [
+    "E-RES-UNKNOWN"
+  ],
+  "notes": "OWN-6.14: a resource behind a repeated generic struct is not clonable."
+}

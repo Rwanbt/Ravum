@@ -6,6 +6,11 @@ use super::*;
 /// `E-TYP-DEPTH`.
 pub(super) const MAX_COVERAGE_DEPTH: u32 = MAX_TYPE_DEPTH as u32;
 
+/// Pattern rows one `match` may make the coverage check visit. Deciding
+/// coverage of a product is exponential in the worst case; past this bound the
+/// `match` is refused and needs a `_` arm (fail closed).
+pub(super) const MAX_COVERAGE_WORK: usize = 1_000_000;
+
 /// One constructor of a sum type, with the payload types it introduces.
 pub(super) struct CoverageCtor {
     kind: CoverageCtorKind,
@@ -177,6 +182,12 @@ impl<'p, 'w, 'f> TypeChecker<'p, 'w, 'f> {
         depth: u32,
     ) -> bool {
         if depth > MAX_COVERAGE_DEPTH {
+            return false;
+        }
+        let budget = self.coverage_budget.get();
+        self.coverage_budget
+            .set(budget.saturating_sub(rows.len() + 1));
+        if budget == 0 {
             return false;
         }
         if tys.is_empty() {

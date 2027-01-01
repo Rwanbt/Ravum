@@ -1,0 +1,6 @@
+struct P { x: i64, y: i64 }
+
+fn main() -> () effects() {
+    let p = P { x: 1 };
+    let _z = p.z;
+}

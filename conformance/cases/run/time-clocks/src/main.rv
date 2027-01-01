@@ -1,0 +1,24 @@
+use std::io;
+use std::task;
+use std::time;
+
+async fn nap(ms: u64) -> i64 {
+    time::sleep_ms(ms);
+    return 1;
+}
+
+async fn bounded() -> bool {
+    let late = task::timeout(10, nap(40)).await;
+    return late.is_none();
+}
+
+fn main() {
+    let start = time::monotonic_ms();
+    time::sleep_ms(30);
+    let slept = time::monotonic_ms() - start;
+    let after_2001 = time::now_ms() > 1000000000000;
+    io::println((slept >= 30).to_string().as_str());
+    io::println(after_2001.to_string().as_str());
+    let late = task::block_on(bounded());
+    io::println(late.to_string().as_str());
+}

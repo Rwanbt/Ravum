@@ -1,0 +1,48 @@
+use std::io;
+use std::net;
+use std::sync;
+use std::thread;
+
+struct Job { out: Sender<i64>, value: i64 }
+
+struct Wrap<T> { inner: T }
+
+enum Slot { Listening(TcpListener), Idle }
+
+struct Kept {
+    pair: (i64, Option<Sender<i64>>),
+    workers: Vec<JoinHandle<()>>,
+    by_id: Map<i64, Sender<i64>>,
+    senders: Arena<Sender<i64>>,
+    nested: Wrap<Vec<Slot>>,
+    stream: Option<TcpStream>,
+    request: Option<HttpRequest>,
+    response: Option<HttpResponse>,
+    channel: Option<Channel<i64>>,
+}
+
+fn work(job: Job) {
+    let _sent = sync::send(&job.out, job.value);
+}
+
+fn main() {
+    let ch: Channel<i64> = sync::channel();
+    let kept = Kept {
+        pair: (1, Option::None),
+        workers: Vec::new(),
+        by_id: Map::new(),
+        senders: Arena::new(),
+        nested: Wrap { inner: Vec::new() },
+        stream: Option::None,
+        request: Option::None,
+        response: Option::None,
+        channel: Option::None,
+    };
+    let h = thread::spawn(work, Job { out: sync::sender(&ch), value: 42 });
+    thread::join(h);
+    let inbox = sync::receiver(ch);
+    match sync::recv(&inbox) {
+        Option::Some(v) => io::println(&v.to_string()),
+        Option::None => io::println("closed"),
+    }
+}

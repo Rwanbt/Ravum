@@ -1,0 +1,46 @@
+[
+ {
+  "rule": "gold threshold",
+  "ravum": [
+   "cents >= 10000",
+   "cents > 10000"
+  ],
+  "rust": [
+   "cents >= 10000",
+   "cents > 10000"
+  ]
+ },
+ {
+  "rule": "v3 keeps its tier",
+  "ravum": [
+   "tier: parts[3].clone()",
+   "tier: tier_for(cents)"
+  ],
+  "rust": [
+   "tier: parts[3].to_string()",
+   "tier: tier_for(cents)"
+  ]
+ },
+ {
+  "rule": "later record replaces",
+  "ravum": [
+   "accounts[i] = account;\n            return;",
+   "return;"
+  ],
+  "rust": [
+   "Some(i) => accounts[i] = account,",
+   "Some(_) => {}"
+  ]
+ },
+ {
+  "rule": "v1 is in euros",
+  "ravum": [
+   "? * 100;",
+   "?;"
+  ],
+  "rust": [
+   "? * 100;",
+   "?;"
+  ]
+ }
+]

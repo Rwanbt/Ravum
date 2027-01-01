@@ -1,0 +1,5 @@
+{
+  "id": "types/range-index-suffixed-ok",
+  "mode": "compile-pass",
+  "notes": "TYP-5 example: a suffixed range bound types the loop variable `usize`."
+}

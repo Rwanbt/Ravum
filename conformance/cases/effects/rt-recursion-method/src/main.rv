@@ -1,0 +1,11 @@
+struct S { v: i32 }
+
+impl S {
+    fn a(&self) effects() { self.b() }
+    fn b(&self) effects() { self.a() }
+}
+
+fn main() -> () effects() {
+    let s = S { v: 1 };
+    s.a()
+}
