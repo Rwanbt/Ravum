@@ -32,5 +32,5 @@ demonstrators, tested but never run on an external project corpus.
 
 ADR-001, 003, 010 and 017 are accepted; the other ADRs are proposals. Gates are
 in the [gate matrix](../roadmap/CORE-1.0-GATE-MATRIX.md). There is no tag, no
-release and no external audit. The 0.1 plan is
-[suspended](../archive/README.md).
+release and no external audit. Progress of the 0.1 plan is in the
+[archive index](../archive/README.md).

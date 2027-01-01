@@ -1,8 +1,7 @@
 # Contributing to Ravum
 
-Ravum is a research project whose development has slowed down. Bug reports are
-welcome. Please open an issue before writing a large change: it may not be
-reviewed quickly, or at all.
+Ravum is an experimental research project. Bug reports are welcome. Please open
+an issue before writing a large change.
 
 ## Reporting a bug
 
