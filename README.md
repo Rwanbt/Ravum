@@ -4,19 +4,39 @@
 
 [Français](README_fr.md)
 
-Ravum is a research programming language about one question: **how far can a
-running program be edited without stopping it, losing its state, or activating
-code that was not checked?**
+**Ravum is an experimental universal programming language, designed for continuous
+development.**
 
-It is a statically typed, ownership-based language with declared effects and no
-mandatory garbage collector in native builds. The compiler, a JIT, an
-interpreter, a language server and a test runner live in this repository.
+Its ambition: to reduce the total time between an idea and verified, working
+software, whether the code is written by a human or by an AI. The program is
+analysed, compiled, checked and updated while it is being written, without giving
+up native performance, memory safety or real time.
 
 > **Status: experimental research project.** There is no release, no stability
-> promise and no external audit. Do not use it in production. The code, the tests
-> and the measurements are published so that others can reuse the ideas.
+> promise and no external audit. Do not use it in production.
 
-## What is worth a look
+## The vision
+
+Today, writing, compiling, testing, proving and deploying are separate steps.
+Ravum aims to make them one continuous flow, in one language, from web services
+to audio processing.
+
+| Goal | Where the research stands |
+|---|---|
+| **Continuous development** | Diagnostics while editing, targeted compilation, hot reload with state migration |
+| **Native performance, no mandatory garbage collector** | Native binaries through `rustc`, a JIT for development |
+| **Memory safety by default** | Ownership and borrows checked, unsafe code isolated and inventoried |
+| **Honest contracts and proofs** | Contracts checked at run time; general proof still to be built |
+| **Built for humans and AI** | Structured diagnostics, agent productivity measured against Rust |
+| **Real time** | `rt` profile and audio test bench; no hard guarantee |
+| **Universality** | Native, WASI, HTTP, SQLite and audio explored; mobile, embedded and GPU to come |
+| **Low resource use** | Aim: stay fluid on a 16 GB machine; still to be qualified |
+| **Total time to verified software** | The goal that guides the others; gain not yet demonstrated |
+
+The [project charter](docs/architecture/PROJECT_INVARIANTS.md) (in French)
+details these goals.
+
+## Research results
 
 - **Hot reload that does not lose updates.** A new version is adopted between
   two calls, never during one. If the state type changed, a `migrate` function
